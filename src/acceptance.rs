@@ -112,8 +112,16 @@ impl StreamState {
         ensure!(bytes.len() <= MAX_RESPONSE_BYTES.saturating_sub(self.buffer.len()),
                 "SSE event exceeds limit");
         self.buffer.extend_from_slice(bytes);
-        while let Some(end) = self.buffer.windows(2).position(|part| part == b"\n\n") {
-            let event: Vec<u8> = self.buffer.drain(..end + 2).collect();
+        loop {
+            let lf = self.buffer.windows(2).position(|part| part == b"\n\n").map(|pos| (pos, 2));
+            let crlf = self.buffer.windows(4).position(|part| part == b"\r\n\r\n").map(|pos| (pos, 4));
+            let delimiter = match (lf, crlf) {
+                (Some(left), Some(right)) => Some(if left.0 < right.0 { left } else { right }),
+                (Some(value), None) | (None, Some(value)) => Some(value),
+                (None, None) => None,
+            };
+            let Some((end, separator_len)) = delimiter else { break; };
+            let event: Vec<u8> = self.buffer.drain(..end + separator_len).collect();
             let line = String::from_utf8(event).context("invalid SSE UTF-8")?;
             for row in line.lines() {
                 if let Some(data) = row.strip_prefix("data:") {
@@ -324,6 +332,61 @@ mod tests {
         assert!(s.done);
         assert!(s.first_token_ms.is_some());
         assert!(s.feed(b"data: [DONE]\n\n", started).is_err());
+    }
+
+    #[test]
+    fn accepts_crlf_sse_frames() {
+        let started = Instant::now();
+        let mut state = StreamState::default();
+        state.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"4\"}}]}\r\n\r\n", started).unwrap();
+        state.feed(b"data: [DONE]\r\n\r\n", started).unwrap();
+        assert_eq!(state.text, "4");
+        assert!(state.done);
+    }
+
+    #[tokio::test]
+    async fn compares_streaming_through_real_proxy_router() {
+        use axum::{body::{Body, Bytes}, http::header};
+        use async_stream::stream;
+        let backend = Router::new()
+            .route("/v1/models", get(|| async {
+                Json(json!({"data":[{"id":"test-model"}]}))
+            }))
+            .route("/v1/chat/completions", post(|| async {
+                let frames = stream! {
+                    yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"4\"}}]}\n\n"));
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    yield Ok(Bytes::from_static(b"data: [DONE]\n\n"));
+                };
+                ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(frames))
+            }));
+        let native_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let native = native_listener.local_addr().unwrap();
+        let native_task = tokio::spawn(async move {
+            axum::serve(native_listener, backend).await.unwrap();
+        });
+        let gateway_config = crate::config::Config::new(
+            "127.0.0.1:8098".parse().unwrap(),
+            &format!("http://{native}")
+        ).unwrap();
+        let router = crate::proxy::router(&gateway_config).unwrap();
+        let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_addr = gateway_listener.local_addr().unwrap();
+        let gateway_task = tokio::spawn(async move {
+            axum::serve(gateway_listener, router).await.unwrap();
+        });
+        let report = bench(BenchOptions {
+            direct: format!("http://{native}"),
+            gateway: format!("http://{gateway_addr}"),
+            model: "test-model".into(),
+            runs: 1, warmups: 0, max_tokens: 8, streaming: true,
+        }).await.unwrap();
+        assert_eq!(report["matching_output_pairs"], 1);
+        assert_eq!(report["streaming"], true);
+        assert!(report["direct"]["ttft_ms_p50"].as_f64().is_some());
+        assert!(report["gateway"]["ttft_ms_p50"].as_f64().is_some());
+        native_task.abort();
+        gateway_task.abort();
     }
 
     #[test]
