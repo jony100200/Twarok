@@ -1,4 +1,5 @@
-use crate::{config::Config, gguf, proxy};
+use crate::{config::Config, gguf, probe::{self, BackendKind}, proxy};
+use serde_json::json;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
@@ -23,11 +24,30 @@ pub struct Backend {
     pub context_size: u32,
     pub gpu_layers: u32,
     pub device: Option<String>,
+    pub kind: BackendKind,
 }
 
 impl Backend {
     pub fn validate(&self) -> Result<Value> {
         gguf::inspect(&self.prepare()?.model)
+    }
+
+    /// Verify the executable's native flags and selected GPU without loading weights.
+    pub async fn preflight(&self) -> Result<(Backend, Value)> {
+        let mut ready = self.prepare()?;
+        let model = gguf::inspect(&ready.model)?;
+        let report = probe::probe_server_binary(&ready.server).await?;
+        let selected = report.select_device(ready.kind, ready.device.as_deref(), ready.gpu_layers)?;
+        ready.device = selected;
+        let evidence = json!({
+            "schema": "twarok.launch_preflight.v1",
+            "model": model,
+            "backend": report.to_json(),
+            "selected_device": ready.device,
+            "gpu_layers": ready.gpu_layers,
+            "note": "No model inference was performed."
+        });
+        Ok((ready, evidence))
     }
 
     fn prepare(&self) -> Result<Backend> {
@@ -110,8 +130,7 @@ pub async fn managed(listen: SocketAddr, backend: Backend, startup_seconds: u64)
         (5..=600).contains(&startup_seconds),
         "startup timeout must be 5..600 seconds"
     );
-    let backend = backend.prepare()?;
-    gguf::inspect(&backend.model)?;
+    let (backend, _evidence) = backend.preflight().await?;
     let config = Config::new(listen, &format!("http://127.0.0.1:{}", backend.port))?;
 
     let listener = TcpListener::bind(config.listen)
@@ -531,6 +550,7 @@ mod tests {
             context_size: 4096,
             gpu_layers: 0,
             device: None,
+            kind: BackendKind::Auto,
         }
     }
 

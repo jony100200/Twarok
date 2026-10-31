@@ -4,7 +4,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use twarok::{
     backend::{self, Backend},
     config::Config,
-    gguf, proxy,
+    gguf, probe::{self, BackendKind}, proxy,
 };
 
 #[derive(Parser)]
@@ -33,6 +33,10 @@ enum Command {
         #[arg(value_name = "MODEL.GGUF")]
         model: PathBuf,
     },
+    Probe {
+        #[arg(long, value_name = "PATH")]
+        server: PathBuf,
+    },
     Check {
         #[arg(long, value_name = "PATH")]
         server: PathBuf,
@@ -46,6 +50,8 @@ enum Command {
         gpu_layers: u32,
         #[arg(long)]
         device: Option<String>,
+        #[arg(long, value_enum, default_value_t = BackendKind::Auto)]
+        backend: BackendKind,
     },
     Managed {
         #[arg(long, value_name = "PATH")]
@@ -62,6 +68,8 @@ enum Command {
         gpu_layers: u32,
         #[arg(long)]
         device: Option<String>,
+        #[arg(long, value_enum, default_value_t = BackendKind::Auto)]
+        backend: BackendKind,
         #[arg(long, default_value_t = 120)]
         startup_seconds: u64,
     },
@@ -74,6 +82,7 @@ fn backend(
     context_size: u32,
     gpu_layers: u32,
     device: Option<String>,
+    kind: BackendKind,
 ) -> Backend {
     Backend {
         server,
@@ -82,6 +91,7 @@ fn backend(
         context_size,
         gpu_layers,
         device,
+        kind,
     }
 }
 
@@ -113,6 +123,10 @@ async fn main() -> Result<()> {
         Command::Inspect { model } => {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);
         }
+        Command::Probe { server } => {
+            let report = probe::probe_server_binary(&server).await?;
+            println!("{}", serde_json::to_string_pretty(&report.to_json())?);
+        }
         Command::Check {
             server,
             model,
@@ -120,6 +134,7 @@ async fn main() -> Result<()> {
             context_size,
             gpu_layers,
             device,
+            backend: kind,
         } => {
             let selected = backend(
                 server,
@@ -128,12 +143,10 @@ async fn main() -> Result<()> {
                 context_size,
                 gpu_layers,
                 device,
+                kind,
             );
-            let metadata = selected.validate()?;
-            println!("{}", serde_json::to_string_pretty(&metadata)?);
-            println!(
-                "Local configuration valid; executable capability and inference not verified."
-            );
+            let (_, evidence) = selected.preflight().await?;
+            println!("{}", serde_json::to_string_pretty(&evidence)?);
         }
         Command::Managed {
             server,
@@ -143,6 +156,7 @@ async fn main() -> Result<()> {
             context_size,
             gpu_layers,
             device,
+            backend: kind,
             startup_seconds,
         } => {
             let selected = backend(
@@ -152,6 +166,7 @@ async fn main() -> Result<()> {
                 context_size,
                 gpu_layers,
                 device,
+                kind,
             );
             backend::managed(listen, selected, startup_seconds).await?;
         }

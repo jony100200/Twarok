@@ -19,15 +19,16 @@ cargo test --locked --all-targets
 
 ```sh
 twarok inspect path/to/model.gguf
+twarok probe --server path/to/llama-server
 twarok check --server path/to/llama-server --model path/to/model.gguf
-twarok managed --server path/to/llama-server --model path/to/model.gguf
+twarok managed --server path/to/llama-server --model path/to/model.gguf --backend cpu
 twarok serve --listen 127.0.0.1:8098 --upstream http://127.0.0.1:8080
 twarok doctor --upstream http://127.0.0.1:8080
 ```
 
 `managed` starts only the explicitly selected backend, binds it to `127.0.0.1:8099`, and exposes the proxy at `127.0.0.1:8098`. It accepts `/health` only from that child, stops the child on shutdown, and asks the operating system to stop the child if this process exits. It refuses an already-occupied backend port and never terminates an unrelated model service. Server and model paths are resolved to absolute paths before launch. Options include `--context-size`, `--gpu-layers` (CPU-safe default: 0), `--device`, `--backend-port`, and `--startup-seconds`.
 
-`inspect` and `check` read a bounded subset of GGUF metadata and tensor headers. They do not load tensor bytes. `check` validates file paths and arguments, **not** backend capabilities or inference correctness. No model weights, binaries, private paths or credentials are included.
+`inspect` reads bounded GGUF metadata and tensor headers without loading tensors. `probe` runs the supplied executable with `--version`, `--list-devices` and `--help` only. `check` validates the model, native flags and device selection without loading weights. `managed` applies the same checks before starting the backend. Choose `--backend cpu|sycl|vulkan|cuda|auto` and optionally `--device SYCL0` with `--gpu-layers`. GPU requests fail closed when device enumeration or required launch flags cannot be verified. No model weights, binaries, private paths or credentials are included.
 
 ## API and limits
 
@@ -37,4 +38,4 @@ twarok doctor --upstream http://127.0.0.1:8080
 
 Both listener and backend are loopback-only. The proxy bounds input to 1 MiB and in-flight requests to eight. Unknown application routes are not forwarded.
 
-Native GGUF tensor validity, real Intel GPU inference, backend crashes, device performance, cross-platform builds and distributed serving require independent acceptance tests; source inclusion is not a pass certificate.
+Full GGUF tensor validity, real Intel GPU inference, backend crashes, device performance, cross-platform builds and distributed serving require independent acceptance tests; source inclusion is not a pass certificate.
