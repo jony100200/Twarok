@@ -1,0 +1,369 @@
+use anyhow::{bail, ensure, Context, Result};
+use reqwest::{Client, Url};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const PROMPT: &str = "Reply with only the integer obtained by adding two and two.";
+
+#[derive(Debug, Clone)]
+pub struct BenchOptions {
+    pub direct: String,
+    pub gateway: String,
+    pub model: String,
+    pub runs: u8,
+    pub warmups: u8,
+    pub max_tokens: u16,
+    pub streaming: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Sample {
+    content: String,
+    elapsed_ms: f64,
+    ttft_ms: Option<f64>,
+    tokens: Option<u64>,
+}
+
+#[derive(Default)]
+struct StreamState {
+    buffer: Vec<u8>,
+    text: String,
+    done: bool,
+    tokens: Option<u64>,
+    first_token_ms: Option<f64>,
+}
+
+fn loopback_url(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).context("invalid endpoint URL")?;
+    ensure!(url.scheme() == "http", "endpoint must use local HTTP");
+    ensure!(
+        matches!(url.host_str(), Some("127.0.0.1" | "::1" | "[::1]")),
+        "endpoint must be numeric loopback"
+    );
+    ensure!(
+        url.port().is_some()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "endpoint must include a port and no credentials, path or query"
+    );
+    Ok(url)
+}
+
+impl BenchOptions {
+    fn validate(&self) -> Result<(Url, Url)> {
+        ensure!((1..=20).contains(&self.runs), "runs must be 1..20");
+        ensure!(self.warmups <= 3, "warmups must be 0..3");
+        ensure!((1..=256).contains(&self.max_tokens), "max_tokens must be 1..256");
+        ensure!(!self.model.trim().is_empty() && self.model.len() <= 256, "invalid model ID");
+        let direct = loopback_url(&self.direct)?;
+        let gateway = loopback_url(&self.gateway)?;
+        ensure!(direct != gateway, "direct and gateway must be different endpoints");
+        Ok((direct, gateway))
+    }
+}
+
+fn url_with_path(base: &Url, path: &str) -> Url {
+    let mut result = base.clone();
+    result.set_path(path);
+    result
+}
+
+fn client() -> Result<Client> {
+    Ok(Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(90))
+        .build()?)
+}
+
+async fn bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            chunk.len() <= MAX_RESPONSE_BYTES.saturating_sub(data.len()),
+            "backend response exceeds 2 MiB"
+        );
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+async fn check_model(client: &Client, base: &Url, expected: &str) -> Result<()> {
+    let response = client.get(url_with_path(base, "/v1/models")).send().await?;
+    ensure!(response.status().is_success(), "model discovery HTTP error");
+    let bytes = bounded_body(response).await?;
+    let json: Value = serde_json::from_slice(&bytes).context("invalid model discovery JSON")?;
+    let found = json["data"]
+        .as_array()
+        .context("missing model discovery list")?
+        .iter()
+        .any(|item| item["id"].as_str() == Some(expected));
+    ensure!(found, "requested model not advertised by both endpoints");
+    Ok(())
+}
+
+impl StreamState {
+    fn feed(&mut self, bytes: &[u8], started: Instant) -> Result<()> {
+        ensure!(bytes.len() <= MAX_RESPONSE_BYTES.saturating_sub(self.buffer.len()),
+                "SSE event exceeds limit");
+        self.buffer.extend_from_slice(bytes);
+        while let Some(end) = self.buffer.windows(2).position(|part| part == b"\n\n") {
+            let event: Vec<u8> = self.buffer.drain(..end + 2).collect();
+            let line = String::from_utf8(event).context("invalid SSE UTF-8")?;
+            for row in line.lines() {
+                if let Some(data) = row.strip_prefix("data:") {
+                    self.event(data.trim(), started)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, data: &str, started: Instant) -> Result<()> {
+        if self.done {
+            bail!("SSE data received after terminal marker");
+        }
+        if data == "[DONE]" {
+            self.done = true;
+            return Ok(());
+        }
+        let value: Value = serde_json::from_str(data).context("invalid SSE JSON")?;
+        if let Some(error) = value.get("error") {
+            bail!("upstream reported SSE error: {}", error.is_object());
+        }
+        if let Some(content) = value["choices"][0]["delta"]["content"].as_str() {
+            ensure!(content.len() <= MAX_RESPONSE_BYTES.saturating_sub(self.text.len()),
+                    "SSE completion exceeds limit");
+            if !content.is_empty() && self.first_token_ms.is_none() {
+                self.first_token_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            self.text.push_str(content);
+        }
+        if let Some(count) = value["usage"]["completion_tokens"].as_u64() {
+            self.tokens = Some(count);
+        }
+        Ok(())
+    }
+}
+
+async fn complete(client: &Client, base: &Url, opt: &BenchOptions) -> Result<Sample> {
+    let started = Instant::now();
+    let response = client
+        .post(url_with_path(base, "/v1/chat/completions"))
+        .json(&json!({
+            "model": opt.model,
+            "messages": [{"role": "user", "content": PROMPT}],
+            "temperature": 0,
+            "seed": 1,
+            "max_tokens": opt.max_tokens,
+            "stream": opt.streaming,
+            "stream_options": { "include_usage": true }
+        }))
+        .send()
+        .await?;
+    ensure!(response.status().is_success(), "completion HTTP error");
+    if opt.streaming {
+        let mut response = response;
+        let mut parsed = StreamState::default();
+        let mut received = 0usize;
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(chunk.len() <= MAX_RESPONSE_BYTES.saturating_sub(received),
+                    "streaming response exceeds 2 MiB");
+            received += chunk.len();
+            parsed.feed(&chunk, started)?;
+        }
+        ensure!(parsed.done, "SSE stream ended without [DONE]");
+        ensure!(parsed.buffer.iter().all(u8::is_ascii_whitespace),
+                "SSE stream ended with partial event");
+        ensure!(!parsed.text.is_empty(), "backend generated no text");
+        Ok(Sample {
+            content: parsed.text,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            ttft_ms: parsed.first_token_ms,
+            tokens: parsed.tokens,
+        })
+    } else {
+        let bytes = bounded_body(response).await?;
+        let json: Value = serde_json::from_slice(&bytes).context("invalid completion JSON")?;
+        let content = json["choices"][0]["message"]["content"]
+            .as_str()
+            .context("completion response missing message content")?;
+        ensure!(!content.is_empty(), "backend generated no text");
+        Ok(Sample {
+            content: content.to_owned(),
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            ttft_ms: None,
+            tokens: json["usage"]["completion_tokens"].as_u64(),
+        })
+    }
+}
+
+fn percentile(mut values: Vec<f64>, pct: f64) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let index = ((values.len() as f64 * pct).ceil() as usize).saturating_sub(1);
+    values.get(index).copied()
+}
+
+fn summary(samples: &[Sample]) -> Value {
+    let elapsed: Vec<f64> = samples.iter().map(|s| s.elapsed_ms).collect();
+    let ttft: Vec<f64> = samples.iter().filter_map(|s| s.ttft_ms).collect();
+    json!({
+        "latency_ms_p50": percentile(elapsed.clone(), 0.50),
+        "latency_ms_p95": percentile(elapsed, 0.95),
+        "ttft_ms_p50": percentile(ttft.clone(), 0.50),
+        "ttft_ms_p95": percentile(ttft, 0.95),
+        "completion_tokens": samples.iter().map(|s| s.tokens).collect::<Vec<_>>(),
+    })
+}
+
+/// Performs actual completions against two already-running local services.
+/// Never starts, shuts down, discovers or attaches to other processes.
+pub async fn bench(options: BenchOptions) -> Result<Value> {
+    let (direct, gateway) = options.validate()?;
+    let client = client()?;
+    check_model(&client, &direct, &options.model).await?;
+    check_model(&client, &gateway, &options.model).await?;
+
+    for _ in 0..options.warmups {
+        let _ = complete(&client, &direct, &options).await?;
+        let _ = complete(&client, &gateway, &options).await?;
+    }
+
+    let mut direct_samples = Vec::new();
+    let mut gateway_samples = Vec::new();
+    let mut matches = 0usize;
+    for index in 0..options.runs {
+        // Alternate order to reduce systematic first/second-request bias.
+        let (a, b) = if index % 2 == 0 {
+            (complete(&client, &direct, &options).await?,
+             complete(&client, &gateway, &options).await?)
+        } else {
+            let via = complete(&client, &gateway, &options).await?;
+            let native = complete(&client, &direct, &options).await?;
+            (native, via)
+        };
+        if a.content == b.content {
+            matches += 1;
+        }
+        direct_samples.push(a);
+        gateway_samples.push(b);
+    }
+    let direct_med = percentile(direct_samples.iter().map(|s| s.elapsed_ms).collect(), 0.5)
+        .context("no direct samples")?;
+    let gateway_med = percentile(gateway_samples.iter().map(|s| s.elapsed_ms).collect(), 0.5)
+        .context("no gateway samples")?;
+
+    Ok(json!({
+        "schema": "twarok.inference_acceptance.v1",
+        "runs": options.runs,
+        "warmups": options.warmups,
+        "streaming": options.streaming,
+        "max_tokens": options.max_tokens,
+        "model_identity": "confirmed-on-both-endpoints",
+        "matching_output_pairs": matches,
+        "all_output_pairs_match": matches == options.runs as usize,
+        "direct": summary(&direct_samples),
+        "gateway": summary(&gateway_samples),
+        "gateway_minus_direct_p50_ms": gateway_med - direct_med,
+        "note": "Sequential observed wall time; not GPU decode throughput or proof of speedup. Response text, model name, prompt and endpoint addresses are not included in this report. Only explicit already-running local services were queried."
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::{get, post}, Json, Router};
+    use tokio::{net::TcpListener, task::JoinHandle};
+
+    async fn server() -> (Url, JoinHandle<()>) {
+        let router = Router::new()
+            .route("/v1/models", get(|| async {
+                Json(json!({"data":[{"id":"test-model"}]}))
+            }))
+            .route("/v1/chat/completions", post(|| async {
+                Json(json!({"choices":[{"message":{"content":"4"}}],"usage":{"completion_tokens":1}}))
+            }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (Url::parse(&format!("http://{addr}")).unwrap(), task)
+    }
+
+    #[test]
+    fn rejects_external_credentials_and_implicit_ports() {
+        for invalid in [
+            "http://example.com:8080",
+            "http://127.0.0.1/v1",
+            "http://127.0.0.1:80/",
+            "http://u:p@127.0.0.1:1234/",
+            "https://127.0.0.1:8080/",
+            "http://127.0.0.1:8080/v1",
+        ] {
+            assert!(loopback_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn parses_fragmented_sse_and_requires_terminal_event() {
+        let started = Instant::now();
+        let mut s = StreamState::default();
+        s.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"4\"", started).unwrap();
+        assert_eq!(s.text, "");
+        s.feed(b"}}]}\n\ndata: [DONE]\n\n", started).unwrap();
+        assert_eq!(s.text, "4");
+        assert!(s.done);
+        assert!(s.first_token_ms.is_some());
+        assert!(s.feed(b"data: [DONE]\n\n", started).is_err());
+    }
+
+    #[test]
+    fn statistics_use_explicit_small_sample_nearest_rank() {
+        assert_eq!(percentile(vec![5.0, 1.0, 3.0], 0.50), Some(3.0));
+        assert_eq!(percentile(vec![5.0, 1.0, 3.0], 0.95), Some(5.0));
+        assert_eq!(percentile(Vec::new(), 0.95), None);
+    }
+
+    #[tokio::test]
+    async fn compares_live_local_http_without_disclosing_generated_text() {
+        let (direct, d) = server().await;
+        let (gateway, g) = server().await;
+        let report = bench(BenchOptions {
+            direct: direct.to_string(),
+            gateway: gateway.to_string(),
+            model: "test-model".into(),
+            runs: 2,
+            warmups: 1,
+            max_tokens: 8,
+            streaming: false,
+        }).await.unwrap();
+        assert_eq!(report["matching_output_pairs"], 2);
+        assert_eq!(report["all_output_pairs_match"], true);
+        let text = report.to_string();
+        assert!(!text.contains("test-model"));
+        assert!(!text.contains("127.0.0.1"));
+        d.abort(); g.abort();
+    }
+
+    #[tokio::test]
+    async fn refuses_nonmatching_model_without_completions() {
+        let (direct, d) = server().await;
+        let (gateway, g) = server().await;
+        let result = bench(BenchOptions {
+            direct: direct.to_string(), gateway: gateway.to_string(),
+            model: "wrong-model".into(), runs: 1, warmups: 0,
+            max_tokens: 8, streaming: false,
+        }).await;
+        assert!(result.is_err());
+        d.abort(); g.abort();
+    }
+}

@@ -35,6 +35,26 @@ enum Command {
         #[arg(value_name = "MODEL.GGUF")]
         model: PathBuf,
     },
+    /// Compare the same selected model through a direct local server and a separate gateway.
+    /// This command sends actual inference requests; no server is started.
+    Bench {
+        #[arg(long)]
+        direct: String,
+        #[arg(long)]
+        gateway: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long, default_value_t = 3)]
+        runs: u8,
+        #[arg(long, default_value_t = 1)]
+        warmups: u8,
+        #[arg(long, default_value_t = 64)]
+        max_tokens: u16,
+        #[arg(long, default_value_t = false)]
+        streaming: bool,
+        #[arg(long, default_value_t = false)]
+        execute: bool,
+    },
     Probe {
         #[arg(long, value_name = "PATH")]
         server: PathBuf,
@@ -124,6 +144,15 @@ async fn main() -> Result<()> {
         }
         Command::Inspect { model } => {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);
+        }
+        Command::Bench {
+            direct, gateway, model, runs, warmups, max_tokens, streaming, execute,
+        } => {
+            anyhow::ensure!(execute, "bench sends real inference requests; provide --execute explicitly");
+            let receipt = twarok::acceptance::bench(twarok::acceptance::BenchOptions {
+                direct, gateway, model, runs, warmups, max_tokens, streaming,
+            }).await?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
         }
         Command::Probe { server } => {
             let report = probe::probe_server_binary(&server).await?;

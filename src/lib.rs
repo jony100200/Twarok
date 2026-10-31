@@ -1,3 +1,4 @@
+pub mod acceptance;
 pub mod backend;
 pub mod config;
 pub mod gguf;

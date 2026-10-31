@@ -20,6 +20,7 @@ cargo test --locked --all-targets
 ```sh
 twarok inspect path/to/model.gguf
 twarok probe --server path/to/llama-server
+twarok bench --direct http://127.0.0.1:8080 --gateway http://127.0.0.1:8098 --model YOUR_MODEL_ID --runs 3 --streaming --execute
 twarok check --server path/to/llama-server --model path/to/model.gguf
 twarok managed --server path/to/llama-server --model path/to/model.gguf --backend cpu
 twarok serve --listen 127.0.0.1:8098 --upstream http://127.0.0.1:8080
@@ -29,6 +30,10 @@ twarok doctor --upstream http://127.0.0.1:8080
 `managed` starts only the explicitly selected backend, binds it to `127.0.0.1:8099`, and exposes the proxy at `127.0.0.1:8098`. It accepts `/health` only from that child, stops the child on shutdown, and asks the operating system to stop the child if this process exits. It refuses an already-occupied backend port and never terminates an unrelated model service. Server and model paths are resolved to absolute paths before launch. Options include `--context-size`, `--gpu-layers` (CPU-safe default: 0), `--device`, `--backend-port`, and `--startup-seconds`.
 
 `inspect` reads bounded GGUF metadata and tensor headers without loading tensors. `probe` runs the supplied executable with `--version`, `--list-devices` and `--help` only. `check` validates the model, native flags and device selection without loading weights. `managed` applies the same checks before starting the backend. Choose `--backend cpu|sycl|vulkan|cuda|auto` and optionally `--device SYCL0` with `--gpu-layers`. GPU requests fail closed when device enumeration or required launch flags cannot be verified. No model weights, binaries, private paths or credentials are included.
+
+## Explicit end-to-end inference acceptance
+
+`bench` is opt-in (`--execute`). Against **already-running** direct and proxy services on distinct loopback ports, it confirms the requested model ID on both, sends one fixed non-sensitive prompt, warms both endpoints, alternates request order, and measures wall-clock p50/p95, streaming first-content latency (with `--streaming`), and generated text equality. Results omit model IDs, paths, endpoints and generated text. Only 1–20 paired runs, 0–3 warmups and 1–256 generated tokens per call are accepted. It never starts, stops or replaces a model process. Benchmarks represent observed sequential HTTP latency, **not** kernel throughput or speedup proof.
 
 ## API and limits
 
