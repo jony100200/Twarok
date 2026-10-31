@@ -1,0 +1,19 @@
+[package]
+name = "twarok"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Standalone Rust inference transport for local llama.cpp servers"
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+anyhow = "1"
+async-stream = "0.3"
+axum = "0.8"
+clap = { version = "4.5", features = ["derive"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }

@@ -1,0 +1,7 @@
+/target/
+*.gguf
+*.safetensors
+*.log
+*.tmp
+/runtime/
+/models/
