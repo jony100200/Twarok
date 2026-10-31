@@ -5,11 +5,15 @@ use std::{
     ffi::OsString,
     fs,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, process::{Child, Command}, time::sleep};
+use tokio::{
+    net::TcpListener,
+    process::{Child, Command},
+    time::sleep,
+};
 
 #[derive(Debug, Clone)]
 pub struct Backend {
@@ -23,21 +27,31 @@ pub struct Backend {
 
 impl Backend {
     pub fn validate(&self) -> Result<Value> {
+        gguf::inspect(&self.prepare()?.model)
+    }
+
+    fn prepare(&self) -> Result<Backend> {
         self.validate_options()?;
-        ensure!(fs::metadata(&self.server).context("server binary missing")?.is_file(), "server is not a file");
-        ensure!(fs::metadata(&self.model).context("model file missing")?.is_file(), "model is not a file");
-        gguf::inspect(&self.model)
+        let mut ready = self.clone();
+        ready.server = resolve_existing_file(&self.server, "server")?;
+        ready.model = resolve_existing_file(&self.model, "model")?;
+        Ok(ready)
     }
 
     fn validate_options(&self) -> Result<()> {
         ensure!(self.port > 0, "backend port must be non-zero");
-        ensure!((256..=1_048_576).contains(&self.context_size), "invalid context size");
+        ensure!(
+            (256..=1_048_576).contains(&self.context_size),
+            "invalid context size"
+        );
         ensure!(self.gpu_layers <= 100_000, "invalid GPU layer count");
         if let Some(device) = &self.device {
             ensure!(
                 !device.is_empty()
                     && device.len() <= 64
-                    && device.chars().all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c)),
+                    && device
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c)),
                 "invalid device name"
             );
         }
@@ -79,7 +93,7 @@ async fn wait_ready(child: &mut Child, port: u16, seconds: u64) -> Result<()> {
             .send()
             .await
         {
-            if response.status().is_success() {
+            if response.status().is_success() && owns_port(child, port).unwrap_or(false) {
                 return Ok(());
             }
         }
@@ -91,13 +105,13 @@ async fn wait_ready(child: &mut Child, port: u16, seconds: u64) -> Result<()> {
 }
 
 // This process owns only the child it created. Never discovers or kills other workers.
-pub async fn managed(
-    listen: SocketAddr,
-    backend: Backend,
-    startup_seconds: u64,
-) -> Result<()> {
-    ensure!((5..=600).contains(&startup_seconds), "startup timeout must be 5..600 seconds");
-    backend.validate()?;
+pub async fn managed(listen: SocketAddr, backend: Backend, startup_seconds: u64) -> Result<()> {
+    ensure!(
+        (5..=600).contains(&startup_seconds),
+        "startup timeout must be 5..600 seconds"
+    );
+    let backend = backend.prepare()?;
+    gguf::inspect(&backend.model)?;
     let config = Config::new(listen, &format!("http://127.0.0.1:{}", backend.port))?;
 
     let listener = TcpListener::bind(config.listen)
@@ -108,22 +122,32 @@ pub async fn managed(
         .context("native backend port is already occupied")?;
 
     let mut command = Command::new(&backend.server);
-    command
-        .args(backend.arguments()?)
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true);
+    configure_child_command(&mut command);
+    command.args(backend.arguments()?);
     drop(reservation);
-    let mut child = command.spawn().context("failed to start native inference backend")?;
+    let mut child = command
+        .spawn()
+        .context("failed to start native inference backend")?;
+    let containment = match contain_child(&child) {
+        Ok(guard) => guard,
+        Err(error) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(error);
+        }
+    };
 
     if let Err(error) = wait_ready(&mut child, backend.port, startup_seconds).await {
         let _ = child.start_kill();
         let _ = child.wait().await;
+        drop(containment);
         return Err(error);
     }
 
-    println!("Twarok serving on {} with a managed local backend", config.listen);
+    println!(
+        "Twarok serving on {} with a managed local backend",
+        config.listen
+    );
     let router = proxy::router(&config)?;
     let unexpected_exit = tokio::select! {
         signal = tokio::signal::ctrl_c() => {
@@ -143,7 +167,355 @@ pub async fn managed(
     }
     let _ = child.start_kill();
     let _ = child.wait().await;
+    drop(containment);
     Ok(())
+}
+
+fn resolve_existing_file(path: &Path, label: &str) -> Result<PathBuf> {
+    let meta = fs::metadata(path).with_context(|| format!("{label} missing"))?;
+    ensure!(meta.is_file(), "{label} is not a file");
+    let canonical =
+        fs::canonicalize(path).with_context(|| format!("{label} path is unavailable"))?;
+    Ok(plain_absolute(&canonical))
+}
+
+fn plain_absolute(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+fn configure_child_command(command: &mut Command) {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(|| {
+                if prctl(1, 9, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+}
+
+fn contain_child(child: &Child) -> Result<ProcessGuard> {
+    #[cfg(windows)]
+    {
+        let Some(handle) = child.raw_handle() else {
+            return Ok(ProcessGuard {
+                job: std::ptr::null_mut(),
+            });
+        };
+        contain_raw(handle)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        Ok(ProcessGuard::empty())
+    }
+}
+
+fn owns_port(child: &Child, port: u16) -> Result<bool> {
+    let Some(pid) = child.id() else {
+        return Ok(false);
+    };
+    match port_owner(port)? {
+        Some(found) => Ok(found == pid),
+        None => {
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                Ok(false)
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            {
+                let _ = pid;
+                Ok(true)
+            }
+        }
+    }
+}
+
+struct ProcessGuard {
+    #[cfg(windows)]
+    job: *mut std::ffi::c_void,
+}
+
+impl ProcessGuard {
+    #[cfg(not(windows))]
+    fn empty() -> Self {
+        Self {}
+    }
+
+    #[cfg(all(windows, test))]
+    fn armed(&self) -> bool {
+        !self.job.is_null()
+    }
+}
+
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            if !self.job.is_null() {
+                CloseHandle(self.job);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(attrs: *mut std::ffi::c_void, name: *const u16) -> *mut std::ffi::c_void;
+    fn SetInformationJobObject(
+        job: *mut std::ffi::c_void,
+        class: i32,
+        info: *const std::ffi::c_void,
+        len: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(job: *mut std::ffi::c_void, process: *mut std::ffi::c_void) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    fn GetExtendedTcpTable(
+        table: *mut std::ffi::c_void,
+        size: *mut u32,
+        order: i32,
+        family: u32,
+        class: i32,
+        reserved: u32,
+    ) -> u32;
+}
+
+#[cfg(windows)]
+fn contain_raw(process: std::os::windows::io::RawHandle) -> Result<ProcessGuard> {
+    #[repr(C)]
+    struct BasicLimit {
+        per_process_user_time: i64,
+        per_job_user_time: i64,
+        limit_flags: u32,
+        _pad0: u32,
+        min_ws: usize,
+        max_ws: usize,
+        active_process_limit: u32,
+        _pad1: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    struct IoCounters {
+        reads: u64,
+        writes: u64,
+        other: u64,
+        read_bytes: u64,
+        write_bytes: u64,
+        other_bytes: u64,
+    }
+    #[repr(C)]
+    struct ExtendedLimit {
+        basic: BasicLimit,
+        io: IoCounters,
+        process_memory: usize,
+        job_memory: usize,
+        peak_process: usize,
+        peak_job: usize,
+    }
+
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+        if job.is_null() {
+            return Ok(ProcessGuard {
+                job: std::ptr::null_mut(),
+            });
+        }
+        let mut info = ExtendedLimit {
+            basic: BasicLimit {
+                per_process_user_time: 0,
+                per_job_user_time: 0,
+                limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                _pad0: 0,
+                min_ws: 0,
+                max_ws: 0,
+                active_process_limit: 0,
+                _pad1: 0,
+                affinity: 0,
+                priority_class: 0,
+                scheduling_class: 0,
+            },
+            io: IoCounters {
+                reads: 0,
+                writes: 0,
+                other: 0,
+                read_bytes: 0,
+                write_bytes: 0,
+                other_bytes: 0,
+            },
+            process_memory: 0,
+            job_memory: 0,
+            peak_process: 0,
+            peak_job: 0,
+        };
+        let configured = SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            &mut info as *mut ExtendedLimit as *const std::ffi::c_void,
+            std::mem::size_of::<ExtendedLimit>() as u32,
+        );
+        if configured == 0 || AssignProcessToJobObject(job, process) == 0 {
+            CloseHandle(job);
+            return Ok(ProcessGuard {
+                job: std::ptr::null_mut(),
+            });
+        }
+        Ok(ProcessGuard { job })
+    }
+}
+
+fn port_owner(port: u16) -> Result<Option<u32>> {
+    #[cfg(windows)]
+    {
+        windows_listener_pid(port)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_listener_pid(port)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = port;
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+fn windows_listener_pid(port: u16) -> Result<Option<u32>> {
+    #[repr(C)]
+    struct Row {
+        state: u32,
+        local_addr: u32,
+        local_port: u32,
+        remote_addr: u32,
+        remote_port: u32,
+        owning_pid: u32,
+    }
+    const AF_INET: u32 = 2;
+    const TCP_TABLE_OWNER_PID_LISTENER: i32 = 3;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    unsafe {
+        let mut size = 0u32;
+        let first = GetExtendedTcpTable(
+            std::ptr::null_mut(),
+            &mut size,
+            0,
+            AF_INET,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        );
+        if first != ERROR_INSUFFICIENT_BUFFER && first != 0 {
+            bail!("cannot inspect the loopback listener");
+        }
+        let mut buffer = vec![0u8; size as usize];
+        let status = GetExtendedTcpTable(
+            buffer.as_mut_ptr() as *mut std::ffi::c_void,
+            &mut size,
+            0,
+            AF_INET,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        );
+        if status != 0 {
+            bail!("cannot inspect the loopback listener");
+        }
+        if buffer.len() < 4 {
+            return Ok(None);
+        }
+        let count = u32::from_le_bytes(buffer[..4].try_into().unwrap_or([0; 4])) as usize;
+        let rows = &buffer[4..];
+        let row_size = std::mem::size_of::<Row>();
+        for index in 0..count {
+            let start = index * row_size;
+            let end = start + row_size;
+            if end > rows.len() {
+                break;
+            }
+            let row: Row = std::ptr::read_unaligned(rows[start..end].as_ptr() as *const Row);
+            let found = u16::from_be((row.local_port & 0xFFFF) as u16);
+            let loopback = u32::from_le_bytes([127, 0, 0, 1]);
+            if found == port && row.local_addr == loopback {
+                return Ok(Some(row.owning_pid));
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_listener_pid(port: u16) -> Result<Option<u32>> {
+    let text = fs::read_to_string("/proc/net/tcp").context("cannot inspect loopback listeners")?;
+    let needle = format!("0100007F:{port:04X}");
+    for line in text.lines().skip(1) {
+        let mut fields = line.split_whitespace();
+        let Some(local) = fields.nth(1) else {
+            continue;
+        };
+        if !local.eq_ignore_ascii_case(&needle) {
+            continue;
+        }
+        let Some(inode) = fields.nth(7) else {
+            continue;
+        };
+        if let Some(pid) = linux_pid_for_socket(inode) {
+            return Ok(Some(pid));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_pid_for_socket(inode: &str) -> Option<u32> {
+    let target = format!("socket:[{inode}]");
+    let proc = fs::read_dir("/proc").ok()?;
+    for entry in proc.flatten() {
+        let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+        let fd_dir = entry.path().join("fd");
+        let fds = fs::read_dir(fd_dir).ok();
+        let Some(fds) = fds else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            if fs::read_link(fd.path())
+                .ok()
+                .and_then(|path| path.to_str().map(str::to_string))
+                == Some(target.clone())
+            {
+                return Some(pid);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -183,5 +555,62 @@ mod tests {
         value.context_size = 4096;
         value.device = Some("SYCL0;shutdown".into());
         assert!(value.arguments().is_err());
+    }
+
+    #[test]
+    fn resolves_files_without_a_verbatim_prefix() {
+        let dir = std::env::temp_dir().join(format!("twarok-path-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("model.gguf");
+        fs::write(&file, b"gguf").unwrap();
+        let mut value = backend();
+        value.server = file.clone();
+        value.model = file;
+        let ready = value.prepare().unwrap();
+        let server = ready.server.to_string_lossy();
+        assert!(ready.server.is_absolute());
+        assert!(!server.starts_with(r"\\?\"));
+        let mut directory = backend();
+        directory.server = dir.clone();
+        assert!(directory.prepare().is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recognizes_this_process_as_the_loopback_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(port_owner(port).unwrap(), Some(std::process::id()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_the_job_stops_the_child() {
+        use std::os::windows::io::AsRawHandle;
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "8", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let guard = contain_raw(child.as_raw_handle()).unwrap();
+        if !guard.armed() {
+            drop(guard);
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        // Job-close termination reports exit code 0. The child must still be
+        // running while the job handle is open, then stop when it closes.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(child.try_wait().unwrap().is_none());
+        drop(guard);
+        let started = std::time::Instant::now();
+        let status = child.wait().unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "job close left the child running: {status}"
+        );
     }
 }

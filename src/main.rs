@@ -1,10 +1,17 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf};
-use twarok::{backend::{self, Backend}, config::Config, gguf, proxy};
+use twarok::{
+    backend::{self, Backend},
+    config::Config,
+    gguf, proxy,
+};
 
 #[derive(Parser)]
-#[command(name = "twarok", about = "Standalone Rust transport for local inference")]
+#[command(
+    name = "twarok",
+    about = "Standalone Rust transport for local inference"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -68,7 +75,14 @@ fn backend(
     gpu_layers: u32,
     device: Option<String>,
 ) -> Backend {
-    Backend { server, model, port, context_size, gpu_layers, device }
+    Backend {
+        server,
+        model,
+        port,
+        context_size,
+        gpu_layers,
+        device,
+    }
 }
 
 #[tokio::main]
@@ -99,17 +113,46 @@ async fn main() -> Result<()> {
         Command::Inspect { model } => {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);
         }
-        Command::Check { server, model, backend_port, context_size, gpu_layers, device } => {
-            let selected = backend(server, model, backend_port, context_size, gpu_layers, device);
+        Command::Check {
+            server,
+            model,
+            backend_port,
+            context_size,
+            gpu_layers,
+            device,
+        } => {
+            let selected = backend(
+                server,
+                model,
+                backend_port,
+                context_size,
+                gpu_layers,
+                device,
+            );
             let metadata = selected.validate()?;
             println!("{}", serde_json::to_string_pretty(&metadata)?);
-            println!("Local configuration valid; executable capability and inference not verified.");
+            println!(
+                "Local configuration valid; executable capability and inference not verified."
+            );
         }
         Command::Managed {
-            server, model, listen, backend_port, context_size,
-            gpu_layers, device, startup_seconds,
+            server,
+            model,
+            listen,
+            backend_port,
+            context_size,
+            gpu_layers,
+            device,
+            startup_seconds,
         } => {
-            let selected = backend(server, model, backend_port, context_size, gpu_layers, device);
+            let selected = backend(
+                server,
+                model,
+                backend_port,
+                context_size,
+                gpu_layers,
+                device,
+            );
             backend::managed(listen, selected, startup_seconds).await?;
         }
     }

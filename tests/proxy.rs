@@ -21,12 +21,19 @@ async fn spawn(app: Router) -> (SocketAddr, JoinHandle<()>) {
 #[tokio::test]
 async fn forwards_models_and_preserves_upstream_errors() {
     let upstream = Router::new()
-        .route("/v1/models", get(|| async {
-            axum::Json(serde_json::json!({"data": [{"id": "test-model"}]}))
-        }))
-        .route("/v1/embeddings", post(|| async {
-            (StatusCode::UNPROCESSABLE_ENTITY, "invalid embedding request")
-        }));
+        .route(
+            "/v1/models",
+            get(|| async { axum::Json(serde_json::json!({"data": [{"id": "test-model"}]})) }),
+        )
+        .route(
+            "/v1/embeddings",
+            post(|| async {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid embedding request",
+                )
+            }),
+        );
     let (upstream_addr, upstream_task) = spawn(upstream).await;
     let config = Config::new(
         "127.0.0.1:8098".parse().unwrap(),
@@ -68,7 +75,10 @@ async fn forwards_sse_without_waiting_for_the_end() {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 yield Ok(Bytes::from_static(b"data: [DONE]\n\n"));
             };
-            ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(chunks))
+            (
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                Body::from_stream(chunks),
+            )
         }),
     );
     let (upstream_addr, upstream_task) = spawn(upstream).await;
@@ -86,7 +96,10 @@ async fn forwards_sse_without_waiting_for_the_end() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/event-stream");
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream"
+    );
     let first = tokio::time::timeout(Duration::from_secs(3), response.chunk())
         .await
         .unwrap()

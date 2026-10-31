@@ -27,9 +27,14 @@ impl Config {
                 && upstream.password().is_none(),
             "upstream must be a base URL without credentials, path or query"
         );
-        let port = upstream.port_or_known_default().context("upstream port is missing")?;
+        let port = upstream
+            .port_or_known_default()
+            .context("upstream port is missing")?;
         ensure!(port != 0, "upstream port must be non-zero");
-        ensure!(port != listen.port(), "upstream and listener ports must differ");
+        ensure!(
+            port != listen.port(),
+            "upstream and listener ports must differ"
+        );
         Ok(Self { listen, upstream })
     }
 }

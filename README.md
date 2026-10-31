@@ -1,6 +1,6 @@
 # Twarok
 
-Independent, local-first Rust inference transport. It currently provides GGUF header inspection, explicit native llama.cpp-compatible backend management and a bounded OpenAI-compatible streaming proxy. It has **no dependency on an enclosing workspace**.
+Independent, local-first Rust inference transport. It currently provides bounded GGUF header inspection, explicit native llama.cpp-compatible backend management and a bounded OpenAI-compatible streaming proxy. It has **no dependency on an enclosing workspace**.
 
 Compute remains in the supplied native backend (ggml/llama.cpp); Twarok does not claim to implement Rust GPU kernels or improve token throughput.
 
@@ -9,10 +9,10 @@ Compute remains in the supplied native backend (ggml/llama.cpp); Twarok does not
 From this directory:
 
 ```sh
-cargo build --release
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
 ```
 
 ## Commands
@@ -25,9 +25,9 @@ twarok serve --listen 127.0.0.1:8098 --upstream http://127.0.0.1:8080
 twarok doctor --upstream http://127.0.0.1:8080
 ```
 
-`managed` starts only the explicitly selected backend, binds it to `127.0.0.1:8099`, waits for its health endpoint, and exposes the proxy at `127.0.0.1:8098`. It stops its own child on normal shutdown and refuses already-occupied backend ports. It never attaches to or terminates an existing unrelated model service. Options include `--context-size`, `--gpu-layers` (CPU-safe default: 0), `--device`, `--backend-port`, and `--startup-seconds`.
+`managed` starts only the explicitly selected backend, binds it to `127.0.0.1:8099`, and exposes the proxy at `127.0.0.1:8098`. It accepts `/health` only from that child, stops the child on shutdown, and asks the operating system to stop the child if this process exits. It refuses an already-occupied backend port and never terminates an unrelated model service. Server and model paths are resolved to absolute paths before launch. Options include `--context-size`, `--gpu-layers` (CPU-safe default: 0), `--device`, `--backend-port`, and `--startup-seconds`.
 
-`inspect` and `check` read a bounded subset of GGUF metadata without loading tensors. `check` validates file paths and arguments, **not** backend capabilities or inference correctness. No model weights, binaries, private paths or credentials are included.
+`inspect` and `check` read a bounded subset of GGUF metadata and tensor headers. They do not load tensor bytes. `check` validates file paths and arguments, **not** backend capabilities or inference correctness. No model weights, binaries, private paths or credentials are included.
 
 ## API and limits
 
