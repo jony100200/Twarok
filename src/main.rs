@@ -50,6 +50,8 @@ enum Command {
         warmups: u8,
         #[arg(long, default_value_t = 64)]
         max_tokens: u16,
+        #[arg(long, default_value_t = 90)]
+        generation_seconds: u16,
         #[arg(long, default_value_t = false)]
         streaming: bool,
         #[arg(long, default_value_t = false)]
@@ -75,6 +77,10 @@ enum Command {
         max_model_mib: u64,
         #[arg(long, default_value_t = 120)]
         startup_seconds: u64,
+        #[arg(long, default_value_t = 90)]
+        generation_seconds: u16,
+        #[arg(long, default_value_t = 1024)]
+        gpu_headroom_mib: u64,
         #[arg(long, default_value_t = 2)]
         runs: u8,
         #[arg(long, default_value_t = true)]
@@ -179,6 +185,7 @@ async fn main() -> Result<()> {
             runs,
             warmups,
             max_tokens,
+            generation_seconds,
             streaming,
             execute,
         } => {
@@ -194,6 +201,7 @@ async fn main() -> Result<()> {
                 warmups,
                 max_tokens,
                 streaming,
+                generation_seconds,
             })
             .await?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
@@ -208,6 +216,8 @@ async fn main() -> Result<()> {
             context_size,
             max_model_mib,
             startup_seconds,
+            generation_seconds,
+            gpu_headroom_mib,
             runs,
             streaming,
             execute,
@@ -222,6 +232,8 @@ async fn main() -> Result<()> {
                 model_id,
                 max_model_mib,
                 startup_seconds,
+                generation_seconds,
+                gpu_headroom_mib,
                 runs,
                 streaming,
             )
