@@ -288,15 +288,15 @@ pub async fn smoke(
         value = acceptance::bench(options) => value,
         error = axum::serve(gateway_listener, router) => {
             match error {
-                Ok(()) => bail!("temporary gateway closed unexpectedly"),
+                Ok(()) => Err(anyhow::anyhow!("temporary gateway closed unexpectedly")),
                 Err(error) => Err(error.into()),
             }
         }
         status = child.wait() => {
-            bail!("native backend exited during inference: {}", status?)
+            Err(anyhow::anyhow!("native backend exited during inference: {}", status?))
         }
         _ = tokio::signal::ctrl_c() => {
-            bail!("smoke test interrupted")
+            Err(anyhow::anyhow!("smoke test interrupted"))
         }
     };
 
