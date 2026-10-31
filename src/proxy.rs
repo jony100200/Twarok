@@ -93,7 +93,7 @@ async fn forward(State(state): State<AppState>, request: Request<Body>) -> Respo
     let mut upstream_request = state.client.request(parts.method, target).body(payload);
     for name in [header::ACCEPT, header::AUTHORIZATION, header::CONTENT_TYPE] {
         if let Some(value) = parts.headers.get(&name) {
-            upstream_request = upstream_request.header(name, value);
+            upstream_request = upstream_request.header(name, value.clone());
         }
     }
 
