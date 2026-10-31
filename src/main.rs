@@ -4,7 +4,9 @@ use std::{net::SocketAddr, path::PathBuf};
 use twarok::{
     backend::{self, Backend},
     config::Config,
-    gguf, probe::{self, BackendKind}, proxy,
+    gguf,
+    probe::{self, BackendKind},
+    proxy,
 };
 
 #[derive(Parser)]

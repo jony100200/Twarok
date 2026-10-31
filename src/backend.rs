@@ -1,6 +1,11 @@
-use crate::{config::Config, gguf, probe::{self, BackendKind}, proxy};
-use serde_json::json;
+use crate::{
+    config::Config,
+    gguf,
+    probe::{self, BackendKind},
+    proxy,
+};
 use anyhow::{bail, ensure, Context, Result};
+use serde_json::json;
 use serde_json::Value;
 use std::{
     ffi::OsString,
@@ -37,7 +42,8 @@ impl Backend {
         let mut ready = self.prepare()?;
         let model = gguf::inspect(&ready.model)?;
         let report = probe::probe_server_binary(&ready.server).await?;
-        let selected = report.select_device(ready.kind, ready.device.as_deref(), ready.gpu_layers)?;
+        let selected =
+            report.select_device(ready.kind, ready.device.as_deref(), ready.gpu_layers)?;
         ready.device = selected;
         let evidence = json!({
             "schema": "twarok.launch_preflight.v1",
@@ -260,7 +266,7 @@ fn owns_port(child: &Child, port: u16) -> Result<bool> {
             #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = pid;
-                Ok(true)
+                Ok(false)
             }
         }
     }
@@ -518,7 +524,10 @@ fn linux_pid_for_socket(inode: &str) -> Option<u32> {
     let target = format!("socket:[{inode}]");
     let proc = fs::read_dir("/proc").ok()?;
     for entry in proc.flatten() {
-        let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+        let name = entry.file_name();
+        let Ok(pid) = name.to_string_lossy().parse::<u32>() else {
+            continue;
+        };
         let fd_dir = entry.path().join("fd");
         let fds = fs::read_dir(fd_dir).ok();
         let Some(fds) = fds else {

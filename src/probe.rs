@@ -1,12 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use clap::ValueEnum;
 use serde_json::{json, Value};
-use std::{
-    collections::HashSet,
-    path::Path,
-    process::Stdio,
-    time::Duration,
-};
+use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -89,43 +84,70 @@ impl ProbeReport {
         gpu_layers: u32,
     ) -> Result<Option<String>> {
         ensure!(self.help_checked, "backend --help could not be verified");
-        for flag in ["--model", "--host", "--port", "--ctx-size", "--n-gpu-layers"] {
-            ensure!(has_flag(&self.help, flag), "backend does not advertise {flag}");
+        for flag in [
+            "--model",
+            "--host",
+            "--port",
+            "--ctx-size",
+            "--n-gpu-layers",
+        ] {
+            ensure!(
+                has_flag(&self.help, flag),
+                "backend does not advertise {flag}"
+            );
         }
         if requested_backend == BackendKind::Cpu {
             ensure!(gpu_layers == 0, "CPU backend cannot request GPU layers");
-            ensure!(requested_device.is_none(), "CPU backend cannot select a GPU");
+            ensure!(
+                requested_device.is_none(),
+                "CPU backend cannot select a GPU"
+            );
             return Ok(None);
         }
-        let wants_gpu = gpu_layers > 0 || requested_device.is_some() || requested_backend != BackendKind::Auto;
+        let wants_gpu =
+            gpu_layers > 0 || requested_device.is_some() || requested_backend != BackendKind::Auto;
         if !wants_gpu {
             return Ok(None);
         }
         ensure!(self.devices_checked, "backend device enumeration failed");
-        ensure!(has_flag(&self.help, "--device"), "backend does not advertise --device");
-        let candidates: Vec<_> = self.devices.iter()
+        ensure!(
+            has_flag(&self.help, "--device"),
+            "backend does not advertise --device"
+        );
+        let candidates: Vec<_> = self
+            .devices
+            .iter()
             .filter(|d| requested_backend.matches(&d.id))
             .collect();
-        ensure!(!candidates.is_empty(), "requested GPU backend has no enumerated devices");
+        ensure!(
+            !candidates.is_empty(),
+            "requested GPU backend has no enumerated devices"
+        );
         let selected = if let Some(id) = requested_device {
             ensure!(
                 valid_device_id(id),
                 "device id must contain only safe ASCII letters, numbers, underscores, hyphens, dots or colons"
             );
-            candidates.into_iter()
+            candidates
+                .into_iter()
                 .find(|d| d.id.eq_ignore_ascii_case(id))
                 .with_context(|| format!("requested GPU device {id} was not enumerated"))?
         } else {
             // Prefer an Intel SYCL build when auto-selecting; never guess free capacity.
-            candidates.into_iter().max_by_key(|d| (
-                match device_backend(&d.id) {
-                    Some(BackendKind::Sycl) => 3_u8,
-                    Some(BackendKind::Vulkan) => 2,
-                    Some(BackendKind::Cuda) => 1,
-                    _ => 0,
-                },
-                d.free_mb,
-            )).context("no compatible GPU device")?
+            candidates
+                .into_iter()
+                .max_by_key(|d| {
+                    (
+                        match device_backend(&d.id) {
+                            Some(BackendKind::Sycl) => 3_u8,
+                            Some(BackendKind::Vulkan) => 2,
+                            Some(BackendKind::Cuda) => 1,
+                            _ => 0,
+                        },
+                        d.free_mb,
+                    )
+                })
+                .context("no compatible GPU device")?
         };
         ensure!(selected.free_mb > 0, "selected GPU reports no free VRAM");
         Ok(Some(selected.id.clone()))
@@ -134,25 +156,43 @@ impl ProbeReport {
 
 pub async fn probe_server_binary(binary: &Path) -> Result<ProbeReport> {
     ensure!(binary.is_file(), "backend executable is missing");
-    let version = run_flag(binary, "--version").await.context("backend --version failed")?;
+    let version = run_flag(binary, "--version")
+        .await
+        .context("backend --version failed")?;
     ensure!(version.success, "backend --version exited unsuccessfully");
-    ensure!(!version.truncated, "backend --version output exceeded the limit");
-    let version_line = version.output.lines().find(|line| !line.trim().is_empty())
+    ensure!(
+        !version.truncated,
+        "backend --version output exceeded the limit"
+    );
+    let version_line = version
+        .output
+        .lines()
+        .find(|line| !line.trim().is_empty())
         .context("backend returned no version information")?
         .trim()
-        .chars().take(200).collect();
+        .chars()
+        .take(200)
+        .collect();
 
     let devices = run_flag(binary, "--list-devices").await;
     let help = run_flag(binary, "--help").await;
     let (device_list, devices_checked) = match devices {
-        Ok(value) if value.success && !value.truncated => (parse_server_devices(&value.output), true),
+        Ok(value) if value.success && !value.truncated => {
+            (parse_server_devices(&value.output), true)
+        }
         _ => (Vec::new(), false),
     };
     let (help, help_checked) = match help {
         Ok(value) if value.success && !value.truncated => (value.output, true),
         _ => (String::new(), false),
     };
-    Ok(ProbeReport { version: version_line, devices: device_list, devices_checked, help_checked, help })
+    Ok(ProbeReport {
+        version: version_line,
+        devices: device_list,
+        devices_checked,
+        help_checked,
+        help,
+    })
 }
 
 struct Output {
@@ -192,7 +232,8 @@ async fn run_flag(binary: &Path, flag: &str) -> Result<Output> {
     let stderr = child.stderr.take().context("backend stderr unavailable")?;
     let result = timeout(Duration::from_secs(PROBE_SECONDS), async {
         tokio::try_join!(child.wait(), read_bounded(stdout), read_bounded(stderr))
-    }).await;
+    })
+    .await;
     let (status, (out, out_cut), (err, err_cut)) = match result {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => {
@@ -219,8 +260,11 @@ async fn run_flag(binary: &Path, flag: &str) -> Result<Output> {
 }
 
 fn valid_device_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || "_-:.".contains(c))
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-:.".contains(c))
 }
 
 fn device_backend(id: &str) -> Option<BackendKind> {
@@ -243,7 +287,10 @@ pub fn parse_server_devices(output: &str) -> Vec<Device> {
         let Some((id, description)) = line.trim().split_once(':') else {
             continue;
         };
-        if !valid_device_id(id) || device_backend(id).is_none() || !seen.insert(id.to_ascii_lowercase()) {
+        if !valid_device_id(id)
+            || device_backend(id).is_none()
+            || !seen.insert(id.to_ascii_lowercase())
+        {
             continue;
         }
         let Some((name, sizes)) = description.trim().rsplit_once(" (") else {
@@ -268,7 +315,10 @@ pub fn parse_server_devices(output: &str) -> Vec<Device> {
             continue;
         }
         devices.push(Device {
-            id: id.to_owned(), name: name.to_owned(), total_mb, free_mb,
+            id: id.to_owned(),
+            name: name.to_owned(),
+            total_mb,
+            free_mb,
         });
     }
     devices
@@ -278,7 +328,10 @@ fn classify_server_backend(devices: &[Device], checked: bool) -> &'static str {
     if !checked {
         return "unknown";
     }
-    let kinds: HashSet<_> = devices.iter().filter_map(|d| device_backend(&d.id)).collect();
+    let kinds: HashSet<_> = devices
+        .iter()
+        .filter_map(|d| device_backend(&d.id))
+        .collect();
     if kinds.len() > 1 {
         "mixed"
     } else {
@@ -306,13 +359,20 @@ mod tests {
 
     fn report(devices: Vec<Device>) -> ProbeReport {
         ProbeReport {
-            version: "llama.cpp test build".into(), devices,
-            devices_checked: true, help_checked: true,
+            version: "llama.cpp test build".into(),
+            devices,
+            devices_checked: true,
+            help_checked: true,
             help: "--model --host --port --ctx-size --n-gpu-layers --device".into(),
         }
     }
     fn device(id: &str, free_mb: u64) -> Device {
-        Device { id:id.into(), name: "Test GPU".into(), total_mb: 24000, free_mb }
+        Device {
+            id: id.into(),
+            name: "Test GPU".into(),
+            total_mb: 24000,
+            free_mb,
+        }
     }
     #[test]
     fn parses_realistic_device_listing_without_guessing() {
@@ -323,12 +383,27 @@ mod tests {
     }
     #[test]
     fn selection_is_explicit_and_prefers_sycl_in_auto() {
-        let r = report(vec![device("CUDA0", 22000),device("SYCL0", 12000)]);
-        assert_eq!(r.select_device(BackendKind::Auto, None, 20).unwrap().as_deref(), Some("SYCL0"));
-        assert_eq!(r.select_device(BackendKind::Cuda, None, 20).unwrap().as_deref(), Some("CUDA0"));
-        assert!(r.select_device(BackendKind::Sycl, Some("CUDA0"), 20).is_err());
+        let r = report(vec![device("CUDA0", 22000), device("SYCL0", 12000)]);
+        assert_eq!(
+            r.select_device(BackendKind::Auto, None, 20)
+                .unwrap()
+                .as_deref(),
+            Some("SYCL0")
+        );
+        assert_eq!(
+            r.select_device(BackendKind::Cuda, None, 20)
+                .unwrap()
+                .as_deref(),
+            Some("CUDA0")
+        );
+        assert!(r
+            .select_device(BackendKind::Sycl, Some("CUDA0"), 20)
+            .is_err());
         assert!(r.select_device(BackendKind::Cpu, None, 20).is_err());
-        assert!(r.select_device(BackendKind::Auto, None, 0).unwrap().is_none());
+        assert!(r
+            .select_device(BackendKind::Auto, None, 0)
+            .unwrap()
+            .is_none());
     }
     #[test]
     fn rejects_unknown_capabilities_or_devices() {
