@@ -459,7 +459,7 @@ mod tests {
         let mut state = StreamState::default();
         let frame = concat!(
             r#"data: {"choices":[{"delta":{"content":"4"}}],"timings":{"prompt_per_second":12.0}}"#,
-            "\\n\\n"
+            "\n\n"
         );
         state.feed(frame.as_bytes(), started).unwrap();
         assert_eq!(state.native_timing["prefill_tokens_per_second"], 12.0);
