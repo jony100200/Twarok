@@ -57,6 +57,17 @@ Hardware acceptance is explicitly separate: with a real, runnable small GGUF, ru
 - `GET /twarok/v1/ready`: upstream model list responds, not token generation proof.
 - `GET /v1/models`, `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings`: restricted local HTTP proxy; streaming response bodies are preserved.
 
-Both listener and backend are loopback-only. The proxy bounds input to 1 MiB and in-flight requests to eight. Unknown application routes are not forwarded.
+Both listener and backend are loopback-only. The proxy bounds input to 1 MiB and refuses excess in-flight requests immediately; unknown routes are not forwarded.
+
+## M6 — Bounded gateway admission and lifecycle
+
+`serve` now accepts `--max-in-flight 1..64` (default 8), `--upstream-timeout-seconds 5..600` (default 600) and `--stream-idle-seconds 1..300` (default 120, no greater than total timeout). Settings are validated **before binding a listener**. No queue, background model load, GPU reservation, retry storm or competing router is introduced.
+
+- `GET /twarok/v1/stats` returns process-local aggregate admitted, active, completed, cancelled, failed, capacity-rejected, oversized-payload and upstream-timeout counters. It does not return prompts, tokens, model IDs, paths, upstream addresses or per-user identities.
+- Every admitted inference request owns one slot until its upstream response finishes or its downstream client disconnects. Disconnected/abandoned response bodies release capacity and increment the cancellation count.
+- Over-capacity returns HTTP 503; oversized bodies return HTTP 413; upstream initial timeouts return HTTP 504. An upstream SSE stream that stalls beyond the idle deadline is cut off with an error rather than consuming a slot indefinitely. Streaming chunks are not buffered into a full response.
+- `GET /twarok/v1/ready` uses a separate three-second upstream discovery check. Readiness does not prove token generation.
+
+Counters reset on process restart and cannot be used as authoritative GPU occupancy or Ongon scheduling signals. Model-free integration tests cover admission pressure, dropped streams and streaming idle timeout. Real-model and Intel Arc testing remains deferred.
 
 Full GGUF tensor validity, real Intel GPU inference, backend crashes, device performance, cross-platform builds and distributed serving require independent acceptance tests; source inclusion is not a pass certificate.

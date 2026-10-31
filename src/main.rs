@@ -26,6 +26,12 @@ enum Command {
         listen: SocketAddr,
         #[arg(long, default_value = "http://127.0.0.1:8080")]
         upstream: String,
+        #[arg(long, default_value_t = 8)]
+        max_in_flight: usize,
+        #[arg(long, default_value_t = 600)]
+        upstream_timeout_seconds: u64,
+        #[arg(long, default_value_t = 120)]
+        stream_idle_seconds: u64,
     },
     Doctor {
         #[arg(long, default_value = "http://127.0.0.1:8080")]
@@ -153,11 +159,22 @@ fn backend(
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Serve { listen, upstream } => {
+        Command::Serve {
+            listen,
+            upstream,
+            max_in_flight,
+            upstream_timeout_seconds,
+            stream_idle_seconds,
+        } => {
             let config = Config::new(listen, &upstream)?;
+            let router = proxy::router_with_limits(&config, proxy::ProxyLimits {
+                max_in_flight,
+                upstream_timeout_seconds,
+                stream_idle_seconds,
+            })?;
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             println!("Twarok proxy listening on {}", config.listen);
-            axum::serve(listener, proxy::router(&config)?)
+            axum::serve(listener, router)
                 .with_graceful_shutdown(async {
                     let _ = tokio::signal::ctrl_c().await;
                 })
