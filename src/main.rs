@@ -229,13 +229,15 @@ async fn main() -> Result<()> {
             let requested = backend(server, model, 1, context_size, gpu_layers, device, kind);
             let receipt = backend::smoke(
                 requested,
-                model_id,
-                max_model_mib,
-                startup_seconds,
-                generation_seconds,
-                gpu_headroom_mib,
-                runs,
-                streaming,
+                backend::SmokeOptions {
+                    model_id,
+                    max_model_mib,
+                    startup_seconds,
+                    generation_seconds,
+                    gpu_headroom_mib,
+                    runs,
+                    streaming,
+                },
             )
             .await?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);

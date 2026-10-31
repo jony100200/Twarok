@@ -242,13 +242,13 @@ fn child_peak_rss_kib(child: &Child) -> Option<u64> {
                 std::mem::size_of::<ProcessMemoryCounters>() as u32,
             )
         };
-        return (ok != 0).then_some((info.peak_working_set_size / 1024) as u64);
+        (ok != 0).then_some((info.peak_working_set_size / 1024) as u64)
     }
     #[cfg(target_os = "linux")]
     {
         let pid = child.id()?;
         let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-        return parse_linux_peak_rss(&status);
+        parse_linux_peak_rss(&status)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -265,18 +265,30 @@ fn parse_linux_peak_rss(status: &str) -> Option<u64> {
     (parts.next() == Some("kB")).then_some(kib)
 }
 
+
+#[derive(Debug, Clone)]
+pub struct SmokeOptions {
+    pub model_id: String,
+    pub max_model_mib: u64,
+    pub startup_seconds: u64,
+    pub generation_seconds: u16,
+    pub gpu_headroom_mib: u64,
+    pub runs: u8,
+    pub streaming: bool,
+}
+
 /// Explicit, temporary model smoke run: owns one native process and a private proxy.
 /// This is never invoked by the default model-free regression tests.
-pub async fn smoke(
-    requested: Backend,
-    model_id: String,
-    max_model_mib: u64,
-    startup_seconds: u64,
-    generation_seconds: u16,
-    gpu_headroom_mib: u64,
-    runs: u8,
-    streaming: bool,
-) -> Result<Value> {
+pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
+    let SmokeOptions {
+        model_id,
+        max_model_mib,
+        startup_seconds,
+        generation_seconds,
+        gpu_headroom_mib,
+        runs,
+        streaming,
+    } = options;
     ensure!(
         (1..=4096).contains(&max_model_mib),
         "model size limit must be 1..4096 MiB"
@@ -793,12 +805,26 @@ mod tests {
             (1, 30, 0),
             (1, 30, 6),
         ] {
-            let result = smoke(backend(), "test-model".into(), mib, seconds, 30, 1024, runs, false).await;
+            let result = smoke(backend(), SmokeOptions {
+                model_id: "test-model".into(),
+                max_model_mib: mib,
+                startup_seconds: seconds,
+                generation_seconds: 30,
+                gpu_headroom_mib: 1024,
+                runs,
+                streaming: false,
+            }).await;
             assert!(result.is_err());
         }
-        assert!(smoke(backend(), "".into(), 128, 30, 30, 1024, 1, false)
-            .await
-            .is_err());
+        assert!(smoke(backend(), SmokeOptions {
+            model_id: "".into(),
+            max_model_mib: 128,
+            startup_seconds: 30,
+            generation_seconds: 30,
+            gpu_headroom_mib: 1024,
+            runs: 1,
+            streaming: false,
+        }).await.is_err());
     }
 
 
