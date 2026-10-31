@@ -15,6 +15,7 @@ pub struct BenchOptions {
     pub warmups: u8,
     pub max_tokens: u16,
     pub streaming: bool,
+    pub generation_seconds: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -23,6 +24,7 @@ struct Sample {
     elapsed_ms: f64,
     ttft_ms: Option<f64>,
     tokens: Option<u64>,
+    native_timing: Value,
 }
 
 #[derive(Default)]
@@ -32,6 +34,7 @@ struct StreamState {
     done: bool,
     tokens: Option<u64>,
     first_token_ms: Option<f64>,
+    native_timing: Value,
 }
 
 fn loopback_url(raw: &str) -> Result<Url> {
@@ -57,6 +60,7 @@ impl BenchOptions {
     fn validate(&self) -> Result<(Url, Url)> {
         ensure!((1..=20).contains(&self.runs), "runs must be 1..20");
         ensure!(self.warmups <= 3, "warmups must be 0..3");
+        ensure!((5..=300).contains(&self.generation_seconds), "generation timeout must be 5..300 seconds");
         ensure!(
             (1..=256).contains(&self.max_tokens),
             "max_tokens must be 1..256"
@@ -81,12 +85,12 @@ fn url_with_path(base: &Url, path: &str) -> Url {
     result
 }
 
-fn client() -> Result<Client> {
+fn client(generation_seconds: u16) -> Result<Client> {
     Ok(Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(90))
+        .timeout(Duration::from_secs(u64::from(generation_seconds)))
         .build()?)
 }
 
@@ -114,6 +118,47 @@ async fn check_model(client: &Client, base: &Url, expected: &str) -> Result<()> 
         .any(|item| item["id"].as_str() == Some(expected));
     ensure!(found, "requested model not advertised by both endpoints");
     Ok(())
+}
+
+
+/// Native llama.cpp timings are optional; invalid values cannot become measurements.
+fn timing_metric(timing: &Value, key: &str) -> Option<f64> {
+    timing[key].as_f64().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn native_timing(value: &Value) -> Value {
+    let timings = &value["timings"];
+    if !timings.is_object() {
+        return Value::Null;
+    }
+    let prefill = timing_metric(timings, "prompt_ms");
+    let decode = timing_metric(timings, "predicted_ms");
+    let prefill_rate = timing_metric(timings, "prompt_per_second");
+    let decode_rate = timing_metric(timings, "predicted_per_second");
+    if prefill.is_none() && decode.is_none() && prefill_rate.is_none() && decode_rate.is_none() {
+        return Value::Null;
+    }
+    json!({
+        "prefill_ms": prefill,
+        "decode_ms": decode,
+        "prefill_tokens_per_second": prefill_rate,
+        "decode_tokens_per_second": decode_rate
+    })
+}
+
+fn native_summary(samples: &[Sample]) -> Value {
+    let metric = |name: &str| {
+        samples.iter()
+            .filter_map(|s| s.native_timing[name].as_f64())
+            .collect::<Vec<f64>>()
+    };
+    json!({
+        "samples_with_native_timing": samples.iter().filter(|s| !s.native_timing.is_null()).count(),
+        "prefill_ms_p50": percentile(metric("prefill_ms"), 0.50),
+        "decode_ms_p50": percentile(metric("decode_ms"), 0.50),
+        "prefill_tokens_per_second_p50": percentile(metric("prefill_tokens_per_second"), 0.50),
+        "decode_tokens_per_second_p50": percentile(metric("decode_tokens_per_second"), 0.50)
+    })
 }
 
 impl StreamState {
@@ -178,6 +223,10 @@ impl StreamState {
         if let Some(count) = value["usage"]["completion_tokens"].as_u64() {
             self.tokens = Some(count);
         }
+        let timings = native_timing(&value);
+        if !timings.is_null() {
+            self.native_timing = timings;
+        }
         Ok(())
     }
 }
@@ -221,6 +270,7 @@ async fn complete(client: &Client, base: &Url, opt: &BenchOptions) -> Result<Sam
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             ttft_ms: parsed.first_token_ms,
             tokens: parsed.tokens,
+            native_timing: parsed.native_timing,
         })
     } else {
         let bytes = bounded_body(response).await?;
@@ -234,6 +284,7 @@ async fn complete(client: &Client, base: &Url, opt: &BenchOptions) -> Result<Sam
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             ttft_ms: None,
             tokens: json["usage"]["completion_tokens"].as_u64(),
+            native_timing: native_timing(&json),
         })
     }
 }
@@ -256,6 +307,7 @@ fn summary(samples: &[Sample]) -> Value {
         "ttft_ms_p50": percentile(ttft.clone(), 0.50),
         "ttft_ms_p95": percentile(ttft, 0.95),
         "completion_tokens": samples.iter().map(|s| s.tokens).collect::<Vec<_>>(),
+        "native_timing": native_summary(samples),
     })
 }
 
@@ -263,7 +315,7 @@ fn summary(samples: &[Sample]) -> Value {
 /// Never starts, shuts down, discovers or attaches to other processes.
 pub async fn bench(options: BenchOptions) -> Result<Value> {
     let (direct, gateway) = options.validate()?;
-    let client = client()?;
+    let client = client(options.generation_seconds)?;
     check_model(&client, &direct, &options.model).await?;
     check_model(&client, &gateway, &options.model).await?;
 
@@ -304,13 +356,14 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
         "warmups": options.warmups,
         "streaming": options.streaming,
         "max_tokens": options.max_tokens,
+        "generation_seconds": options.generation_seconds,
         "model_identity": "confirmed-on-both-endpoints",
         "matching_output_pairs": matches,
         "all_output_pairs_match": matches == options.runs as usize,
         "direct": summary(&direct_samples),
         "gateway": summary(&gateway_samples),
         "gateway_minus_direct_p50_ms": gateway_med - direct_med,
-        "note": "Sequential observed wall time; not GPU decode throughput or proof of speedup. Response text, model name, prompt and endpoint addresses are not included in this report. Only explicit already-running local services were queried."
+        "note": "Observed HTTP wall time and optional native backend prefill/decode timings. Native throughput is backend-reported, not proof of GPU execution; absent timings remain null. Generated text, model ID, prompt and endpoints are omitted."
     }))
 }
 
@@ -385,6 +438,29 @@ mod tests {
         assert!(state.done);
     }
 
+
+    #[test]
+    fn native_timings_are_optional_and_bounded_to_known_numeric_fields() {
+        assert!(native_timing(&json!({})).is_null());
+        assert!(native_timing(&json!({"timings":{"prompt_ms": -1, "predicted_per_second": "fast"}})).is_null());
+        let timing = native_timing(&json!({"timings":{
+            "prompt_ms": 24.0, "predicted_ms": 125.0,
+            "prompt_per_second": 500.0, "predicted_per_second": 48.0,
+            "unexpected_private_field": "secret"
+        }}));
+        assert_eq!(timing["prefill_ms"], 24.0);
+        assert_eq!(timing["decode_tokens_per_second"], 48.0);
+        assert!(!timing.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn native_timing_streams_are_optional() {
+        let started = Instant::now();
+        let mut state = StreamState::default();
+        state.feed(b"data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"4\\"}}],\\"timings\\":{\\"prompt_per_second\\":12.0}}\\n\\n", started).unwrap();
+        assert_eq!(state.native_timing["prefill_tokens_per_second"], 12.0);
+    }
+
     #[tokio::test]
     async fn compares_streaming_through_real_proxy_router() {
         use async_stream::stream;
@@ -428,6 +504,7 @@ mod tests {
             warmups: 0,
             max_tokens: 8,
             streaming: true,
+            generation_seconds: 60,
         })
         .await
         .unwrap();
@@ -458,6 +535,7 @@ mod tests {
             warmups: 1,
             max_tokens: 8,
             streaming: false,
+            generation_seconds: 60,
         })
         .await
         .unwrap();
@@ -482,6 +560,7 @@ mod tests {
             warmups: 0,
             max_tokens: 8,
             streaming: false,
+            generation_seconds: 60,
         })
         .await;
         assert!(result.is_err());
