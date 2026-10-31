@@ -1,6 +1,6 @@
 # Twarok
 
-Independent, local-first Rust inference transport. It currently provides GGUF header inspection, explicit native llama.cpp-compatible backend management and a bounded OpenAI-compatible streaming proxy. It has **no source or build dependency on Kolpona, Rupayan Flow or Ongon**.
+Independent, local-first Rust inference transport. It currently provides GGUF header inspection, explicit native llama.cpp-compatible backend management and a bounded OpenAI-compatible streaming proxy. It has **no dependency on an enclosing workspace**.
 
 Compute remains in the supplied native backend (ggml/llama.cpp); Twarok does not claim to implement Rust GPU kernels or improve token throughput.
 
