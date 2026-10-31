@@ -203,7 +203,13 @@ async fn stats(State(state): State<AppState>) -> impl IntoResponse {
 async fn ready(State(state): State<AppState>) -> Response {
     let mut target = state.upstream;
     target.set_path("/v1/models");
-    match state.client.get(target).timeout(Duration::from_secs(3)).send().await {
+    match state
+        .client
+        .get(target)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
         Ok(response) if response.status().is_success() => (
             StatusCode::OK,
             Json(json!({"status": "UPSTREAM_RESPONDING"})),
@@ -222,7 +228,10 @@ async fn forward(State(state): State<AppState>, request: Request<Body>) -> Respo
     let permit = match state.slots.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
-            state.stats.rejected_capacity.fetch_add(1, Ordering::Relaxed);
+            state
+                .stats
+                .rejected_capacity
+                .fetch_add(1, Ordering::Relaxed);
             return failure(StatusCode::SERVICE_UNAVAILABLE, "gateway at capacity");
         }
     };

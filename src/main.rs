@@ -167,11 +167,14 @@ async fn main() -> Result<()> {
             stream_idle_seconds,
         } => {
             let config = Config::new(listen, &upstream)?;
-            let router = proxy::router_with_limits(&config, proxy::ProxyLimits {
-                max_in_flight,
-                upstream_timeout_seconds,
-                stream_idle_seconds,
-            })?;
+            let router = proxy::router_with_limits(
+                &config,
+                proxy::ProxyLimits {
+                    max_in_flight,
+                    upstream_timeout_seconds,
+                    stream_idle_seconds,
+                },
+            )?;
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             println!("Twarok proxy listening on {}", config.listen);
             axum::serve(listener, router)

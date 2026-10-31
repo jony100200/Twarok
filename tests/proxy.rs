@@ -143,19 +143,31 @@ async fn rejects_oversized_input_and_unknown_routes() {
     upstream_task.abort();
 }
 
-
 #[tokio::test]
 async fn limits_reject_unbounded_and_inconsistent_values() {
-    let config = Config::new(
-        "127.0.0.1:8098".parse().unwrap(),
-        "http://127.0.0.1:8080",
-    ).unwrap();
+    let config = Config::new("127.0.0.1:8098".parse().unwrap(), "http://127.0.0.1:8080").unwrap();
     for limits in [
-        proxy::ProxyLimits { max_in_flight: 0, ..Default::default() },
-        proxy::ProxyLimits { max_in_flight: 65, ..Default::default() },
-        proxy::ProxyLimits { upstream_timeout_seconds: 4, ..Default::default() },
-        proxy::ProxyLimits { stream_idle_seconds: 301, ..Default::default() },
-        proxy::ProxyLimits { stream_idle_seconds: 30, upstream_timeout_seconds: 10, ..Default::default() },
+        proxy::ProxyLimits {
+            max_in_flight: 0,
+            ..Default::default()
+        },
+        proxy::ProxyLimits {
+            max_in_flight: 65,
+            ..Default::default()
+        },
+        proxy::ProxyLimits {
+            upstream_timeout_seconds: 4,
+            ..Default::default()
+        },
+        proxy::ProxyLimits {
+            stream_idle_seconds: 301,
+            ..Default::default()
+        },
+        proxy::ProxyLimits {
+            stream_idle_seconds: 30,
+            upstream_timeout_seconds: 10,
+            ..Default::default()
+        },
     ] {
         assert!(proxy::router_with_limits(&config, limits).is_err());
     }
@@ -163,36 +175,77 @@ async fn limits_reject_unbounded_and_inconsistent_values() {
 
 #[tokio::test]
 async fn capacity_is_held_until_stream_disconnection_and_then_released() {
-    let upstream = Router::new().route("/v1/chat/completions", post(|| async {
-        let frames = stream! {
-            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: first\\n\\n"));
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            yield Ok(Bytes::from_static(b"data: [DONE]\\n\\n"));
-        };
-        ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(frames))
-    }));
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let frames = stream! {
+                yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: first\\n\\n"));
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                yield Ok(Bytes::from_static(b"data: [DONE]\\n\\n"));
+            };
+            (
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                Body::from_stream(frames),
+            )
+        }),
+    );
     let (upstream_addr, upstream_task) = spawn(upstream).await;
-    let config = Config::new("127.0.0.1:8098".parse().unwrap(), &format!("http://{upstream_addr}")).unwrap();
-    let limits = proxy::ProxyLimits { max_in_flight: 1, upstream_timeout_seconds: 5, stream_idle_seconds: 5 };
+    let config = Config::new(
+        "127.0.0.1:8098".parse().unwrap(),
+        &format!("http://{upstream_addr}"),
+    )
+    .unwrap();
+    let limits = proxy::ProxyLimits {
+        max_in_flight: 1,
+        upstream_timeout_seconds: 5,
+        stream_idle_seconds: 5,
+    };
     let (address, gateway_task) = spawn(proxy::router_with_limits(&config, limits).unwrap()).await;
     let client = reqwest::Client::new();
-    let mut first = client.post(format!("http://{address}/v1/chat/completions")).body("{}").send().await.unwrap();
+    let mut first = client
+        .post(format!("http://{address}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(first.status(), StatusCode::OK);
     assert!(first.chunk().await.unwrap().is_some());
-    let stats = client.get(format!("http://{address}/twarok/v1/stats")).send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+    let stats = client
+        .get(format!("http://{address}/twarok/v1/stats"))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
     assert_eq!(stats["in_flight"], 1);
-    let busy = client.post(format!("http://{address}/v1/chat/completions")).body("{}").send().await.unwrap();
+    let busy = client
+        .post(format!("http://{address}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
     drop(first);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        let stats = client.get(format!("http://{address}/twarok/v1/stats")).send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        let stats = client
+            .get(format!("http://{address}/twarok/v1/stats"))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
         if stats["in_flight"] == 0 {
             assert_eq!(stats["cancelled_total"], 1);
             assert_eq!(stats["rejected_capacity_total"], 1);
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "disconnect did not release gateway slot");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "disconnect did not release gateway slot"
+        );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     gateway_task.abort();
@@ -201,26 +254,62 @@ async fn capacity_is_held_until_stream_disconnection_and_then_released() {
 
 #[tokio::test]
 async fn stalled_stream_is_aborted_with_bounded_idle_timeout() {
-    let upstream = Router::new().route("/v1/chat/completions", post(|| async {
-        let frames = stream! {
-            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: first\\n\\n"));
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            yield Ok(Bytes::from_static(b"data: [DONE]\\n\\n"));
-        };
-        ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(frames))
-    }));
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let frames = stream! {
+                yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: first\\n\\n"));
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                yield Ok(Bytes::from_static(b"data: [DONE]\\n\\n"));
+            };
+            (
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                Body::from_stream(frames),
+            )
+        }),
+    );
     let (upstream_addr, upstream_task) = spawn(upstream).await;
-    let config = Config::new("127.0.0.1:8098".parse().unwrap(), &format!("http://{upstream_addr}")).unwrap();
-    let (address, gateway_task) = spawn(proxy::router_with_limits(&config, proxy::ProxyLimits {
-        max_in_flight: 1, upstream_timeout_seconds: 5, stream_idle_seconds: 1,
-    }).unwrap()).await;
+    let config = Config::new(
+        "127.0.0.1:8098".parse().unwrap(),
+        &format!("http://{upstream_addr}"),
+    )
+    .unwrap();
+    let (address, gateway_task) = spawn(
+        proxy::router_with_limits(
+            &config,
+            proxy::ProxyLimits {
+                max_in_flight: 1,
+                upstream_timeout_seconds: 5,
+                stream_idle_seconds: 1,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
     let client = reqwest::Client::new();
-    let mut response = client.post(format!("http://{address}/v1/chat/completions")).body("{}").send().await.unwrap();
+    let mut response = client
+        .post(format!("http://{address}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.chunk().await.unwrap().is_some());
-    let second = tokio::time::timeout(Duration::from_secs(3), response.chunk()).await.unwrap();
-    assert!(second.is_err(), "timeout must interrupt stalled response stream");
-    let stats = client.get(format!("http://{address}/twarok/v1/stats")).send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(3), response.chunk())
+        .await
+        .unwrap();
+    assert!(
+        second.is_err(),
+        "timeout must interrupt stalled response stream"
+    );
+    let stats = client
+        .get(format!("http://{address}/twarok/v1/stats"))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
     assert_eq!(stats["upstream_timeout_total"], 1);
     assert_eq!(stats["in_flight"], 0);
     gateway_task.abort();
