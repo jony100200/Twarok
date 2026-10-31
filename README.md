@@ -20,6 +20,7 @@ cargo test --locked --all-targets
 ```sh
 twarok inspect path/to/model.gguf
 twarok probe --server path/to/llama-server
+twarok smoke --server path/to/llama-server --model path/to/model.gguf --model-id YOUR_MODEL_ID --execute
 twarok bench --direct http://127.0.0.1:8080 --gateway http://127.0.0.1:8098 --model YOUR_MODEL_ID --runs 3 --streaming --execute
 twarok check --server path/to/llama-server --model path/to/model.gguf
 twarok managed --server path/to/llama-server --model path/to/model.gguf --backend cpu
@@ -34,6 +35,12 @@ twarok doctor --upstream http://127.0.0.1:8080
 ## Explicit end-to-end inference acceptance
 
 `bench` is opt-in (`--execute`). Against **already-running** direct and proxy services on distinct loopback ports, it confirms the requested model ID on both, sends one fixed non-sensitive prompt, warms both endpoints, alternates request order, and measures wall-clock p50/p95, streaming first-content latency (with `--streaming`), and generated text equality. Results omit model IDs, paths, endpoints and generated text. Only 1–20 paired runs, 0–3 warmups and 1–256 generated tokens per call are accepted. It never starts, stops or replaces a model process. Benchmarks represent observed sequential HTTP latency, **not** kernel throughput or speedup proof.
+
+## Opt-in owned native model smoke
+
+`smoke` is an explicitly authorised (`--execute`) end-to-end test. It checks the selected native binary and GGUF, enforces a default 2048 MiB model-file ceiling, reserves two **temporary** loopback ports, starts exactly one owned backend, waits for a listener owned by its child, and compares real direct and proxy completions. Backend defaults to `--backend cpu --gpu-layers 0`; Intel SYCL is opt-in with `--backend sycl --gpu-layers N` and an enumerated device. Pass the exact model ID advertised by the native backend using `--model-id`. Use a small known-good model first. Model and executable paths, generated text and model ID are omitted from successful receipts.
+
+The smoke test never installs services, connects to existing model ports or replaces another worker. It exits and cleans up its owned process after its paired checks. This is actual inference when explicitly invoked; it is **not** performed during the default test suite. File-size ceilings do not guarantee RAM/VRAM capacity, and startup time is not a kernel benchmark. Real CPU/SYCL acceptance and memory/performance measurements remain hardware gates.
 
 ## API and limits
 

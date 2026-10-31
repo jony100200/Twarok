@@ -55,6 +55,33 @@ enum Command {
         #[arg(long, default_value_t = false)]
         execute: bool,
     },
+    /// Launch and test one explicitly selected local model, without touching live services.
+    Smoke {
+        #[arg(long, value_name = "PATH")]
+        server: PathBuf,
+        #[arg(long, value_name = "MODEL.GGUF")]
+        model: PathBuf,
+        #[arg(long)]
+        model_id: String,
+        #[arg(long, value_enum, default_value_t = BackendKind::Cpu)]
+        backend: BackendKind,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long, default_value_t = 4096)]
+        context_size: u32,
+        #[arg(long, default_value_t = 2048)]
+        max_model_mib: u64,
+        #[arg(long, default_value_t = 120)]
+        startup_seconds: u64,
+        #[arg(long, default_value_t = 2)]
+        runs: u8,
+        #[arg(long, default_value_t = true)]
+        streaming: bool,
+        #[arg(long)]
+        execute: bool,
+    },
     Probe {
         #[arg(long, value_name = "PATH")]
         server: PathBuf,
@@ -169,6 +196,20 @@ async fn main() -> Result<()> {
                 streaming,
             })
             .await?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+        }
+        Command::Smoke {
+            server, model, model_id, backend: kind, gpu_layers, device,
+            context_size, max_model_mib, startup_seconds, runs, streaming, execute,
+        } => {
+            anyhow::ensure!(
+                execute,
+                "smoke launches a real model; provide --execute explicitly"
+            );
+            let requested = backend(server, model, 1, context_size, gpu_layers, device, kind);
+            let receipt = backend::smoke(
+                requested, model_id, max_model_mib, startup_seconds, runs, streaming,
+            ).await?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
         }
         Command::Probe { server } => {

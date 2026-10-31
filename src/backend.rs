@@ -1,4 +1,5 @@
 use crate::{
+    acceptance::{self, BenchOptions},
     config::Config,
     gguf,
     probe::{self, BackendKind},
@@ -10,7 +11,7 @@ use serde_json::Value;
 use std::{
     ffi::OsString,
     fs,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
@@ -196,6 +197,126 @@ pub async fn managed(listen: SocketAddr, backend: Backend, startup_seconds: u64)
     Ok(())
 }
 
+
+/// Explicit, temporary model smoke run: owns one native process and a private proxy.
+/// This is never invoked by the default model-free regression tests.
+pub async fn smoke(
+    requested: Backend,
+    model_id: String,
+    max_model_mib: u64,
+    startup_seconds: u64,
+    runs: u8,
+    streaming: bool,
+) -> Result<Value> {
+    ensure!(
+        (1..=4096).contains(&max_model_mib),
+        "model size limit must be 1..4096 MiB"
+    );
+    ensure!(
+        (5..=600).contains(&startup_seconds),
+        "startup timeout must be 5..600 seconds"
+    );
+    ensure!((1..=5).contains(&runs), "smoke runs must be 1..5");
+    ensure!(
+        !model_id.trim().is_empty() && model_id.len() <= 256,
+        "invalid model identifier"
+    );
+
+    // Check model metadata and native backend compatibility before reserving ports.
+    let mut backend = requested.preflight().await?.0;
+    let model_bytes = fs::metadata(&backend.model)?.len();
+    ensure!(
+        model_bytes <= max_model_mib.saturating_mul(1024 * 1024),
+        "model exceeds explicit smoke-test size ceiling"
+    );
+
+    // Both ports are OS-chosen ephemeral loopback listeners. No live port is reused.
+    let gateway_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .context("cannot reserve temporary gateway port")?;
+    let gateway_port = gateway_listener.local_addr()?.port();
+    let reservation = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .context("cannot reserve temporary backend port")?;
+    backend.port = reservation.local_addr()?.port();
+    let config = Config::new(
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, gateway_port)),
+        &format!("http://127.0.0.1:{}", backend.port),
+    )?;
+    let router = proxy::router(&config)?;
+    let mut command = Command::new(&backend.server);
+    configure_child_command(&mut command);
+    command.args(backend.arguments()?);
+    drop(reservation);
+
+    let mut child = command.spawn().context("cannot spawn selected inference backend")?;
+    let containment = match contain_child(&child) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(error);
+        }
+    };
+    #[cfg(windows)]
+    if !containment.armed() {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        bail!("native process containment is unavailable");
+    }
+
+    let start = Instant::now();
+    if let Err(error) = wait_ready(&mut child, backend.port, startup_seconds).await {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        drop(containment);
+        return Err(error);
+    }
+    let load_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let options = BenchOptions {
+        direct: format!("http://127.0.0.1:{}", backend.port),
+        gateway: format!("http://127.0.0.1:{gateway_port}"),
+        model: model_id,
+        runs,
+        warmups: 1,
+        max_tokens: 64,
+        streaming,
+    };
+
+    // Bench executes against our child and our gateway only. No unrelated process
+    // can claim ownership after readiness; exit/cancellation stops the owned child.
+    let result: Result<Value> = tokio::select! {
+        value = acceptance::bench(options) => value,
+        error = axum::serve(gateway_listener, router) => {
+            match error {
+                Ok(()) => bail!("temporary gateway closed unexpectedly"),
+                Err(error) => Err(error.into()),
+            }
+        }
+        status = child.wait() => {
+            bail!("native backend exited during inference: {}", status?)
+        }
+        _ = tokio::signal::ctrl_c() => {
+            bail!("smoke test interrupted")
+        }
+    };
+
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    drop(containment);
+    let mut report = result?;
+    report["schema"] = json!("twarok.managed_smoke.v1");
+    report["model_bytes"] = json!(model_bytes);
+    report["startup_ms"] = json!(load_ms);
+    report["backend_kind"] = json!(format!("{:?}", backend.kind).to_lowercase());
+    report["device_verified"] = json!(backend.device.is_some() || backend.kind == BackendKind::Cpu);
+    report["note"] = json!("Opt-in owned local backend smoke. No source paths, model names, generated text or endpoint addresses are recorded. No GPU memory or decode throughput measurements.");
+    ensure!(
+        report["all_output_pairs_match"] == json!(true),
+        "direct and gateway generated different output"
+    );
+    Ok(report)
+}
+
 fn resolve_existing_file(path: &Path, label: &str) -> Result<PathBuf> {
     let meta = fs::metadata(path).with_context(|| format!("{label} missing"))?;
     ensure!(meta.is_file(), "{label} is not a file");
@@ -283,7 +404,7 @@ impl ProcessGuard {
         Self {}
     }
 
-    #[cfg(all(windows, test))]
+    #[cfg(windows)]
     fn armed(&self) -> bool {
         !self.job.is_null()
     }
@@ -561,6 +682,15 @@ mod tests {
             device: None,
             kind: BackendKind::Auto,
         }
+    }
+
+    #[tokio::test]
+    async fn smoke_refuses_invalid_limits_before_spawning_anything() {
+        for (mib, seconds, runs) in [(0, 30, 1), (4097, 30, 1), (1, 4, 1), (1, 601, 1), (1, 30, 0), (1, 30, 6)] {
+            let result = smoke(backend(), "test-model".into(), mib, seconds, runs, false).await;
+            assert!(result.is_err());
+        }
+        assert!(smoke(backend(), "".into(), 128, 30, 1, false).await.is_err());
     }
 
     #[test]
