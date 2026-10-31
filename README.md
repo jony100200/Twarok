@@ -40,7 +40,16 @@ twarok doctor --upstream http://127.0.0.1:8080
 
 `smoke` is an explicitly authorised (`--execute`) end-to-end test. It checks the selected native binary and GGUF, enforces a default 2048 MiB model-file ceiling, reserves two **temporary** loopback ports, starts exactly one owned backend, waits for a listener owned by its child, and compares real direct and proxy completions. Backend defaults to `--backend cpu --gpu-layers 0`; Intel SYCL is opt-in with `--backend sycl --gpu-layers N` and an enumerated device. Pass the exact model ID advertised by the native backend using `--model-id`. Use a small known-good model first. Model and executable paths, generated text and model ID are omitted from successful receipts.
 
-The smoke test never installs services, connects to existing model ports or replaces another worker. It exits and cleans up its owned process after its paired checks. This is actual inference when explicitly invoked; it is **not** performed during the default test suite. File-size ceilings do not guarantee RAM/VRAM capacity, and startup time is not a kernel benchmark. Real CPU/SYCL acceptance and memory/performance measurements remain hardware gates.
+The smoke test never installs services, connects to existing model ports or replaces another worker. It exits and cleans up its owned process after its paired checks.
+
+### M5 native timing and resource evidence
+
+`bench` and `smoke` accept `--generation-seconds 5..300` (default 90), enforced as the HTTP request timeout. Reports preserve **backend-reported** llama.cpp `timings.prompt_ms`, `timings.predicted_ms`, `timings.prompt_per_second` and `timings.predicted_per_second` as independent prefill/decode measurements where available, including streaming terminal chunks. Missing or invalid numbers remain null; no token throughput is inferred from HTTP wall time. The direct/gateway p50 delta remains *proxy overhead*, not a GPU speedup.
+
+`smoke` additionally checks the native server's enumerated device free-VRAM estimate against the model GGUF file size **plus `--gpu-headroom-mib`** (default 1024 MiB). Insufficient or unverified free VRAM refuses GPU execution before weights load. This conservative file-size comparison **cannot guarantee actual runtime VRAM sufficiency**. Successful smoke receipts include OS-reported high-water RSS/working set of the owned child process if available; this does **not** include GPU VRAM or descendant memory. No process memory sampling is performed in default tests.
+
+Hardware acceptance is explicitly separate: with a real, runnable small GGUF, run CPU first using `--backend cpu --gpu-layers 0 --execute`; run SYCL only with an enumerated device, independently verified available VRAM, and permission to occupy the GPU. Collect direct/proxy reports and verify real generated output and the selected device externally. Do not claim Intel B60 inference until it has actually passed on that hardware.
+ This is actual inference when explicitly invoked; it is **not** performed during the default test suite. File-size ceilings do not guarantee RAM/VRAM capacity, and startup time is not a kernel benchmark. Real CPU/SYCL acceptance and memory/performance measurements remain hardware gates.
 
 ## API and limits
 
