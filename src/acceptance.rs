@@ -60,7 +60,10 @@ impl BenchOptions {
     fn validate(&self) -> Result<(Url, Url)> {
         ensure!((1..=20).contains(&self.runs), "runs must be 1..20");
         ensure!(self.warmups <= 3, "warmups must be 0..3");
-        ensure!((5..=300).contains(&self.generation_seconds), "generation timeout must be 5..300 seconds");
+        ensure!(
+            (5..=300).contains(&self.generation_seconds),
+            "generation timeout must be 5..300 seconds"
+        );
         ensure!(
             (1..=256).contains(&self.max_tokens),
             "max_tokens must be 1..256"
@@ -120,7 +123,6 @@ async fn check_model(client: &Client, base: &Url, expected: &str) -> Result<()> 
     Ok(())
 }
 
-
 /// Native llama.cpp timings are optional; invalid values cannot become measurements.
 fn timing_metric(timing: &Value, key: &str) -> Option<f64> {
     timing[key].as_f64().filter(|v| v.is_finite() && *v > 0.0)
@@ -148,7 +150,8 @@ fn native_timing(value: &Value) -> Value {
 
 fn native_summary(samples: &[Sample]) -> Value {
     let metric = |name: &str| {
-        samples.iter()
+        samples
+            .iter()
             .filter_map(|s| s.native_timing[name].as_f64())
             .collect::<Vec<f64>>()
     };
@@ -438,11 +441,13 @@ mod tests {
         assert!(state.done);
     }
 
-
     #[test]
     fn native_timings_are_optional_and_bounded_to_known_numeric_fields() {
         assert!(native_timing(&json!({})).is_null());
-        assert!(native_timing(&json!({"timings":{"prompt_ms": -1, "predicted_per_second": "fast"}})).is_null());
+        assert!(native_timing(
+            &json!({"timings":{"prompt_ms": -1, "predicted_per_second": "fast"}})
+        )
+        .is_null());
         let timing = native_timing(&json!({"timings":{
             "prompt_ms": 24.0, "predicted_ms": 125.0,
             "prompt_per_second": 500.0, "predicted_per_second": 48.0,
