@@ -146,12 +146,29 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);
         }
         Command::Bench {
-            direct, gateway, model, runs, warmups, max_tokens, streaming, execute,
+            direct,
+            gateway,
+            model,
+            runs,
+            warmups,
+            max_tokens,
+            streaming,
+            execute,
         } => {
-            anyhow::ensure!(execute, "bench sends real inference requests; provide --execute explicitly");
+            anyhow::ensure!(
+                execute,
+                "bench sends real inference requests; provide --execute explicitly"
+            );
             let receipt = twarok::acceptance::bench(twarok::acceptance::BenchOptions {
-                direct, gateway, model, runs, warmups, max_tokens, streaming,
-            }).await?;
+                direct,
+                gateway,
+                model,
+                runs,
+                warmups,
+                max_tokens,
+                streaming,
+            })
+            .await?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
         }
         Command::Probe { server } => {

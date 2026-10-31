@@ -57,11 +57,20 @@ impl BenchOptions {
     fn validate(&self) -> Result<(Url, Url)> {
         ensure!((1..=20).contains(&self.runs), "runs must be 1..20");
         ensure!(self.warmups <= 3, "warmups must be 0..3");
-        ensure!((1..=256).contains(&self.max_tokens), "max_tokens must be 1..256");
-        ensure!(!self.model.trim().is_empty() && self.model.len() <= 256, "invalid model ID");
+        ensure!(
+            (1..=256).contains(&self.max_tokens),
+            "max_tokens must be 1..256"
+        );
+        ensure!(
+            !self.model.trim().is_empty() && self.model.len() <= 256,
+            "invalid model ID"
+        );
         let direct = loopback_url(&self.direct)?;
         let gateway = loopback_url(&self.gateway)?;
-        ensure!(direct != gateway, "direct and gateway must be different endpoints");
+        ensure!(
+            direct != gateway,
+            "direct and gateway must be different endpoints"
+        );
         Ok((direct, gateway))
     }
 }
@@ -109,18 +118,30 @@ async fn check_model(client: &Client, base: &Url, expected: &str) -> Result<()> 
 
 impl StreamState {
     fn feed(&mut self, bytes: &[u8], started: Instant) -> Result<()> {
-        ensure!(bytes.len() <= MAX_RESPONSE_BYTES.saturating_sub(self.buffer.len()),
-                "SSE event exceeds limit");
+        ensure!(
+            bytes.len() <= MAX_RESPONSE_BYTES.saturating_sub(self.buffer.len()),
+            "SSE event exceeds limit"
+        );
         self.buffer.extend_from_slice(bytes);
         loop {
-            let lf = self.buffer.windows(2).position(|part| part == b"\n\n").map(|pos| (pos, 2));
-            let crlf = self.buffer.windows(4).position(|part| part == b"\r\n\r\n").map(|pos| (pos, 4));
+            let lf = self
+                .buffer
+                .windows(2)
+                .position(|part| part == b"\n\n")
+                .map(|pos| (pos, 2));
+            let crlf = self
+                .buffer
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+                .map(|pos| (pos, 4));
             let delimiter = match (lf, crlf) {
                 (Some(left), Some(right)) => Some(if left.0 < right.0 { left } else { right }),
                 (Some(value), None) | (None, Some(value)) => Some(value),
                 (None, None) => None,
             };
-            let Some((end, separator_len)) = delimiter else { break; };
+            let Some((end, separator_len)) = delimiter else {
+                break;
+            };
             let event: Vec<u8> = self.buffer.drain(..end + separator_len).collect();
             let line = String::from_utf8(event).context("invalid SSE UTF-8")?;
             for row in line.lines() {
@@ -145,8 +166,10 @@ impl StreamState {
             bail!("upstream reported SSE error: {}", error.is_object());
         }
         if let Some(content) = value["choices"][0]["delta"]["content"].as_str() {
-            ensure!(content.len() <= MAX_RESPONSE_BYTES.saturating_sub(self.text.len()),
-                    "SSE completion exceeds limit");
+            ensure!(
+                content.len() <= MAX_RESPONSE_BYTES.saturating_sub(self.text.len()),
+                "SSE completion exceeds limit"
+            );
             if !content.is_empty() && self.first_token_ms.is_none() {
                 self.first_token_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
             }
@@ -180,14 +203,18 @@ async fn complete(client: &Client, base: &Url, opt: &BenchOptions) -> Result<Sam
         let mut parsed = StreamState::default();
         let mut received = 0usize;
         while let Some(chunk) = response.chunk().await? {
-            ensure!(chunk.len() <= MAX_RESPONSE_BYTES.saturating_sub(received),
-                    "streaming response exceeds 2 MiB");
+            ensure!(
+                chunk.len() <= MAX_RESPONSE_BYTES.saturating_sub(received),
+                "streaming response exceeds 2 MiB"
+            );
             received += chunk.len();
             parsed.feed(&chunk, started)?;
         }
         ensure!(parsed.done, "SSE stream ended without [DONE]");
-        ensure!(parsed.buffer.iter().all(u8::is_ascii_whitespace),
-                "SSE stream ended with partial event");
+        ensure!(
+            parsed.buffer.iter().all(u8::is_ascii_whitespace),
+            "SSE stream ended with partial event"
+        );
         ensure!(!parsed.text.is_empty(), "backend generated no text");
         Ok(Sample {
             content: parsed.text,
@@ -251,8 +278,10 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
     for index in 0..options.runs {
         // Alternate order to reduce systematic first/second-request bias.
         let (a, b) = if index % 2 == 0 {
-            (complete(&client, &direct, &options).await?,
-             complete(&client, &gateway, &options).await?)
+            (
+                complete(&client, &direct, &options).await?,
+                complete(&client, &gateway, &options).await?,
+            )
         } else {
             let via = complete(&client, &gateway, &options).await?;
             let native = complete(&client, &direct, &options).await?;
@@ -288,7 +317,10 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::{get, post}, Json, Router};
+    use axum::{
+        routing::{get, post},
+        Json, Router,
+    };
     use tokio::{net::TcpListener, task::JoinHandle};
 
     async fn server() -> (Url, JoinHandle<()>) {
@@ -325,7 +357,11 @@ mod tests {
     fn parses_fragmented_sse_and_requires_terminal_event() {
         let started = Instant::now();
         let mut s = StreamState::default();
-        s.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"4\"", started).unwrap();
+        s.feed(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"4\"",
+            started,
+        )
+        .unwrap();
         assert_eq!(s.text, "");
         s.feed(b"}}]}\n\ndata: [DONE]\n\n", started).unwrap();
         assert_eq!(s.text, "4");
@@ -338,7 +374,12 @@ mod tests {
     fn accepts_crlf_sse_frames() {
         let started = Instant::now();
         let mut state = StreamState::default();
-        state.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"4\"}}]}\r\n\r\n", started).unwrap();
+        state
+            .feed(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"4\"}}]}\r\n\r\n",
+                started,
+            )
+            .unwrap();
         state.feed(b"data: [DONE]\r\n\r\n", started).unwrap();
         assert_eq!(state.text, "4");
         assert!(state.done);
@@ -346,8 +387,11 @@ mod tests {
 
     #[tokio::test]
     async fn compares_streaming_through_real_proxy_router() {
-        use axum::{body::{Body, Bytes}, http::header};
         use async_stream::stream;
+        use axum::{
+            body::{Body, Bytes},
+            http::header,
+        };
         let backend = Router::new()
             .route("/v1/models", get(|| async {
                 Json(json!({"data":[{"id":"test-model"}]}))
@@ -367,8 +411,9 @@ mod tests {
         });
         let gateway_config = crate::config::Config::new(
             "127.0.0.1:8098".parse().unwrap(),
-            &format!("http://{native}")
-        ).unwrap();
+            &format!("http://{native}"),
+        )
+        .unwrap();
         let router = crate::proxy::router(&gateway_config).unwrap();
         let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway_addr = gateway_listener.local_addr().unwrap();
@@ -379,8 +424,13 @@ mod tests {
             direct: format!("http://{native}"),
             gateway: format!("http://{gateway_addr}"),
             model: "test-model".into(),
-            runs: 1, warmups: 0, max_tokens: 8, streaming: true,
-        }).await.unwrap();
+            runs: 1,
+            warmups: 0,
+            max_tokens: 8,
+            streaming: true,
+        })
+        .await
+        .unwrap();
         assert_eq!(report["matching_output_pairs"], 1);
         assert_eq!(report["streaming"], true);
         assert!(report["direct"]["ttft_ms_p50"].as_f64().is_some());
@@ -408,13 +458,16 @@ mod tests {
             warmups: 1,
             max_tokens: 8,
             streaming: false,
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(report["matching_output_pairs"], 2);
         assert_eq!(report["all_output_pairs_match"], true);
         let text = report.to_string();
         assert!(!text.contains("test-model"));
         assert!(!text.contains("127.0.0.1"));
-        d.abort(); g.abort();
+        d.abort();
+        g.abort();
     }
 
     #[tokio::test]
@@ -422,11 +475,17 @@ mod tests {
         let (direct, d) = server().await;
         let (gateway, g) = server().await;
         let result = bench(BenchOptions {
-            direct: direct.to_string(), gateway: gateway.to_string(),
-            model: "wrong-model".into(), runs: 1, warmups: 0,
-            max_tokens: 8, streaming: false,
-        }).await;
+            direct: direct.to_string(),
+            gateway: gateway.to_string(),
+            model: "wrong-model".into(),
+            runs: 1,
+            warmups: 0,
+            max_tokens: 8,
+            streaming: false,
+        })
+        .await;
         assert!(result.is_err());
-        d.abort(); g.abort();
+        d.abort();
+        g.abort();
     }
 }
