@@ -199,8 +199,18 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&receipt)?);
         }
         Command::Smoke {
-            server, model, model_id, backend: kind, gpu_layers, device,
-            context_size, max_model_mib, startup_seconds, runs, streaming, execute,
+            server,
+            model,
+            model_id,
+            backend: kind,
+            gpu_layers,
+            device,
+            context_size,
+            max_model_mib,
+            startup_seconds,
+            runs,
+            streaming,
+            execute,
         } => {
             anyhow::ensure!(
                 execute,
@@ -208,8 +218,14 @@ async fn main() -> Result<()> {
             );
             let requested = backend(server, model, 1, context_size, gpu_layers, device, kind);
             let receipt = backend::smoke(
-                requested, model_id, max_model_mib, startup_seconds, runs, streaming,
-            ).await?;
+                requested,
+                model_id,
+                max_model_mib,
+                startup_seconds,
+                runs,
+                streaming,
+            )
+            .await?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
         }
         Command::Probe { server } => {

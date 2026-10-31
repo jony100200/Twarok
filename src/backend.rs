@@ -197,7 +197,6 @@ pub async fn managed(listen: SocketAddr, backend: Backend, startup_seconds: u64)
     Ok(())
 }
 
-
 /// Explicit, temporary model smoke run: owns one native process and a private proxy.
 /// This is never invoked by the default model-free regression tests.
 pub async fn smoke(
@@ -248,7 +247,9 @@ pub async fn smoke(
     command.args(backend.arguments()?);
     drop(reservation);
 
-    let mut child = command.spawn().context("cannot spawn selected inference backend")?;
+    let mut child = command
+        .spawn()
+        .context("cannot spawn selected inference backend")?;
     let containment = match contain_child(&child) {
         Ok(value) => value,
         Err(error) => {
@@ -686,11 +687,20 @@ mod tests {
 
     #[tokio::test]
     async fn smoke_refuses_invalid_limits_before_spawning_anything() {
-        for (mib, seconds, runs) in [(0, 30, 1), (4097, 30, 1), (1, 4, 1), (1, 601, 1), (1, 30, 0), (1, 30, 6)] {
+        for (mib, seconds, runs) in [
+            (0, 30, 1),
+            (4097, 30, 1),
+            (1, 4, 1),
+            (1, 601, 1),
+            (1, 30, 0),
+            (1, 30, 6),
+        ] {
             let result = smoke(backend(), "test-model".into(), mib, seconds, runs, false).await;
             assert!(result.is_err());
         }
-        assert!(smoke(backend(), "".into(), 128, 30, 1, false).await.is_err());
+        assert!(smoke(backend(), "".into(), 128, 30, 1, false)
+            .await
+            .is_err());
     }
 
     #[test]
