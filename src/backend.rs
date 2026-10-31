@@ -197,6 +197,74 @@ pub async fn managed(listen: SocketAddr, backend: Backend, startup_seconds: u64)
     Ok(())
 }
 
+
+/// Minimum free-VRAM check from the native backend; it does not prove allocation.
+fn gpu_memory_gate(evidence: &Value, selected: Option<&str>, model_bytes: u64, headroom_mib: u64) -> Result<Value> {
+    let Some(id) = selected else {
+        return Ok(json!({"required": false, "selected_device_verified": false}));
+    };
+    let devices = evidence["backend"]["devices"].as_array().context("missing native device inventory")?;
+    let device = devices.iter().find(|value| value["id"].as_str() == Some(id))
+        .context("selected GPU absent from native inventory")?;
+    let free = device["free_mb"].as_u64().context("native GPU free memory not measured")?;
+    let required = model_bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024) + headroom_mib;
+    ensure!(free >= required, "selected GPU reports insufficient free VRAM for model plus headroom");
+    Ok(json!({
+        "required": true,
+        "selected_device_verified": true,
+        "free_vram_mib_at_preflight": free,
+        "required_minimum_free_vram_mib": required,
+        "note": "Native reported free VRAM at preflight. GPU allocation, usage and execution require separate verification."
+    }))
+}
+
+/// Peak RSS/working set of the owned child, excluding any descendant processes and VRAM.
+fn child_peak_rss_kib(child: &Child) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let handle = child.raw_handle()?;
+        let mut info = ProcessMemoryCounters {
+            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+        };
+        let ok = unsafe {
+            GetProcessMemoryInfo(
+                handle,
+                &mut info,
+                std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            )
+        };
+        return (ok != 0).then_some((info.peak_working_set_size / 1024) as u64);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let pid = child.id()?;
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        return parse_linux_peak_rss(&status);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = child;
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_peak_rss(status: &str) -> Option<u64> {
+    let value = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))?;
+    let mut parts = value.split_whitespace();
+    let kib = parts.next()?.parse::<u64>().ok()?;
+    (parts.next() == Some("kB")).then_some(kib)
+}
+
 /// Explicit, temporary model smoke run: owns one native process and a private proxy.
 /// This is never invoked by the default model-free regression tests.
 pub async fn smoke(
@@ -204,6 +272,8 @@ pub async fn smoke(
     model_id: String,
     max_model_mib: u64,
     startup_seconds: u64,
+    generation_seconds: u16,
+    gpu_headroom_mib: u64,
     runs: u8,
     streaming: bool,
 ) -> Result<Value> {
@@ -216,18 +286,21 @@ pub async fn smoke(
         "startup timeout must be 5..600 seconds"
     );
     ensure!((1..=5).contains(&runs), "smoke runs must be 1..5");
+    ensure!((5..=300).contains(&generation_seconds), "generation timeout must be 5..300 seconds");
+    ensure!((256..=65536).contains(&gpu_headroom_mib), "GPU headroom must be 256..65536 MiB");
     ensure!(
         !model_id.trim().is_empty() && model_id.len() <= 256,
         "invalid model identifier"
     );
 
     // Check model metadata and native backend compatibility before reserving ports.
-    let mut backend = requested.preflight().await?.0;
+    let (mut backend, evidence) = requested.preflight().await?;
     let model_bytes = fs::metadata(&backend.model)?.len();
     ensure!(
         model_bytes <= max_model_mib.saturating_mul(1024 * 1024),
         "model exceeds explicit smoke-test size ceiling"
     );
+    let gpu_gate = gpu_memory_gate(&evidence, backend.device.as_deref(), model_bytes, gpu_headroom_mib)?;
 
     // Both ports are OS-chosen ephemeral loopback listeners. No live port is reused.
     let gateway_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -281,6 +354,7 @@ pub async fn smoke(
         warmups: 1,
         max_tokens: 64,
         streaming,
+        generation_seconds,
     };
 
     // Bench executes against our child and our gateway only. No unrelated process
@@ -301,6 +375,7 @@ pub async fn smoke(
         }
     };
 
+    let peak_child_rss_kib = child_peak_rss_kib(&child);
     let _ = child.start_kill();
     let _ = child.wait().await;
     drop(containment);
@@ -309,8 +384,10 @@ pub async fn smoke(
     report["model_bytes"] = json!(model_bytes);
     report["startup_ms"] = json!(load_ms);
     report["backend_kind"] = json!(format!("{:?}", backend.kind).to_lowercase());
-    report["device_verified"] = json!(backend.device.is_some() || backend.kind == BackendKind::Cpu);
-    report["note"] = json!("Opt-in owned local backend smoke. No source paths, model names, generated text or endpoint addresses are recorded. No GPU memory or decode throughput measurements.");
+    report["gpu_preflight"] = gpu_gate;
+    report["peak_child_rss_kib"] = json!(peak_child_rss_kib);
+    report["native_process_stopped"] = json!(true);
+    report["note"] = json!("Opt-in owned local backend smoke; optional backend timing and owned-child peak RSS are recorded. Neither is GPU usage proof. No source paths, model IDs, output or endpoints recorded.");
     ensure!(
         report["all_output_pairs_match"] == json!(true),
         "direct and gateway generated different output"
@@ -439,6 +516,27 @@ unsafe extern "system" {
     ) -> i32;
     fn AssignProcessToJobObject(job: *mut std::ffi::c_void, process: *mut std::ffi::c_void) -> i32;
     fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+#[cfg(windows)]
+#[link(name = "psapi")]
+unsafe extern "system" {
+    fn GetProcessMemoryInfo(process: *mut std::ffi::c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
 }
 
 #[cfg(windows)]
@@ -695,12 +793,29 @@ mod tests {
             (1, 30, 0),
             (1, 30, 6),
         ] {
-            let result = smoke(backend(), "test-model".into(), mib, seconds, runs, false).await;
+            let result = smoke(backend(), "test-model".into(), mib, seconds, 30, 1024, runs, false).await;
             assert!(result.is_err());
         }
-        assert!(smoke(backend(), "".into(), 128, 30, 1, false)
+        assert!(smoke(backend(), "".into(), 128, 30, 30, 1024, 1, false)
             .await
             .is_err());
+    }
+
+
+    #[test]
+    fn gpu_headroom_rejects_unverified_capacity() {
+        let evidence = json!({"backend":{"devices":[{"id":"SYCL0","free_mb":1400}]}});
+        let model = 800 * 1024 * 1024;
+        assert!(gpu_memory_gate(&evidence, Some("SYCL0"), model, 1024).is_err());
+        assert!(gpu_memory_gate(&evidence, Some("SYCL1"), model, 256).is_err());
+        assert!(gpu_memory_gate(&evidence, Some("SYCL0"), model, 256).is_ok());
+        assert_eq!(gpu_memory_gate(&evidence, None, model, 1024).unwrap()["required"], false);
+    }
+
+    #[test]
+    fn reads_linux_peak_rss_only_when_reported() {
+        assert_eq!(parse_linux_peak_rss("Name:\tllama\nVmHWM:\t123456 kB\nVmRSS:\t50 kB\n"), Some(123456));
+        assert_eq!(parse_linux_peak_rss("VmRSS:\t100 kB"), None);
     }
 
     #[test]
