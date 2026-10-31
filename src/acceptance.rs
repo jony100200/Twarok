@@ -457,7 +457,11 @@ mod tests {
     fn native_timing_streams_are_optional() {
         let started = Instant::now();
         let mut state = StreamState::default();
-        state.feed(b"data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"4\\"}}],\\"timings\\":{\\"prompt_per_second\\":12.0}}\\n\\n", started).unwrap();
+        let frame = concat!(
+            r#"data: {"choices":[{"delta":{"content":"4"}}],"timings":{"prompt_per_second":12.0}}"#,
+            "\\n\\n"
+        );
+        state.feed(frame.as_bytes(), started).unwrap();
         assert_eq!(state.native_timing["prefill_tokens_per_second"], 12.0);
     }
 
