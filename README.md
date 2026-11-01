@@ -51,15 +51,19 @@ python scripts/engine_parity.py
 python -m unittest discover -s scripts -p "test_*.py"
 ```
 
-The [portable, pinned source importer](scripts/import_native_engine.py) accepts
-an explicitly provided Git checkout or authenticated remote URL, audits the
-next source snapshot, and makes no changes unless `--apply` is requested.
-The hosted verification workflow checks source integrity and Rust on Linux and
-Windows. The private [cloud source-transfer workflow](.github/workflows/native-source-migration.yml)
-requires an identity allowed to read the separate private KS fork. It refuses
-to import or commit files when the source is inaccessible, privacy checks fail
-or the hosted CPU build fails. Native CPU compilation remains unrun while only
-the first 43 files are present.
+The [portable importer](scripts/import_native_engine.py) accepts an explicitly
+provided Git checkout or authenticated remote URL. A separate
+[private source-bundle importer](scripts/import_native_bundle.py) independently
+verifies the frozen source inventory, hashes, and two approved privacy
+substitutions. Both are read-only by default.
+
+The [manual cloud migration workflow](.github/workflows/native-source-migration.yml)
+accepts a successful private KS baseline run ID and downloads only its
+sanitised, short-lived source artifact using a repository-scoped Actions-read
+credential. It validates the entire bundle, compiles the imported CPU engine,
+runs KS regressions and Rust acceptance, and commits only after every gate
+passes. Current import status is recorded in
+[`engine/source-manifest.json`](engine/source-manifest.json).
 See [engine migration status](engine/README.md).
 
 ## Quick start

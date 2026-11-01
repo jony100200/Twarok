@@ -1,11 +1,12 @@
-name: Pinned native source transfer and CPU build gate
+name: Pinned native source transfer and CPU acceptance
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/native-source-migration.yml"
   workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful KS native baseline run ID containing the private sanitised source bundle
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -16,75 +17,127 @@ concurrency:
 
 jobs:
   source-import:
-    name: Full KS source import (only after clean portable gates)
+    name: Import sealed KS source after independent acceptance
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SOURCE_REPOSITORY: jony100200/KS_llama.cpp
+      SOURCE_BUNDLE_NAME: twarok-native-source-private-bundle
     steps:
       - name: Check out private Twarok
         uses: actions/checkout@v4
         with:
-          path: twarok
           persist-credentials: true
-      - name: Check out pinned KS native inference source
-        id: fork
-        continue-on-error: true
-        uses: actions/checkout@v4
-        with:
-          repository: jony100200/KS_llama.cpp
-          ref: f701afc74121816cf31f424c0f76f2b069cbc824
-          path: ks-source
-          token: ${{ secrets.TWAROK_SOURCE_READ_TOKEN || github.token }}
-          persist-credentials: false
-      - name: Report unavailable private source permission without changing Twarok
-        if: steps.fork.outcome != 'success'
+
+      - name: Confirm authorised access to a successful private KS baseline run
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.TWAROK_SOURCE_READ_TOKEN }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
         run: |
-          echo "BLOCKED — private KS source is not readable with the workflow credentials." >> "$GITHUB_STEP_SUMMARY"
-          echo "Grant a read-only source-repo token as TWAROK_SOURCE_READ_TOKEN, then rerun manually." >> "$GITHUB_STEP_SUMMARY"
-          echo "No source import, build, or main-branch update was attempted." >> "$GITHUB_STEP_SUMMARY"
-          echo "::error::Native source migration is BLOCKED by private cross-repository access; no import occurred."
-          exit 1
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::Set TWAROK_SOURCE_READ_TOKEN with Actions:read access to the private KS source repository."
+            exit 1
+          fi
+          if [[ ! "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::A numeric source workflow run ID is required."
+            exit 1
+          fi
+          run_name="$(gh api "repos/${SOURCE_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" --jq '.name')"
+          run_status="$(gh api "repos/${SOURCE_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" --jq '.conclusion')"
+          if [[ "$run_name" != "Twarok native baseline (private)" || "$run_status" != "success" ]]; then
+            echo "::error::Source run is not a successful private KS native baseline."
+            exit 1
+          fi
+
+      - name: Download only the successful private sanitised source bundle
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.TWAROK_SOURCE_READ_TOKEN }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ks-native-bundle"
+          gh run download "$SOURCE_RUN_ID" --repo "$SOURCE_REPOSITORY" \
+            --name "$SOURCE_BUNDLE_NAME" --dir "${RUNNER_TEMP}/ks-native-bundle"
+          test -s "${RUNNER_TEMP}/ks-native-bundle/native-source.tar.gz"
+          test -s "${RUNNER_TEMP}/ks-native-bundle/source-bundle-manifest.json"
+
       - name: Set up Python
-        if: steps.fork.outcome == 'success'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Verify exact source lock and run source-only tests
-        if: steps.fork.outcome == 'success'
-        working-directory: twarok
+
+      - name: Verify existing Twarok checkout and offline importer tests
         run: |
+          python scripts/verify_repository_privacy.py
           python -m unittest discover -s scripts -p "test_*.py" -v
           python scripts/verify_engine_snapshot.py
-      - name: Audit every native source blob and scan privacy (dry-run)
-        if: steps.fork.outcome == 'success'
-        working-directory: twarok
+
+      - name: Independently validate the sealed source bundle (read-only)
         run: |
-          python scripts/import_native_engine.py --source ../ks-source --revision f701afc74121816cf31f424c0f76f2b069cbc824
-      - name: Apply only the fully audited 1-to-1 source selection
-        if: steps.fork.outcome == 'success'
-        working-directory: twarok
+          python scripts/import_native_bundle.py --bundle "${RUNNER_TEMP}/ks-native-bundle"
+
+      - name: Apply complete privacy-sanitised native source in clean checkout
         run: |
-          python scripts/import_native_engine.py --source ../ks-source --revision f701afc74121816cf31f424c0f76f2b069cbc824 --apply
+          python scripts/import_native_bundle.py --bundle "${RUNNER_TEMP}/ks-native-bundle" --apply
           python scripts/verify_engine_snapshot.py
-          git diff --check -- engine/source-manifest.json
-      - name: Configure native CPU-only reference build on hosted Linux
-        if: steps.fork.outcome == 'success'
+          python scripts/engine_parity.py --require-complete
+
+      - name: Configure isolated CPU-only native engine
         run: |
-          cmake -S twarok/engine/native -B ${{ runner.temp }}/native-cpu -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DGGML_SYCL=OFF -DGGML_VULKAN=OFF -DGGML_RPC=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
-      - name: Compile the native llama-server target
-        if: steps.fork.outcome == 'success'
+          cmake -S engine/native -B "${RUNNER_TEMP}/twarok-native-cpu" \
+            -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+            -DGGML_CUDA=OFF -DGGML_SYCL=OFF -DGGML_VULKAN=OFF \
+            -DGGML_RPC=OFF -DGGML_OPENMP=OFF -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=ON \
+            -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF \
+            -DLLAMA_USE_PREBUILT_UI=OFF
+
+      - name: Compile native llama-server and KS regression executables
         run: |
-          cmake --build ${{ runner.temp }}/native-cpu --config Release --target llama-server --parallel 2
-      - name: Commit only after source identity, privacy and CPU compilation pass
-        if: steps.fork.outcome == 'success'
-        working-directory: twarok
+          cmake --build "${RUNNER_TEMP}/twarok-native-cpu" --config Release --parallel 2 \
+            --target llama-server test-ks-planner test-ks-kv-manager \
+            test-ks-spec-selector test-ks-multi-gpu test-ks-tensor-class \
+            test-ks-expert-cache test-server-disk-cache \
+            test-server-checkpoint-io test-ks-blobpager
+
+      - name: Run nine model-free KS regressions on imported engine
+        run: |
+          ctest --test-dir "${RUNNER_TEMP}/twarok-native-cpu" -C Release \
+            --output-on-failure --timeout 120 \
+            -R "^(test-ks-|test-server-disk-cache$|test-server-checkpoint-io$)"
+
+      - name: Verify Twarok Rust host after native source import
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check Rust source, lint and model-free tests
+        run: |
+          cargo fmt --all -- --check
+          cargo check --locked --all-targets
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+
+      - name: Commit only the accepted native engine and manifest
         shell: bash
         run: |
           set -euo pipefail
-          git add -A engine/native engine/source-manifest.json
+          git add -A -- engine/native engine/source-manifest.json
+          python scripts/verify_repository_privacy.py
+          python scripts/verify_engine_snapshot.py
+          python scripts/engine_parity.py --require-complete
           git diff --cached --check -- engine/source-manifest.json
+          if git diff --cached --quiet; then
+            echo "Native source already matches the pinned and audited source; no commit required." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "feat(engine): import complete pinned native source after CPU build gate"
+          git commit -m "feat(engine): import fully audited private KS native source"
           git push origin HEAD:main
-          echo "Full pinned native source imported after passing source/privacy and hosted Linux CPU compilation." >> "$GITHUB_STEP_SUMMARY"
-          echo "Model inference, Windows native builds, Intel SYCL, CUDA and Vulkan remain separate gates." >> "$GITHUB_STEP_SUMMARY"
+          echo "Complete pinned and sanitised KS engine imported after source/privacy, native CPU, KS regression and Rust acceptance." >> "$GITHUB_STEP_SUMMARY"
+          echo "Actual model outputs, Windows-native Twarok builds and GPU backend behaviour remain separate gates." >> "$GITHUB_STEP_SUMMARY"

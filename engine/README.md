@@ -36,15 +36,18 @@ Twarok/
 ## Cloud migration acceptance
 
 [`native-source-migration.yml`](../.github/workflows/native-source-migration.yml)
-checks out both private repositories with ephemeral GitHub runner credentials,
-verifies the exact pinned source blobs and source inventory, scans for machine-specific
-data, and tries a full source-only import in a clean checkout. A hosted Linux CPU
-`llama-server` compilation must succeed **before** it commits imported files to
-Twarok's private `main` branch. A GitHub token restricted to the destination
-repository may not be able to read the private source repository; the workflow
-then reports **BLOCKED** and makes no changes. A source-repo read credential
-may be provided through the GitHub Actions secret `TWAROK_SOURCE_READ_TOKEN`,
-without embedding keys in repository files.
+is manually dispatched with a successful KS native baseline run ID. It downloads
+**only the sanitised private source artifact**, not an unredacted checkout,
+and independently verifies each file against Twarok's pinned lock. The private
+artifact is short-lived and the run must have completed successfully.
+
+The workflow needs the Twarok Actions secret `TWAROK_SOURCE_READ_TOKEN` with
+read access to Actions artifacts in the private KS source repository. This
+credential is never stored in Git history or passed to the source importer.
+Without it the job stops before download and makes no repository changes.
+A hosted Linux CPU `llama-server` compilation, nine model-free KS regressions,
+Rust checks and source/privacy integrity must pass **before** a direct commit
+to Twarok's private `main`.
 
 Neither source-lock integrity nor a successful CPU build establishes Intel SYCL,
 CUDA, Vulkan, model correctness or cross-machine parity.
@@ -95,10 +98,10 @@ python scripts/verify_engine_snapshot.py
 python -m unittest discover -s scripts -p "test_*.py"
 ```
 
-The hosted workflow performs these source checks and model-free Rust acceptance
-on clean GitHub-managed runners. Native CMake CPU compilation remains disabled
-until the completed source-import manifest is present; even a passing CPU build
-will not establish correctness, Intel SYCL performance, or GPU compatibility.
+The hosted verification workflow checks source identity and model-free Rust
+acceptance on clean runners. Native CMake CPU compilation is gated on complete
+source parity; even a passing build will not establish model-output correctness,
+Intel SYCL performance, or GPU compatibility.
 
 The completed distribution will be built from version-pinned, platform-specific
 source and packaged with checksums. Neither the source tree nor build scripts will
