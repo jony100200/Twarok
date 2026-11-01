@@ -34,6 +34,9 @@ SOURCE_ROOT_FILES = frozenset({
     "CMakeLists.txt", "CMakePresets.json", "Makefile", "LICENSE",
     "AUTHORS", "build-xcframework.sh",
 })
+SOURCE_BUILD_SCRIPTS = frozenset({
+    "scripts/connect-download.cmake", "scripts/ui-assets.cmake",
+})
 SKIP_SUFFIXES = frozenset({
     ".bin", ".dll", ".exe", ".gguf", ".jpg", ".jpeg", ".mp4",
     ".pdf", ".png", ".pt", ".safetensors", ".webp", ".wav", ".zip",
@@ -100,6 +103,8 @@ def safe_source_path(name: str) -> str | None:
     relative = PurePosixPath(name)
     if relative.is_absolute() or ".." in relative.parts or not relative.parts:
         raise RuntimeError("Native archive contains an unsafe path")
+    if name in SOURCE_BUILD_SCRIPTS:
+        return name
     if len(relative.parts) == 1:
         return name if name in SOURCE_ROOT_FILES else None
     return name if relative.parts[0] in SOURCE_DIRS else None
@@ -162,7 +167,7 @@ def inspect_source(path: Path, revision: str, archive: Path, tree_sha: str | Non
         actual_tree = git("rev-parse", "--verify", revision + "^{tree}", cwd=path)
         if actual_tree != tree_sha:
             raise RuntimeError("Native source tree hash differs from pinned source tree")
-    paths = sorted(SOURCE_DIRS | SOURCE_ROOT_FILES)
+    paths = sorted(SOURCE_DIRS | SOURCE_ROOT_FILES | SOURCE_BUILD_SCRIPTS)
     git("archive", "--format=tar", "--output=" + str(archive),
         revision, *paths, cwd=path)
 
