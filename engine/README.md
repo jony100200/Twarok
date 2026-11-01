@@ -6,7 +6,7 @@ or a replacement for Ongon's model orchestration.
 
 ## Migration status
 
-The source parity lock, [`source-lock.json`](source-lock.json), now records the **3,494 pinned native source/build files** from the original KS fork, across CPU, CUDA, Vulkan and SYCL paths. It intentionally excludes original development documentation, media, model/vocabulary fixtures and machine configuration. Exactly **43** of those locked source files are physically present in Twarok today. A lock entry is proof of inventory only; it is not the imported file content.
+The source parity lock, [`source-lock.json`](source-lock.json), now records the **3,490 pinned native source/build files** from the original KS fork, across CPU, CUDA, Vulkan and SYCL paths. It intentionally excludes original development documentation, media, model/vocabulary fixtures and machine configuration. Exactly **43** of those locked source files are physically present in Twarok today. A lock entry is proof of inventory only; it is not the imported file content.
 
 The first audited source slice contains **43 files** from the maintained llama.cpp
 fork, pinned to `f89dd05340bb836e29721cd2a3d735bee80c765c`. It brings the
