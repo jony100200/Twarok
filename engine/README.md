@@ -30,6 +30,34 @@ Twarok/
   tests/           Rust integration tests
 ```
 
+## Portable completion workflow
+
+The scripts below require only Python 3 and Git. They can run in a clean cloud
+workspace with access to the maintained source repository. No particular Windows
+drive, CPU/GPU, local model, or existing native-server installation is required.
+
+First audit a full source snapshot against its pinned commit; this is read-only:
+
+```sh
+python scripts/import_native_engine.py --remote GIT_SOURCE_URL --revision f89dd05340bb836e29721cd2a3d735bee80c765c
+```
+
+When the privacy review and diff are accepted, repeat with `--apply` in a clean
+checkout. The importer permits only native build/source paths, skips binary model
+fixtures, preserves the two audited privacy overrides, checks input size and
+path traversal, and replaces the staged native directory without mixing
+unrelated files. The manifest then records the new content digest.
+
+```sh
+python scripts/verify_engine_snapshot.py
+python -m unittest discover -s scripts -p "test_*.py"
+```
+
+The hosted workflow performs these source checks and model-free Rust acceptance
+on clean GitHub-managed runners. Native CMake CPU compilation remains disabled
+until the completed source-import manifest is present; even a passing CPU build
+will not establish correctness, Intel SYCL performance, or GPU compatibility.
+
 The completed distribution will be built from version-pinned, platform-specific
 source and packaged with checksums. Neither the source tree nor build scripts will
 refer to a developer's drive letter or a fixed local model installation.
