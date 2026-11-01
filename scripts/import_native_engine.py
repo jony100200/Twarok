@@ -90,6 +90,10 @@ def load_lock() -> dict:
     source_commit = lock.get("source_commit")
     if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise RuntimeError("Native source lock has an invalid commit")
+    if not isinstance(lock.get("source_tree_sha"), str) or not re.fullmatch(
+        r"[0-9a-f]{40}", lock["source_tree_sha"]
+    ):
+        raise RuntimeError("Native source lock has an invalid tree object")
     entries = lock.get("files")
     if not isinstance(entries, list) or len(entries) != lock.get("source_files_count"):
         raise RuntimeError("Native source lock has invalid file count")
@@ -128,10 +132,14 @@ def load_lock() -> dict:
     return lock
 
 
-def inspect_source(path: Path, revision: str, archive: Path) -> None:
+def inspect_source(path: Path, revision: str, archive: Path, tree_sha: str | None = None) -> None:
     actual = git("rev-parse", "--verify", revision + "^{commit}", cwd=path)
     if actual != revision:
         raise RuntimeError("Native source revision differs from pinned source commit")
+    if tree_sha is not None:
+        actual_tree = git("rev-parse", "--verify", revision + "^{tree}", cwd=path)
+        if actual_tree != tree_sha:
+            raise RuntimeError("Native source tree hash differs from pinned source tree")
     paths = sorted(SOURCE_DIRS | SOURCE_ROOT_FILES)
     git("archive", "--format=tar", "--output=" + str(archive),
         revision, *paths, cwd=path)
@@ -270,7 +278,7 @@ def main() -> int:
             if not repository.is_dir():
                 parser.error("--source must be an existing Git checkout")
         archive = temporary / "source.tar"
-        inspect_source(repository, args.revision, archive)
+        inspect_source(repository, args.revision, archive, lock["source_tree_sha"])
         selected, ignored = prepare_files(archive, lock)
 
     names = sorted(selected)
