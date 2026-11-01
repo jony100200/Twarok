@@ -1,0 +1,69 @@
+name: Source and Rust acceptance
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Source integrity and importer tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify portable Python tooling syntax
+        run: python -m py_compile scripts/import_native_engine.py scripts/verify_engine_snapshot.py scripts/test_import_native_engine.py
+      - name: Run offline native import safety tests
+        run: python -m unittest discover -s scripts -p "test_*.py" -v
+      - name: Verify pinned imported C++ source identity
+        run: python scripts/verify_engine_snapshot.py
+
+  rust:
+    name: Rust model-free / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check format
+        run: cargo fmt --all -- --check
+      - name: Check all targets with lockfile
+        run: cargo check --locked --all-targets
+      - name: Strict Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test all targets
+        run: cargo test --locked --all-targets
+
+  native-cpu:
+    name: Native CPU source build (when complete)
+    needs: source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check whether full native source has passed the import gate
+        id: imported
+        shell: bash
+        run: |
+          if python3 -c 'import json; from pathlib import Path; d=json.loads(Path("engine/source-manifest.json").read_text()); assert d["status"] == "native_source_imported_build_unverified"'; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Native CMake source is incomplete; build intentionally not claimed"
+          fi
+      - name: Configure portable CPU-only native backend
+        if: steps.imported.outputs.ready == 'true'
+        run: cmake -S engine/native -B ${{ runner.temp }}/twarok-native-build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DGGML_SYCL=OFF -DGGML_VULKAN=OFF -DLLAMA_BUILD_TESTS=OFF
+      - name: Compile llama-server without model files
+        if: steps.imported.outputs.ready == 'true'
+        run: cmake --build ${{ runner.temp }}/twarok-native-build --config Release --target llama-server --parallel 2
