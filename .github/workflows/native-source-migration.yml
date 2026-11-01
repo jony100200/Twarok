@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: jony100200/KS_llama.cpp
-          ref: f89dd05340bb836e29721cd2a3d735bee80c765c
+          ref: f701afc74121816cf31f424c0f76f2b069cbc824
           path: ks-source
           token: ${{ secrets.TWAROK_SOURCE_READ_TOKEN || github.token }}
           persist-credentials: false
@@ -58,12 +58,12 @@ jobs:
         if: steps.fork.outcome == 'success'
         working-directory: twarok
         run: |
-          python scripts/import_native_engine.py --source ../ks-source --revision f89dd05340bb836e29721cd2a3d735bee80c765c
+          python scripts/import_native_engine.py --source ../ks-source --revision f701afc74121816cf31f424c0f76f2b069cbc824
       - name: Apply only the fully audited 1-to-1 source selection
         if: steps.fork.outcome == 'success'
         working-directory: twarok
         run: |
-          python scripts/import_native_engine.py --source ../ks-source --revision f89dd05340bb836e29721cd2a3d735bee80c765c --apply
+          python scripts/import_native_engine.py --source ../ks-source --revision f701afc74121816cf31f424c0f76f2b069cbc824 --apply
           python scripts/verify_engine_snapshot.py
           git diff --check -- engine/source-manifest.json
       - name: Configure native CPU-only reference build on hosted Linux
