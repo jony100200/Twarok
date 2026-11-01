@@ -27,7 +27,7 @@ Twarok is the inference and serving component of the Kalponic ecosystem. This re
 | **GGUF inspection** | Bounded model-header inspection without loading tensors. |
 | **Evidence over assumptions** | Opt-in direct-versus-gateway benchmarks, native timing fields and guarded smoke runs. |
 
-Twarok **serves inference**; [Ongon](https://github.com/jony100200/Ongon) is responsible for higher-level model placement, resource allocation and orchestration. Twarok does not pool physical RAM across machines, implement its own GPU kernels or claim an inference-speed improvement merely from using Rust.
+Twarok **serves inference**; [Ongon](https://github.com/jony100200/Kolpona/tree/main/Ongon) is responsible for higher-level model placement, resource allocation and orchestration. Twarok does not pool physical RAM across machines, implement its own GPU kernels or claim an inference-speed improvement merely from using Rust.
 
 ## Quick start
 
@@ -50,7 +50,7 @@ cargo run --release --locked -- serve \
   --upstream http://127.0.0.1:8080
 ```
 
-On Windows PowerShell, put the command on one line rather than using the Unix ``\\`` line continuation.
+On Windows PowerShell, use a single-line command; the example above uses Unix shell line continuations.
 
 Check the local gateway:
 
