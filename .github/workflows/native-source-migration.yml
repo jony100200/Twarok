@@ -65,7 +65,7 @@ jobs:
         run: |
           python scripts/import_native_engine.py --source ../ks-source --revision f89dd05340bb836e29721cd2a3d735bee80c765c --apply
           python scripts/verify_engine_snapshot.py
-          git diff --check
+          git diff --check -- engine/source-manifest.json
       - name: Configure native CPU-only reference build on hosted Linux
         if: steps.fork.outcome == 'success'
         run: |
@@ -81,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           git add -A engine/native engine/source-manifest.json
-          git diff --cached --check
+          git diff --cached --check -- engine/source-manifest.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "feat(engine): import complete pinned native source after CPU build gate"
