@@ -229,7 +229,11 @@ async fn status(State(state): State<AppState>) -> impl IntoResponse {
 
 // Discovery reachability and the granted model ID are not proof of token generation.
 async fn ready(State(state): State<AppState>) -> Response {
-    if state.grant.as_ref().is_some_and(|grant| !grant.is_current()) {
+    if state
+        .grant
+        .as_ref()
+        .is_some_and(|grant| !grant.is_current())
+    {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "execution grant expired");
     }
     let mut target = state.upstream;
@@ -246,31 +250,52 @@ async fn ready(State(state): State<AppState>) -> Response {
                 // Do not trust an upstream model list to be small or to identify a
                 // model just because /v1/models returned 200.
                 if response.content_length().is_some_and(|n| n > 64 * 1024) {
-                    return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream model discovery is too large");
+                    return failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "upstream model discovery is too large",
+                    );
                 }
                 let mut chunks = response.bytes_stream();
                 let mut bytes = Vec::new();
                 while let Some(chunk) = chunks.next().await {
                     let Ok(chunk) = chunk else {
-                        return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream model discovery failed");
+                        return failure(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "upstream model discovery failed",
+                        );
                     };
                     if bytes.len() + chunk.len() > 64 * 1024 {
-                        return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream model discovery is too large");
+                        return failure(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "upstream model discovery is too large",
+                        );
                     }
                     bytes.extend_from_slice(&chunk);
                 }
                 let Ok(models) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                    return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream model discovery is invalid");
+                    return failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "upstream model discovery is invalid",
+                    );
                 };
                 let advertised = models["data"].as_array().is_some_and(|models| {
-                    models.iter().any(|item| item["id"].as_str() == Some(&grant.model_id))
+                    models
+                        .iter()
+                        .any(|item| item["id"].as_str() == Some(&grant.model_id))
                 });
                 if !advertised {
-                    return failure(StatusCode::SERVICE_UNAVAILABLE, "granted model not advertised");
+                    return failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "granted model not advertised",
+                    );
                 }
             }
-            (StatusCode::OK, Json(json!({"status": "UPSTREAM_RESPONDING"}))).into_response()
-        },
+            (
+                StatusCode::OK,
+                Json(json!({"status": "UPSTREAM_RESPONDING"})),
+            )
+                .into_response()
+        }
         _ => failure(StatusCode::SERVICE_UNAVAILABLE, "upstream unavailable"),
     }
 }
