@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: twarok-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   source:
     name: Source integrity and importer tests
