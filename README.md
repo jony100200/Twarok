@@ -12,7 +12,7 @@ Twarok is the inference and serving component of the Kalponic ecosystem. This re
 
 ![Rust 2021](https://img.shields.io/badge/Rust-2021-26775c?style=flat-square)
 ![Development](https://img.shields.io/badge/status-in%20development-36454f?style=flat-square)
-![Model-free tests](https://img.shields.io/badge/model--free%20tests-36%20passed-168b5e?style=flat-square)
+![Model-free tests](https://img.shields.io/badge/model--free%20tests-38%20passed-168b5e?style=flat-square)
 
 > **Development status:** The Rust gateway and model-free Windows acceptance suite are verified. Full native CPU inference, Intel SYCL inference and Linux acceptance remain separate hardware gates. No public product release has been published.
 
@@ -123,7 +123,7 @@ The inference commands are intentionally opt-in. `smoke` enforces a model-file c
 | `POST /v1/completions` | Forward native text completions. |
 | `POST /v1/embeddings` | Forward native embeddings. |
 
-Only explicit routes are forwarded. Both listener and upstream must use numeric loopback addresses. The gateway limits request bodies to **1 MiB** and defaults to **8 concurrent requests**; capacity excess returns 503 and oversized bodies return 413.
+Only explicit routes are forwarded. Both listener and upstream must use numeric loopback addresses. The gateway limits request bodies to **1 MiB** and upstream responses to **32 MiB**, and defaults to **8 concurrent requests**. Capacity excess returns 503 and oversized requests return 413. An oversized declared upstream response is rejected with 502 before forwarding; a chunked response that crosses the ceiling terminates with a downstream body error because its HTTP status may already have been sent.
 
 The `serve` options `--max-in-flight`, `--upstream-timeout-seconds` and `--stream-idle-seconds` control admission and timeouts. Client disconnection releases an admitted slot. A stalled stream is closed rather than occupying a slot indefinitely. Counters reset on restart and do not represent GPU utilisation or Ongon's scheduling state.
 
@@ -138,7 +138,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-The current M6 implementation passed **36 model-free tests on Windows** (30 library, 6 HTTP integration tests), including request cancellation, capacity saturation and stream idle timeout. These tests do **not** certify real CPU/GPU generation, Intel Arc SYCL performance, Linux builds or end-to-end distribution.
+The current implementation passed **38 model-free tests on Windows** (30 library, 8 HTTP integration tests), including request cancellation, capacity saturation, stream idle timeout and oversized upstream response handling. These tests do **not** certify real CPU/GPU generation, Intel Arc SYCL performance, Linux builds or end-to-end distribution.
 
 ## Repository layout
 
