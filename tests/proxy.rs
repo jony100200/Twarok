@@ -389,7 +389,10 @@ async fn oversized_chunked_stream_fails_and_releases_capacity() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(response.bytes().await.is_err(), "oversized stream must fail");
+    assert!(
+        response.bytes().await.is_err(),
+        "oversized stream must fail"
+    );
     let stats = client
         .get(format!("http://{address}/twarok/v1/stats"))
         .send()
