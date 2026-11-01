@@ -12,7 +12,7 @@ Twarok is the inference and serving component of the Kalponic ecosystem. This re
 
 ![Rust 2021](https://img.shields.io/badge/Rust-2021-26775c?style=flat-square)
 ![Development](https://img.shields.io/badge/status-in%20development-36454f?style=flat-square)
-![Model-free tests](https://img.shields.io/badge/model--free%20tests-38%20passed-168b5e?style=flat-square)
+![Model-free tests](https://img.shields.io/badge/model--free%20tests-46%20passed-168b5e?style=flat-square)
 
 > **Development status:** The Rust gateway and model-free Windows acceptance suite are verified. Full native CPU inference, Intel SYCL inference and Linux acceptance remain separate hardware gates. No public product release has been published.
 
@@ -21,6 +21,7 @@ Twarok is the inference and serving component of the Kalponic ecosystem. This re
 | Capability | What it provides |
 | --- | --- |
 | **Local HTTP gateway** | OpenAI-compatible model discovery, chat/completions, embeddings and streaming SSE. |
+| **Controller-bound serving** | Optional expiring execution grant binds the upstream, exact model and concurrency to a trusted local controller. |
 | **Bounded admission** | Configurable concurrent-request limit, request-size ceiling and no unbounded queue. |
 | **Lifecycle safety** | Releases slots on disconnect, detects upstream failures and stops stalled streams. |
 | **Native backend control** | Explicit CPU, SYCL, Vulkan or CUDA backend selection with conservative device preflight. |
@@ -60,7 +61,18 @@ curl http://127.0.0.1:8098/twarok/v1/ready
 curl http://127.0.0.1:8098/twarok/v1/stats
 ```
 
-`health` describes the gateway process; `ready` confirms upstream model-list reachability, **not** successful token generation.
+`health` describes the gateway process; `ready` confirms upstream model-list reachability (and the granted model ID, when configured), **not** successful token generation.
+
+### Optional controller-bound serving
+
+Ongon can supply a trusted, local `twarok.execution_grant.v1` JSON file with a node ID, lease ID, exact model ID, model and engine digest claims, issued/expiry Unix milliseconds (maximum one-hour lifetime), upstream base URL and concurrency ceiling. The grant is installed by the controller, **not accepted from an HTTP client**.
+
+```sh
+twarok grant-check --file path/to/grant.json --upstream http://127.0.0.1:8080
+twarok serve --listen 127.0.0.1:8098 --upstream http://127.0.0.1:8080 --grant-file path/to/grant.json
+```
+
+Requests for another model or with an expired grant are refused; granted readiness checks for the exact advertised model. The file is loaded when serving starts, is **not** automatically renewed and does not prove model-file hashes, GPU leases or token generation. Without `--grant-file`, the existing standalone proxy works as before. Ongon still owns placement and native worker lifecycle.
 
 ### Inspect and validate before loading
 
@@ -87,7 +99,8 @@ twarok managed \
 
 | Command | Purpose |
 | --- | --- |
-| `serve` | Forward a restricted set of local HTTP API requests to an existing backend. |
+| `serve` | Forward a restricted set of local HTTP API requests to an existing backend, optionally constrained by a controller grant. |
+| `grant-check` | Validate a trusted local execution grant without running an inference model. |
 | `doctor` | Check whether the upstream model-discovery endpoint responds. |
 | `inspect` | Read bounded GGUF header metadata and tensor descriptions. |
 | `probe` | Inspect a supplied native binary's version, flags and devices. |
@@ -118,6 +131,7 @@ The inference commands are intentionally opt-in. `smoke` enforces a model-file c
 | `GET /twarok/v1/health` | Gateway process health. |
 | `GET /twarok/v1/ready` | Bounded upstream model-list connectivity check. |
 | `GET /twarok/v1/stats` | Process-local, aggregate admission and lifecycle counters. |
+| `GET /twarok/v1/status` | Read-only operating mode, granted admission state and serving capacity without sensitive model or machine data. |
 | `GET /v1/models` | Forward native model discovery. |
 | `POST /v1/chat/completions` | Forward chat inference, including streaming SSE. |
 | `POST /v1/completions` | Forward native text completions. |
@@ -138,7 +152,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-The current implementation passed **38 model-free tests on Windows** (30 library, 8 HTTP integration tests), including request cancellation, capacity saturation, stream idle timeout and oversized upstream response handling. These tests do **not** certify real CPU/GPU generation, Intel Arc SYCL performance, Linux builds or end-to-end distribution.
+The current implementation passed **46 model-free tests on Windows** (34 library, 12 HTTP integration tests), including request cancellation, capacity saturation, stream idle timeout, oversized upstream response handling and controller-bound model/lease admission. These tests do **not** certify real CPU/GPU generation, Intel Arc SYCL performance, Linux builds or end-to-end distribution.
 
 ## Repository layout
 
