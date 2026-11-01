@@ -68,7 +68,7 @@ SAFE_SOURCE_FIXTURES = {
     "tools/server/tests/unit/test_security.py": ("sk-this-is-the-secret-key",),
     "tools/ui/src/lib/utils/url.ts": ("'192.168.1.1'               -> null",),
     "tools/ui/tests/client/exec-shell-command-streaming.svelte.test.ts": ("/home/user/project",),
-    "tools/ui/tests/client/ui-settings-sync.svelte.test.ts": ("'sk-user-key'",),
+    "tools/ui/tests/client/ui-settings-sync.svelte.test.ts": ("'sk-user-key'", "'admin-placeholder'"),
     "tools/ui/tests/unit/hf-helpers.test.ts": ("/home/u/.cache/llama.cpp",),
     "tools/ui/tests/unit/mention-badge.test.ts": ("/home/user/src/main.rs",),
     "tools/ui/tests/unit/uri-template.test.ts": ("file:///home/user/doc.txt",),
