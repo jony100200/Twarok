@@ -75,6 +75,7 @@ SAFE_SOURCE_FIXTURES = {
     "tools/ui/tests/unit/working-directory.test.ts": ("/home/al/",),
     "vendor/cpp-httplib/httplib.cpp": ('"10.0.0.0/"',),
     "vendor/cpp-httplib/httplib.h": ('"10.0.0.0/8"',),
+    "vendor/miniaudio/miniaudio.h": ("10.3.1.1. Linear Resampling",),
 }
 
 
