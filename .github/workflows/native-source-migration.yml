@@ -1,0 +1,89 @@
+name: Pinned native source transfer and CPU build gate
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/native-source-migration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: twarok-native-transfer
+  cancel-in-progress: false
+
+jobs:
+  source-import:
+    name: Full KS source import (only after clean portable gates)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out private Twarok
+        uses: actions/checkout@v4
+        with:
+          path: twarok
+          persist-credentials: true
+      - name: Check out pinned KS native inference source
+        id: fork
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: jony100200/KS_llama.cpp
+          ref: f89dd05340bb836e29721cd2a3d735bee80c765c
+          path: ks-source
+          token: ${{ secrets.TWAROK_SOURCE_READ_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Report unavailable private source permission without changing Twarok
+        if: steps.fork.outcome != 'success'
+        shell: bash
+        run: |
+          echo "BLOCKED — private KS source is not readable with the workflow credentials." >> "$GITHUB_STEP_SUMMARY"
+          echo "Grant a read-only source-repo token as TWAROK_SOURCE_READ_TOKEN, then rerun manually." >> "$GITHUB_STEP_SUMMARY"
+          echo "No source import, build, or main-branch update was attempted." >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::Source checkout unavailable. Twarok remains unchanged."
+      - name: Set up Python
+        if: steps.fork.outcome == 'success'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify exact source lock and run source-only tests
+        if: steps.fork.outcome == 'success'
+        working-directory: twarok
+        run: |
+          python -m unittest discover -s scripts -p "test_*.py" -v
+          python scripts/verify_engine_snapshot.py
+      - name: Audit every native source blob and scan privacy (dry-run)
+        if: steps.fork.outcome == 'success'
+        working-directory: twarok
+        run: |
+          python scripts/import_native_engine.py --source ../ks-source --revision f89dd05340bb836e29721cd2a3d735bee80c765c
+      - name: Apply only the fully audited 1-to-1 source selection
+        if: steps.fork.outcome == 'success'
+        working-directory: twarok
+        run: |
+          python scripts/import_native_engine.py --source ../ks-source --revision f89dd05340bb836e29721cd2a3d735bee80c765c --apply
+          python scripts/verify_engine_snapshot.py
+          git diff --check
+      - name: Configure native CPU-only reference build on hosted Linux
+        if: steps.fork.outcome == 'success'
+        run: |
+          cmake -S twarok/engine/native -B ${{ runner.temp }}/native-cpu -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DGGML_SYCL=OFF -DGGML_VULKAN=OFF -DGGML_RPC=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
+      - name: Compile the native llama-server target
+        if: steps.fork.outcome == 'success'
+        run: |
+          cmake --build ${{ runner.temp }}/native-cpu --config Release --target llama-server --parallel 2
+      - name: Commit only after source identity, privacy and CPU compilation pass
+        if: steps.fork.outcome == 'success'
+        working-directory: twarok
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -A engine/native engine/source-manifest.json
+          git diff --cached --check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat(engine): import complete pinned native source after CPU build gate"
+          git push origin HEAD:main
+          echo "Full pinned native source imported after passing source/privacy and hosted Linux CPU compilation." >> "$GITHUB_STEP_SUMMARY"
+          echo "Model inference, Windows native builds, Intel SYCL, CUDA and Vulkan remain separate gates." >> "$GITHUB_STEP_SUMMARY"
