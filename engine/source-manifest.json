@@ -2,7 +2,7 @@
   "schema": "twarok.native_source_snapshot.v1",
   "status": "partial_source_import_not_buildable",
   "source": "KS-maintained llama.cpp (private development fork)",
-  "source_commit": "f89dd05340bb836e29721cd2a3d735bee80c765c",
+  "source_commit": "f701afc74121816cf31f424c0f76f2b069cbc824",
   "source_path_prefix": "engine/native",
   "imported_file_count": 43,
   "expected_full_source_files": 3954,
@@ -140,8 +140,8 @@
     },
     {
       "path": "tests/test-ks-blobpager.cpp",
-      "source_blob_sha": "cd191d46801516965827f9f9d1007dcfd1e84312",
-      "source_bytes": 4269
+      "source_blob_sha": "4dfb398f75b77b9420f58df5897dc4b100a29360",
+      "source_bytes": 4288
     },
     {
       "path": "tests/test-ks-expert-cache.cpp",
