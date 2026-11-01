@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Verify portable Python tooling syntax
-        run: python -m py_compile scripts/import_native_engine.py scripts/verify_engine_snapshot.py scripts/test_import_native_engine.py
+        run: python -m py_compile scripts/import_native_engine.py scripts/import_native_bundle.py scripts/verify_engine_snapshot.py scripts/engine_parity.py scripts/test_import_native_engine.py scripts/test_import_native_bundle.py
       - name: Run offline native import safety tests
         run: python -m unittest discover -s scripts -p "test_*.py" -v
       - name: Verify pinned imported C++ source identity
