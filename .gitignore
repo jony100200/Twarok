@@ -6,3 +6,26 @@
 /runtime/
 /models/
 /.agents
+
+# Local credentials, private agent state and machine-specific settings
+**/settings.local.json
+**/settings.local.yml
+**/settings.local.yaml
+**/settings.local.toml
+**/local_settings.py
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.sample
+**/credentials.json
+**/secrets.json
+**/token.json
+**/tokens.json
+**/*.pem
+**/*.p12
+**/*.pfx
+**/.ssh/
+**/.aws/
+**/.venv/
+**/venv/
+**/node_modules/
