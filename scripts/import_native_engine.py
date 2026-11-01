@@ -37,6 +37,7 @@ SOURCE_ROOT_FILES = frozenset({
 SKIP_SUFFIXES = frozenset({
     ".bin", ".dll", ".exe", ".gguf", ".jpg", ".jpeg", ".mp4",
     ".pdf", ".png", ".pt", ".safetensors", ".webp", ".wav", ".zip",
+    ".jar", ".mp3", ".ico",
     ".a", ".so", ".dylib", ".o", ".obj", ".pdb",
 })
 MAX_SOURCE_FILES = 8_000
