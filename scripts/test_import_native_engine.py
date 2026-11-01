@@ -71,5 +71,78 @@ class PortableSourceImportTests(unittest.TestCase):
                 importer.prepare_files(archive)
 
 
+
+class ExactSourceParityTests(unittest.TestCase):
+    def test_lock_contains_complete_portable_engine_and_all_backends(self) -> None:
+        lock = importer.load_lock()
+        paths = {entry[0] for entry in lock["files"]}
+        self.assertEqual(len(paths), lock["source_files_count"])
+        self.assertEqual(lock["source_commit"], "f89dd05340bb836e29721cd2a3d735bee80c765c")
+        self.assertGreater(len(paths), 3_000)
+        self.assertTrue(importer.REQUIRED.issubset(paths))
+        self.assertTrue(any(name.startswith("ggml/src/ggml-sycl/") for name in paths))
+        self.assertTrue(any(name.startswith("ggml/src/ggml-cuda/") for name in paths))
+        self.assertTrue(any(name.startswith("ggml/src/ggml-vulkan/") for name in paths))
+        self.assertTrue(any(name.startswith("ggml/src/ggml-cpu/") for name in paths))
+        self.assertTrue(any(name.startswith("tools/server/") for name in paths))
+        self.assertNotIn("tools/ui/.env.example", paths)
+        self.assertFalse(any(name.startswith(("docs/", "models/", ".github/")) for name in paths))
+
+    def test_pinned_git_blobs_are_checked_before_import(self) -> None:
+        files = {name: b"// source\n" for name in importer.REQUIRED}
+        files["src/custom.cpp"] = b"int custom() { return 42; }\n"
+        lock = {
+            "files": [
+                [name, importer.blob_sha(value), len(value), "100644"]
+                for name, value in sorted(files.items())
+            ],
+            "audited_overrides": {},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "source.tar"
+            make_archive(archive, files)
+            selected, ignored = importer.prepare_files(archive, lock)
+            self.assertEqual(len(selected), len(files))
+            self.assertGreaterEqual(ignored, 0)
+            corrupted = dict(files)
+            corrupted["src/custom.cpp"] = b"int custom() { return 0; }\n"
+            make_archive(archive, corrupted)
+            with self.assertRaisesRegex(RuntimeError, "Pinned source bytes differ"):
+                importer.prepare_files(archive, lock)
+
+    def test_missing_pinned_sources_are_rejected(self) -> None:
+        files = {name: b"// source\n" for name in importer.REQUIRED}
+        lock = {
+            "files": [
+                [name, importer.blob_sha(value), len(value), "100644"]
+                for name, value in files.items()
+            ],
+            "audited_overrides": {},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "source.tar"
+            make_archive(archive, {name: value for name, value in files.items() if name != "include/llama.h"})
+            with self.assertRaisesRegex(RuntimeError, "Native build inputs are missing"):
+                importer.prepare_files(archive, lock)
+
+    def test_unlisted_source_file_cannot_sneak_into_import(self) -> None:
+        files = {name: b"// source\n" for name in importer.REQUIRED}
+        lock = {
+            "files": [
+                [name, importer.blob_sha(value), len(value), "100644"]
+                for name, value in files.items()
+            ],
+            "audited_overrides": {},
+        }
+        extra = dict(files)
+        extra["src/unreviewed.cpp"] = b"int surprise() { return 1; }\n"
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "source.tar"
+            make_archive(archive, extra)
+            selected, ignored = importer.prepare_files(archive, lock)
+            self.assertEqual(set(selected), set(files))
+            self.assertGreaterEqual(ignored, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
