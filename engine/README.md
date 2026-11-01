@@ -6,6 +6,8 @@ or a replacement for Ongon's model orchestration.
 
 ## Migration status
 
+The source parity lock, [`source-lock.json`](source-lock.json), now records the **3,494 pinned native source/build files** from the original KS fork, across CPU, CUDA, Vulkan and SYCL paths. It intentionally excludes original development documentation, media, model/vocabulary fixtures and machine configuration. Exactly **43** of those locked source files are physically present in Twarok today. A lock entry is proof of inventory only; it is not the imported file content.
+
 The first audited source slice contains **43 files** from the maintained llama.cpp
 fork, pinned to `f89dd05340bb836e29721cd2a3d735bee80c765c`. It brings the
 KS-specific memory planner, multi-GPU policy, expert cache, KV policies, speculative
@@ -29,6 +31,22 @@ Twarok/
     source-manifest.json
   tests/           Rust integration tests
 ```
+
+## Cloud migration acceptance
+
+[`native-source-migration.yml`](../.github/workflows/native-source-migration.yml)
+checks out both private repositories with ephemeral GitHub runner credentials,
+verifies the exact pinned source blobs and source inventory, scans for machine-specific
+data, and tries a full source-only import in a clean checkout. A hosted Linux CPU
+`llama-server` compilation must succeed **before** it commits imported files to
+Twarok's private `main` branch. A GitHub token restricted to the destination
+repository may not be able to read the private source repository; the workflow
+then reports **BLOCKED** and makes no changes. A source-repo read credential
+may be provided through the GitHub Actions secret `TWAROK_SOURCE_READ_TOKEN`,
+without embedding keys in repository files.
+
+Neither source-lock integrity nor a successful CPU build establishes Intel SYCL,
+CUDA, Vulkan, model correctness or cross-machine parity.
 
 ## Portable completion workflow
 
