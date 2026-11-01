@@ -5,6 +5,7 @@ use twarok::{
     backend::{self, Backend},
     config::Config,
     gguf,
+    grant::ExecutionGrant,
     probe::{self, BackendKind},
     proxy,
 };
@@ -32,6 +33,16 @@ enum Command {
         upstream_timeout_seconds: u64,
         #[arg(long, default_value_t = 120)]
         stream_idle_seconds: u64,
+        /// Optional controller-provided routing grant. Does not load a model.
+        #[arg(long, value_name = "FILE")]
+        grant_file: Option<PathBuf>,
+    },
+    /// Validate a trusted controller grant without serving or loading weights.
+    GrantCheck {
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[arg(long, default_value = "http://127.0.0.1:8080")]
+        upstream: String,
     },
     Doctor {
         #[arg(long, default_value = "http://127.0.0.1:8080")]
@@ -165,15 +176,21 @@ async fn main() -> Result<()> {
             max_in_flight,
             upstream_timeout_seconds,
             stream_idle_seconds,
+            grant_file,
         } => {
             let config = Config::new(listen, &upstream)?;
-            let router = proxy::router_with_limits(
+            let grant = grant_file
+                .as_deref()
+                .map(|path| ExecutionGrant::load(path, &config.upstream))
+                .transpose()?;
+            let router = proxy::router_with_grant(
                 &config,
                 proxy::ProxyLimits {
                     max_in_flight,
                     upstream_timeout_seconds,
                     stream_idle_seconds,
                 },
+                grant,
             )?;
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             println!("Twarok proxy listening on {}", config.listen);
@@ -182,6 +199,19 @@ async fn main() -> Result<()> {
                     let _ = tokio::signal::ctrl_c().await;
                 })
                 .await?;
+        }
+        Command::GrantCheck { file, upstream } => {
+            let config = Config::new("127.0.0.1:8098".parse()?, &upstream)?;
+            let grant = ExecutionGrant::load(&file, &config.upstream)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": "twarok.grant_check.v1",
+                    "valid": true,
+                    "max_in_flight": grant.max_in_flight,
+                    "note": "Local grant format and lifetime verified; no backend/model hash, actual model or GPU lease was independently verified."
+                }))?
+            );
         }
         Command::Doctor { upstream } => {
             let config = Config::new("127.0.0.1:8098".parse()?, &upstream)?;
