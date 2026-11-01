@@ -26,6 +26,7 @@ use tokio::{
 };
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 /// Local gateway policy. No queue is formed: requests are admitted or refused.
 #[derive(Clone, Copy, Debug)]
 pub struct ProxyLimits {
@@ -269,15 +270,32 @@ async fn forward(State(state): State<AppState>, request: Request<Body>) -> Respo
         }
     };
 
+    if upstream_response
+        .content_length()
+        .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
+    {
+        lease.finish(Completion::Failed);
+        return failure(StatusCode::BAD_GATEWAY, "upstream response too large");
+    }
+
     let status = upstream_response.status();
     let upstream_headers = upstream_response.headers().clone();
     let chunks = upstream_response.bytes_stream();
     let idle = Duration::from_secs(state.limits.stream_idle_seconds);
     let bytes = stream! {
         futures_util::pin_mut!(chunks);
+        let mut remaining = MAX_RESPONSE_BYTES;
         loop {
             match timeout(idle, chunks.next()).await {
-                Ok(Some(Ok(chunk))) => yield Ok::<Bytes, io::Error>(chunk),
+                Ok(Some(Ok(chunk))) => {
+                    if chunk.len() > remaining {
+                        lease.finish(Completion::Failed);
+                        yield Err(io::Error::other("upstream response exceeded limit"));
+                        break;
+                    }
+                    remaining -= chunk.len();
+                    yield Ok::<Bytes, io::Error>(chunk);
+                },
                 Ok(Some(Err(_))) => {
                     lease.finish(Completion::Failed);
                     yield Err(io::Error::other("upstream stream failed"));
