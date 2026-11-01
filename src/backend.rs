@@ -459,7 +459,6 @@ fn configure_child_command(command: &mut Command) {
         .kill_on_drop(true);
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
         unsafe {
             command.pre_exec(|| {
                 if prctl(1, 9, 0, 0, 0) != 0 {
