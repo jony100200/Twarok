@@ -5,7 +5,6 @@
   "source_commit": "f701afc74121816cf31f424c0f76f2b069cbc824",
   "source_path_prefix": "engine/native",
   "imported_file_count": 43,
-  "expected_full_source_files": 3954,
   "preserved_source_paths": true,
   "changed_from_upstream": [
     {
@@ -234,5 +233,7 @@
       "source_bytes": 5559
     }
   ],
-  "notes": "Partial staged import only. No full native backend build or model inference is claimed. The Rust host remains independently buildable."
+  "notes": "Partial staged import only. No full native backend build or model inference is claimed. The Rust host remains independently buildable.",
+  "expected_native_source_files": 3492,
+  "original_fork_tracked_blobs": 3954
 }
