@@ -8,7 +8,7 @@
 
 **Local-first inference serving, built in Rust.**
 
-Twarok is the inference and serving component of the Kalponic ecosystem. This repository contains its standalone Rust host: a bounded OpenAI-compatible HTTP gateway, native-backend management, GGUF inspection, device preflight and reproducible inference diagnostics. Model execution runs in a separately supplied, llama.cpp-compatible native backend.
+Twarok is the inference and serving component of the Kalponic ecosystem. This repository contains its standalone Rust host: a bounded OpenAI-compatible HTTP gateway, native-backend management, GGUF inspection, device preflight and reproducible inference diagnostics. Model execution currently runs in a separately supplied, llama.cpp-compatible backend; the maintained native engine source is being migrated into `engine/native/` in audited stages.
 
 ![Rust 2021](https://img.shields.io/badge/Rust-2021-26775c?style=flat-square)
 ![Development](https://img.shields.io/badge/status-in%20development-36454f?style=flat-square)
@@ -29,6 +29,29 @@ Twarok is the inference and serving component of the Kalponic ecosystem. This re
 | **Evidence over assumptions** | Opt-in direct-versus-gateway benchmarks, native timing fields and guarded smoke runs. |
 
 Twarok **serves inference**; [Ongon](https://github.com/jony100200/Kolpona/tree/main/Ongon) is responsible for higher-level model placement, resource allocation and orchestration. Twarok does not pool physical RAM across machines, implement its own GPU kernels or claim an inference-speed improvement merely from using Rust.
+
+## Native source migration
+
+Twarok now contains the first **43 pinned native engine source files** under
+[`engine/native/`](engine/native/), including KS memory-planning, BlobPager, cache,
+decision and native-test components. The source revision and two privacy-only
+changes are recorded in [`engine/source-manifest.json`](engine/source-manifest.json).
+**This is not the complete C++ engine or a buildable native release yet.**
+
+The source integrity check and import safety tests run without models, GPU access,
+user-specific paths or live services:
+
+```sh
+python scripts/verify_engine_snapshot.py
+python -m unittest discover -s scripts -p "test_*.py"
+```
+
+The [portable, pinned source importer](scripts/import_native_engine.py) accepts
+an explicitly provided Git checkout or authenticated remote URL, audits the
+next source snapshot, and makes no changes unless `--apply` is requested.
+The hosted verification workflow checks source integrity and Rust on Linux and
+Windows. Native CPU compilation is gated until the complete source tree exists.
+See [engine migration status](engine/README.md).
 
 ## Quick start
 
@@ -158,6 +181,10 @@ The current implementation passed **46 model-free tests on Windows** (34 library
 
 ```text
 assets/brand/    Approved Twarok banner and transparent emblem
+engine/native/    Pinned native inference source (partial; not yet buildable)
+engine/          Source provenance and integrity manifest
+scripts/         Portable source import and integrity checks
+.github/workflows/ Hosted source and Rust verification
 src/             Rust CLI, backend controls, proxy and inspection
 tests/           Bounded HTTP gateway integration tests
 Cargo.toml       Standalone crate and dependency manifest
