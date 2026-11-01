@@ -57,6 +57,27 @@ PRIVACY_CHECKS = (
 )
 
 
+# Exact upstream fixture values reviewed against the pinned original Git tree.
+# These exceptions apply to inherited examples, never to arbitrary source paths.
+SAFE_SOURCE_FIXTURES = {
+    "tests/test-chat.cpp": ("/home/user/development/exllamav3",),
+    "tools/rpc/README.md": ("192.168.88.10:50052", "192.168.88.11:50052"),
+    "tools/server/README.md": ("sk-no-key-required",),
+    "tools/server/tests/unit/test_basic.py": ("test-multiple-addresses",),
+    "tools/server/tests/unit/test_router.py": ("sk-router-secret",),
+    "tools/server/tests/unit/test_security.py": ("sk-this-is-the-secret-key",),
+    "tools/ui/src/lib/utils/url.ts": ("'192.168.1.1'               -> null",),
+    "tools/ui/tests/client/exec-shell-command-streaming.svelte.test.ts": ("/home/user/project",),
+    "tools/ui/tests/client/ui-settings-sync.svelte.test.ts": ("'sk-user-key'",),
+    "tools/ui/tests/unit/hf-helpers.test.ts": ("/home/u/.cache/llama.cpp",),
+    "tools/ui/tests/unit/mention-badge.test.ts": ("/home/user/src/main.rs",),
+    "tools/ui/tests/unit/uri-template.test.ts": ("file:///home/user/doc.txt",),
+    "tools/ui/tests/unit/working-directory.test.ts": ("/home/al/",),
+    "vendor/cpp-httplib/httplib.cpp": ('"10.0.0.0/"',),
+    "vendor/cpp-httplib/httplib.h": ('"10.0.0.0/8"',),
+}
+
+
 def git(*args: str, cwd: Path | None = None) -> str:
     command = ["git"]
     if cwd is not None:
@@ -152,6 +173,8 @@ def audit_text(name: str, value: bytes) -> None:
         raise RuntimeError(f"Source encoding review required: {name}") from exc
     for number, line in enumerate(text.splitlines(), 1):
         if any(pattern.search(line) for pattern in PRIVACY_CHECKS):
+            if any(example in line for example in SAFE_SOURCE_FIXTURES.get(name, ())):
+                continue
             raise RuntimeError(f"Source privacy review required: {name}:{number}")
 
 
