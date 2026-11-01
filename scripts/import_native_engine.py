@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -141,7 +139,7 @@ def prepare_files(archive: Path) -> tuple[dict[str, tuple[bytes, int]], int]:
 
 
 def assert_clean_checkout() -> None:
-    if git("rev-parse", "--show-toplevel", cwd=ROOT) != str(ROOT):
+    if Path(git("rev-parse", "--show-toplevel", cwd=ROOT)).resolve() != ROOT.resolve():
         raise RuntimeError("Run this script in an unmodified Twarok checkout")
     if git("status", "--porcelain", "--untracked-files=all", cwd=ROOT):
         raise RuntimeError("Twarok checkout is not clean; refusing to replace native source")
