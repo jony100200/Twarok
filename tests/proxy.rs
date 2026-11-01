@@ -315,3 +315,92 @@ async fn stalled_stream_is_aborted_with_bounded_idle_timeout() {
     gateway_task.abort();
     upstream_task.abort();
 }
+
+#[tokio::test]
+async fn rejects_oversized_upstream_content_length() {
+    let upstream = Router::new().route(
+        "/v1/models",
+        get(|| async {
+            axum::http::Response::builder()
+                .header(header::CONTENT_LENGTH, "33554433")
+                .body(Body::from("short"))
+                .unwrap()
+        }),
+    );
+    let (upstream_addr, upstream_task) = spawn(upstream).await;
+    let config = Config::new(
+        "127.0.0.1:8098".parse().unwrap(),
+        &format!("http://{upstream_addr}"),
+    )
+    .unwrap();
+    let (address, gateway_task) = spawn(proxy::router(&config).unwrap()).await;
+    let client = reqwest::Client::new();
+
+    let response = client
+        .get(format!("http://{address}/v1/models"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let stats = client
+        .get(format!("http://{address}/twarok/v1/stats"))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(stats["failed_total"], 1);
+    assert_eq!(stats["in_flight"], 0);
+
+    gateway_task.abort();
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn oversized_chunked_stream_fails_and_releases_capacity() {
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let chunks = stream! {
+                for _ in 0..33 {
+                    yield Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'x'; 1024 * 1024]));
+                }
+            };
+            (
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                Body::from_stream(chunks),
+            )
+        }),
+    );
+    let (upstream_addr, upstream_task) = spawn(upstream).await;
+    let config = Config::new(
+        "127.0.0.1:8098".parse().unwrap(),
+        &format!("http://{upstream_addr}"),
+    )
+    .unwrap();
+    let (address, gateway_task) = spawn(proxy::router(&config).unwrap()).await;
+    let client = reqwest::Client::new();
+
+    let response = client
+        .post(format!("http://{address}/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.bytes().await.is_err(), "oversized stream must fail");
+    let stats = client
+        .get(format!("http://{address}/twarok/v1/stats"))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(stats["failed_total"], 1);
+    assert_eq!(stats["in_flight"], 0);
+
+    gateway_task.abort();
+    upstream_task.abort();
+}
