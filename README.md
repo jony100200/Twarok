@@ -32,17 +32,22 @@ Twarok **serves inference**; [Ongon](https://github.com/jony100200/Kolpona/tree/
 
 ## Native source migration
 
-Twarok now contains the first **43 pinned native engine source files** under
-[`engine/native/`](engine/native/), including KS memory-planning, BlobPager, cache,
-decision and native-test components. The source revision and two privacy-only
-changes are recorded in [`engine/source-manifest.json`](engine/source-manifest.json).
-**This is not the complete C++ engine or a buildable native release yet.**
+Twarok has a locked inventory of **3,494 native source/build files** from the
+maintained KS fork, including CPU, SYCL, CUDA and Vulkan backends. It is recorded
+in [`engine/source-lock.json`](engine/source-lock.json). **Only the initial 43
+source files are currently imported** into [`engine/native/`](engine/native/).
+The current import and two audited privacy-only differences are recorded in
+[`engine/source-manifest.json`](engine/source-manifest.json).
+
+The lock is *not* source parity: full native source, Linux CPU compilation, Windows
+builds and actual model-output parity are separate acceptance gates.
 
 The source integrity check and import safety tests run without models, GPU access,
 user-specific paths or live services:
 
 ```sh
 python scripts/verify_engine_snapshot.py
+python scripts/engine_parity.py
 python -m unittest discover -s scripts -p "test_*.py"
 ```
 
@@ -50,7 +55,11 @@ The [portable, pinned source importer](scripts/import_native_engine.py) accepts
 an explicitly provided Git checkout or authenticated remote URL, audits the
 next source snapshot, and makes no changes unless `--apply` is requested.
 The hosted verification workflow checks source integrity and Rust on Linux and
-Windows. Native CPU compilation is gated until the complete source tree exists.
+Windows. The private [cloud source-transfer workflow](.github/workflows/native-source-migration.yml)
+requires an identity allowed to read the separate private KS fork. It refuses
+to import or commit files when the source is inaccessible, privacy checks fail
+or the hosted CPU build fails. Native CPU compilation remains unrun while only
+the first 43 files are present.
 See [engine migration status](engine/README.md).
 
 ## Quick start
