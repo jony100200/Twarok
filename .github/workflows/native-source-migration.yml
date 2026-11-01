@@ -41,7 +41,8 @@ jobs:
           echo "BLOCKED — private KS source is not readable with the workflow credentials." >> "$GITHUB_STEP_SUMMARY"
           echo "Grant a read-only source-repo token as TWAROK_SOURCE_READ_TOKEN, then rerun manually." >> "$GITHUB_STEP_SUMMARY"
           echo "No source import, build, or main-branch update was attempted." >> "$GITHUB_STEP_SUMMARY"
-          echo "::warning::Source checkout unavailable. Twarok remains unchanged."
+          echo "::error::Native source migration is BLOCKED by private cross-repository access; no import occurred."
+          exit 1
       - name: Set up Python
         if: steps.fork.outcome == 'success'
         uses: actions/setup-python@v5
