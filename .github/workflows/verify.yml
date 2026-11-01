@@ -16,6 +16,8 @@ jobs:
   source:
     name: Source integrity and importer tests
     runs-on: ubuntu-latest
+    outputs:
+      native_complete: ${{ steps.native_gate.outputs.native_complete }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,6 +29,18 @@ jobs:
         run: python -m unittest discover -s scripts -p "test_*.py" -v
       - name: Verify pinned imported C++ source identity
         run: python scripts/verify_engine_snapshot.py
+      - name: Report source parity separately from inference parity
+        run: python scripts/engine_parity.py
+      - name: Admit native CPU build only for complete verified source
+        id: native_gate
+        shell: bash
+        run: |
+          if python scripts/engine_parity.py --require-complete > /dev/null; then
+            echo "native_complete=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "native_complete=false" >> "$GITHUB_OUTPUT"
+            echo "Native source incomplete: CPU build NOT_RUN." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   rust:
     name: Rust model-free / ${{ matrix.os }}
@@ -50,24 +64,13 @@ jobs:
         run: cargo test --locked --all-targets
 
   native-cpu:
-    name: Native CPU source build (when complete)
+    name: Native CPU compilation (only after complete source)
     needs: source
+    if: needs.source.outputs.native_complete == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check whether full native source has passed the import gate
-        id: imported
-        shell: bash
-        run: |
-          if python3 -c 'import json; from pathlib import Path; d=json.loads(Path("engine/source-manifest.json").read_text()); assert d["status"] == "native_source_imported_build_unverified"'; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Native CMake source is incomplete; build intentionally not claimed"
-          fi
-      - name: Configure portable CPU-only native backend
-        if: steps.imported.outputs.ready == 'true'
-        run: cmake -S engine/native -B ${{ runner.temp }}/twarok-native-build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DGGML_SYCL=OFF -DGGML_VULKAN=OFF -DLLAMA_BUILD_TESTS=OFF
-      - name: Compile llama-server without model files
-        if: steps.imported.outputs.ready == 'true'
+      - name: Configure CPU-only native inference engine
+        run: cmake -S engine/native -B ${{ runner.temp }}/twarok-native-build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DGGML_SYCL=OFF -DGGML_VULKAN=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
+      - name: Compile native llama-server (no models)
         run: cmake --build ${{ runner.temp }}/twarok-native-build --config Release --target llama-server --parallel 2
