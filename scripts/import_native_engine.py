@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Audited, source-only import of the pinned native Twarok inference backend.
+"""Reproducible, audited KS-native-source migration. Requires Git and Python 3.
 
-Requires Git and Python 3; does not execute or build model backends.
-An authenticated Git checkout or Git URL is supplied by the operator.
+The complete source inventory is locked in engine/source-lock.json. A dry run
+never changes the checkout. --apply requires a clean checkout and a complete
+privacy, provenance, size, file-mode and source-integrity pass.
 """
 from __future__ import annotations
 
@@ -22,10 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / "engine"
 DESTINATION = ENGINE / "native"
 MANIFEST = ENGINE / "source-manifest.json"
+LOCK = ENGINE / "source-lock.json"
 
 SOURCE_DIRS = frozenset({
-    "cmake", "common", "conversion", "examples", "ggml", "gguf-py",
-    "grammars", "include", "src", "tests", "tools", "vendor",
+    "app", "cmake", "common", "conversion", "examples", "ggml",
+    "gguf-py", "grammars", "include", "pocs", "src", "tests",
+    "tools", "vendor",
 })
 SOURCE_ROOT_FILES = frozenset({
     "CMakeLists.txt", "CMakePresets.json", "Makefile", "LICENSE",
@@ -39,12 +42,6 @@ SKIP_SUFFIXES = frozenset({
 MAX_SOURCE_FILES = 8_000
 MAX_SOURCE_BYTES = 160 * 1024 * 1024
 MAX_FILE_BYTES = 8 * 1024 * 1024
-
-# Two imported KS files were previously sanitised; retain their exact audited bytes.
-PRESERVED_OVERRIDES = frozenset({
-    "common/ks-planner.h",
-    "tests/test-ks-planner.cpp",
-})
 REQUIRED = frozenset({
     "CMakeLists.txt", "cmake/common.cmake", "common/CMakeLists.txt",
     "ggml/CMakeLists.txt", "ggml/include/ggml.h", "include/llama.h",
@@ -60,22 +57,20 @@ PRIVACY_CHECKS = (
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
+    command = ["git"]
+    if cwd is not None:
+        command.extend(["-C", str(cwd)])
     process = subprocess.run(
-        ["git", *(["-C", str(cwd)] if cwd is not None else []), *args],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        [*command, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        check=False,
     )
     if process.returncode != 0:
-        raise RuntimeError("Git operation failed; inspect repository access and source revision")
+        raise RuntimeError("Git operation failed; inspect access and pinned source revision")
     return process.stdout.decode("utf-8", "replace").strip()
 
 
-def inspect_source(path: Path, revision: str, archive: Path) -> None:
-    actual = git("rev-parse", "--verify", revision + "^{commit}", cwd=path)
-    if actual != revision:
-        raise RuntimeError("Native source revision did not resolve to the pinned commit")
-    paths = sorted(SOURCE_DIRS | SOURCE_ROOT_FILES)
-    git("archive", "--format=tar", "--output=" + str(archive),
-        revision, *paths, cwd=path)
+def blob_sha(payload: bytes) -> str:
+    return hashlib.sha1(f"blob {len(payload)}\0".encode("ascii") + payload).hexdigest()
 
 
 def safe_source_path(name: str) -> str | None:
@@ -87,18 +82,73 @@ def safe_source_path(name: str) -> str | None:
     return name if relative.parts[0] in SOURCE_DIRS else None
 
 
+def load_lock() -> dict:
+    lock = json.loads(LOCK.read_text(encoding="utf-8"))
+    if lock.get("schema") != "twarok.native_source_lock.v1":
+        raise RuntimeError("Missing or unsupported pinned native source lock")
+    source_commit = lock.get("source_commit")
+    if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", source_commit):
+        raise RuntimeError("Native source lock has an invalid commit")
+    entries = lock.get("files")
+    if not isinstance(entries, list) or len(entries) != lock.get("source_files_count"):
+        raise RuntimeError("Native source lock has invalid file count")
+    if not (len(REQUIRED) <= len(entries) <= MAX_SOURCE_FILES):
+        raise RuntimeError("Native source lock exceeds a safety bound")
+    seen = set()
+    size = 0
+    for entry in entries:
+        if not isinstance(entry, list) or len(entry) != 4:
+            raise RuntimeError("Native source lock contains a malformed file entry")
+        name, sha, length, mode = entry
+        if not isinstance(name, str) or safe_source_path(name) != name:
+            raise RuntimeError("Native source lock contains a forbidden file path")
+        if name in seen or (name == "tools/ui/.env.example"):
+            raise RuntimeError("Native source lock duplicates a file or includes local configuration")
+        seen.add(name)
+        if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40}", sha) is None:
+            raise RuntimeError("Native source lock contains an invalid Git blob ID")
+        if not isinstance(length, int) or not (0 <= length <= MAX_FILE_BYTES):
+            raise RuntimeError("Native source lock contains an unsafe file length")
+        if mode not in ("100644", "100755"):
+            raise RuntimeError("Native source lock contains unsupported Git file mode")
+        size += length
+    if not REQUIRED.issubset(seen) or size > MAX_SOURCE_BYTES:
+        raise RuntimeError("Native source lock is incomplete or too large")
+    if size != lock.get("source_files_bytes"):
+        raise RuntimeError("Native source lock size does not match its file inventory")
+    overrides = lock.get("audited_overrides")
+    if not isinstance(overrides, dict) or set(overrides) != {
+        "common/ks-planner.h", "tests/test-ks-planner.cpp",
+    }:
+        raise RuntimeError("Native source lock has unexpected privacy overrides")
+    for name, sha in overrides.items():
+        if name not in seen or not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40}", sha) is None:
+            raise RuntimeError("Native privacy override is not pinned")
+    return lock
+
+
+def inspect_source(path: Path, revision: str, archive: Path) -> None:
+    actual = git("rev-parse", "--verify", revision + "^{commit}", cwd=path)
+    if actual != revision:
+        raise RuntimeError("Native source revision differs from pinned source commit")
+    paths = sorted(SOURCE_DIRS | SOURCE_ROOT_FILES)
+    git("archive", "--format=tar", "--output=" + str(archive),
+        revision, *paths, cwd=path)
+
+
 def audit_text(name: str, value: bytes) -> None:
     try:
         text = value.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise RuntimeError(f"Native source is not UTF-8: {name}") from exc
-    for line_number, line in enumerate(text.splitlines(), 1):
-        if any(check.search(line) for check in PRIVACY_CHECKS):
-            # Only the file/line is reported; never echo sensitive content.
-            raise RuntimeError(f"Source privacy review required: {name}:{line_number}")
+        raise RuntimeError(f"Source encoding review required: {name}") from exc
+    for number, line in enumerate(text.splitlines(), 1):
+        if any(pattern.search(line) for pattern in PRIVACY_CHECKS):
+            raise RuntimeError(f"Source privacy review required: {name}:{number}")
 
 
-def prepare_files(archive: Path) -> tuple[dict[str, tuple[bytes, int]], int]:
+def prepare_files(archive: Path, lock: dict | None = None) -> tuple[dict[str, tuple[bytes, int]], int]:
+    expected = {entry[0]: entry for entry in lock["files"]} if lock else None
+    overrides = lock["audited_overrides"] if lock else {}
     chosen: dict[str, tuple[bytes, int]] = {}
     ignored = 0
     total = 0
@@ -110,7 +160,10 @@ def prepare_files(archive: Path) -> tuple[dict[str, tuple[bytes, int]], int]:
                 continue
             if item.issym() or item.islnk() or not item.isfile():
                 raise RuntimeError(f"Native source contains an unsupported link: {name}")
-            if PurePosixPath(name).suffix.lower() in SKIP_SUFFIXES:
+            if expected is not None and name not in expected:
+                ignored += 1
+                continue
+            if expected is None and PurePosixPath(name).suffix.lower() in SKIP_SUFFIXES:
                 ignored += 1
                 continue
             if item.size > MAX_FILE_BYTES:
@@ -119,46 +172,89 @@ def prepare_files(archive: Path) -> tuple[dict[str, tuple[bytes, int]], int]:
             if handle is None:
                 raise RuntimeError(f"Could not read native source file: {name}")
             content = handle.read(MAX_FILE_BYTES + 1)
-            if b"\x00" in content:
-                ignored += 1
-                continue
-            if name in PRESERVED_OVERRIDES:
+            if len(content) != item.size or b"\0" in content:
+                raise RuntimeError(f"Malformed or binary input in source snapshot: {name}")
+            if expected is not None:
+                _, original_sha, original_size, original_mode = expected[name]
+                if item.size != original_size or blob_sha(content) != original_sha:
+                    raise RuntimeError(f"Pinned source bytes differ from KS fork: {name}")
+                actual_mode = "100755" if item.mode & 0o100 else "100644"
+                if actual_mode != original_mode:
+                    raise RuntimeError(f"Pinned source file mode differs: {name}")
+            if name in overrides:
                 override = DESTINATION / name
                 if not override.is_file():
                     raise RuntimeError(f"Audited native override is missing: {name}")
                 content = override.read_bytes()
+                if blob_sha(content) != overrides[name]:
+                    raise RuntimeError(f"Audited native override has changed: {name}")
             audit_text(name, content)
+            if name in chosen:
+                raise RuntimeError(f"Duplicate native archive path: {name}")
             total += len(content)
             if len(chosen) >= MAX_SOURCE_FILES or total > MAX_SOURCE_BYTES:
                 raise RuntimeError("Native source import exceeded fixed resource limits")
             chosen[name] = (content, 0o755 if item.mode & 0o100 else 0o644)
     missing = REQUIRED - set(chosen)
     if missing:
-        raise RuntimeError("Native source build inputs are missing: " + ", ".join(sorted(missing)))
+        raise RuntimeError("Native build inputs are missing: " + ", ".join(sorted(missing)))
+    if expected is not None and set(chosen) != set(expected):
+        absent = sorted(set(expected) - set(chosen))
+        raise RuntimeError(f"Native source snapshot incomplete: {len(absent)} missing file(s)")
     return chosen, ignored
 
 
 def assert_clean_checkout() -> None:
-    if Path(git("rev-parse", "--show-toplevel", cwd=ROOT)).resolve() != ROOT.resolve():
-        raise RuntimeError("Run this script in an unmodified Twarok checkout")
+    checkout = Path(git("rev-parse", "--show-toplevel", cwd=ROOT)).resolve()
+    if checkout != ROOT.resolve():
+        raise RuntimeError("Run the source migration in a clean Twarok checkout")
     if git("status", "--porcelain", "--untracked-files=all", cwd=ROOT):
-        raise RuntimeError("Twarok checkout is not clean; refusing to replace native source")
+        raise RuntimeError("Twarok checkout is dirty; source replacement refused")
+
+
+def replace_source(files: dict[str, tuple[bytes, int]], manifest: dict) -> None:
+    if not DESTINATION.is_dir() or not MANIFEST.is_file():
+        raise RuntimeError("Expected existing native import and manifest are missing")
+    previous_manifest = MANIFEST.read_bytes()
+    with tempfile.TemporaryDirectory(prefix=".native-import-", dir=ENGINE) as work:
+        scratch = Path(work)
+        stage = scratch / "new"
+        old = scratch / "previous"
+        stage.mkdir()
+        for name, (content, mode) in files.items():
+            path = stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            path.chmod(mode)
+        manifest_path = scratch / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        DESTINATION.rename(old)
+        try:
+            stage.rename(DESTINATION)
+            manifest_path.replace(MANIFEST)
+        except Exception:
+            if DESTINATION.exists():
+                shutil.rmtree(DESTINATION)
+            old.rename(DESTINATION)
+            MANIFEST.write_bytes(previous_manifest)
+            raise
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit and import portable native source")
+    parser = argparse.ArgumentParser(description="Verify and migrate pinned KS native source")
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--source", type=Path, help="Existing authenticated Git checkout")
-    choice.add_argument("--remote", help="Authenticated Git URL (no inline credentials)")
-    parser.add_argument("--revision", required=True, help="Exact 40-character source commit")
-    parser.add_argument("--apply", action="store_true", help="Replace engine/native after validation")
+    choice.add_argument("--remote", help="Git URL; authentication via Git credentials only")
+    parser.add_argument("--revision", required=True, help="Exact 40-character Git source commit")
+    parser.add_argument("--apply", action="store_true", help="Apply only after complete audit")
     args = parser.parse_args()
-    if re.fullmatch(r"[0-9a-f]{40}", args.revision) is None:
-        parser.error("--revision requires a full lowercase Git commit ID")
+    lock = load_lock()
+    if args.revision != lock["source_commit"]:
+        parser.error("Source revision must match engine/source-lock.json")
     if args.remote:
         parsed = urlsplit(args.remote)
         if parsed.username is not None or parsed.password is not None:
-            parser.error("Supply authentication through Git credentials, never in the URL")
+            parser.error("Do not embed credentials in the source repository URL")
     if args.apply:
         assert_clean_checkout()
 
@@ -174,59 +270,43 @@ def main() -> int:
                 parser.error("--source must be an existing Git checkout")
         archive = temporary / "source.tar"
         inspect_source(repository, args.revision, archive)
-        files, skipped = prepare_files(archive)
+        selected, ignored = prepare_files(archive, lock)
 
-    names = sorted(files)
+    names = sorted(selected)
     digest = hashlib.sha256()
     for name in names:
-        digest.update(name.encode("utf-8") + b"\x00")
-        digest.update(hashlib.sha256(files[name][0]).digest())
-    summary = {
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(selected[name][0]).digest())
+    manifest = {
         "schema": "twarok.native_source_snapshot.v2",
         "status": "native_source_imported_build_unverified" if args.apply else "validated_dry_run",
-        "source_commit": args.revision,
+        "source_repository": lock["source_repository"],
+        "source_commit": lock["source_commit"],
+        "source_tree_sha": lock["source_tree_sha"],
+        "source_lock_sha256": hashlib.sha256(LOCK.read_bytes()).hexdigest(),
         "imported_file_count": len(names),
-        "imported_bytes": sum(len(files[name][0]) for name in names),
-        "ignored_archive_entries": skipped,
+        "original_source_blobs_verified": len(names),
+        "imported_bytes": sum(len(selected[name][0]) for name in names),
+        "ignored_archive_entries": ignored,
         "content_manifest_sha256": digest.hexdigest(),
         "source_path_prefix": "engine/native",
-        "preserved_privacy_overrides": sorted(PRESERVED_OVERRIDES),
+        "preserved_privacy_overrides": sorted(lock["audited_overrides"]),
+        "native_build": "NOT_RUN",
         "hardware_execution": "NOT_RUN",
     }
     if not args.apply:
-        print(json.dumps(summary, indent=2))
-        print("Dry-run only; pass --apply on a clean checkout after reviewing results")
+        print(json.dumps(manifest, indent=2))
+        print("Dry-run only: source, privacy and 1:1 native inventory gates passed")
         return 0
-
-    ENGINE.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".native-import-", dir=ENGINE) as work:
-        scratch = Path(work)
-        stage = scratch / "new"
-        old = scratch / "previous"
-        stage.mkdir()
-        for name in names:
-            data, mode = files[name]
-            path = stage / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            path.chmod(mode)
-        DESTINATION.rename(old)
-        try:
-            stage.rename(DESTINATION)
-            MANIFEST.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        except Exception:
-            if DESTINATION.exists():
-                shutil.rmtree(DESTINATION)
-            old.rename(DESTINATION)
-            raise
-    print(json.dumps(summary, indent=2))
-    print("Native source replaced; run native CPU compilation and source audits before a release")
+    replace_source(selected, manifest)
+    print(json.dumps(manifest, indent=2))
+    print("Native source imported; independent build and behaviour parity remain unverified")
     return 0
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, RuntimeError, tarfile.TarError) as error:
+    except (OSError, RuntimeError, tarfile.TarError, ValueError, KeyError) as error:
         print(f"Native source import blocked: {error}", file=sys.stderr)
         sys.exit(1)
