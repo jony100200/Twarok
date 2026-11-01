@@ -54,7 +54,7 @@ pub fn now_unix_ms() -> Result<u64> {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context("system clock before Unix epoch")?;
-    Ok(u64::try_from(elapsed.as_millis()).context("invalid system clock")?)
+    u64::try_from(elapsed.as_millis()).context("invalid system clock")
 }
 
 impl ExecutionGrant {
