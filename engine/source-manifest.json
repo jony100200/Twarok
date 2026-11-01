@@ -1,0 +1,238 @@
+{
+  "schema": "twarok.native_source_snapshot.v1",
+  "status": "partial_source_import_not_buildable",
+  "source": "KS-maintained llama.cpp (private development fork)",
+  "source_commit": "f89dd05340bb836e29721cd2a3d735bee80c765c",
+  "source_path_prefix": "engine/native",
+  "imported_file_count": 43,
+  "expected_full_source_files": 3954,
+  "preserved_source_paths": true,
+  "changed_from_upstream": [
+    {
+      "path": "common/ks-planner.h",
+      "reason": "An internal LAN-host reference was replaced with a generic example in a comment."
+    },
+    {
+      "path": "tests/test-ks-planner.cpp",
+      "reason": "An internal LAN address in a test fixture was replaced with an RFC 5737 documentation address."
+    }
+  ],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "source_blob_sha": "d091a1411bf7091bbf821e2cfcfa7c9bec310575",
+      "source_bytes": 11036
+    },
+    {
+      "path": "LICENSE",
+      "source_blob_sha": "e7dca554bcb802f98408383a864404e3aa4eacca",
+      "source_bytes": 1078
+    },
+    {
+      "path": "common/CMakeLists.txt",
+      "source_blob_sha": "3bca0ec11d4760b7d5e70052447429af0926ce99",
+      "source_bytes": 5436
+    },
+    {
+      "path": "common/ks-expert-cache.cpp",
+      "source_blob_sha": "94eb83bb94a91a7cfd9b6f528ecf968c6baeccda",
+      "source_bytes": 7086
+    },
+    {
+      "path": "common/ks-expert-cache.h",
+      "source_blob_sha": "0e15545785693080f97117f6d027721fc9305061",
+      "source_bytes": 5785
+    },
+    {
+      "path": "common/ks-kv-manager.h",
+      "source_blob_sha": "18cac8a80ecbece71f00220cbf32a19628ffe359",
+      "source_bytes": 4155
+    },
+    {
+      "path": "common/ks-multi-gpu.cpp",
+      "source_blob_sha": "be682e459dea6cd7cae7d1356958c448d69e9028",
+      "source_bytes": 4740
+    },
+    {
+      "path": "common/ks-multi-gpu.h",
+      "source_blob_sha": "3c5bfb5468fa660aa2a19fc081018ad324e0c506",
+      "source_bytes": 2352
+    },
+    {
+      "path": "common/ks-planner.cpp",
+      "source_blob_sha": "44dfdcf5751a83052fd4e20d581b52d2b850ca48",
+      "source_bytes": 33236
+    },
+    {
+      "path": "common/ks-planner.h",
+      "source_blob_sha": "f8405abafa9618d6cb3ffdb64663ccb84606fc3c",
+      "source_bytes": 18830
+    },
+    {
+      "path": "common/ks-spec-selector.cpp",
+      "source_blob_sha": "bb27c40d451e9b66f1c6c4a8b271ba6300043a2f",
+      "source_bytes": 4300
+    },
+    {
+      "path": "common/ks-spec-selector.h",
+      "source_blob_sha": "ac5ca92aebd6d01d13a079e44cd39c1b05ff7584",
+      "source_bytes": 3920
+    },
+    {
+      "path": "common/ks-tensor-class.cpp",
+      "source_blob_sha": "e150caf76b5b58435fa8c027cb19e4c09258d98c",
+      "source_bytes": 2284
+    },
+    {
+      "path": "common/ks-tensor-class.h",
+      "source_blob_sha": "3f2dbdd462e4b669cad786f9c0b26aaa75aebd34",
+      "source_bytes": 3508
+    },
+    {
+      "path": "src/CMakeLists.txt",
+      "source_blob_sha": "a82425624a2e779d1ab90c5da45040d04e26d4e5",
+      "source_bytes": 2050
+    },
+    {
+      "path": "src/llama-blobpager.cpp",
+      "source_blob_sha": "3cded89f6fe5cdae1abead21f55d73e79d2634b0",
+      "source_bytes": 29751
+    },
+    {
+      "path": "src/llama-blobpager.h",
+      "source_blob_sha": "7119ad7f9dd8f615f9dbdfa1a6885e4b99a3f2a1",
+      "source_bytes": 2656
+    },
+    {
+      "path": "src/llama-hparams.cpp",
+      "source_blob_sha": "b83f45ba9efe50a6f9e8d9187eb3df33385db866",
+      "source_bytes": 9461
+    },
+    {
+      "path": "src/llama-hparams.h",
+      "source_blob_sha": "5671fbea56640cd2bbf81ab5dcac7f0763d82b21",
+      "source_bytes": 21199
+    },
+    {
+      "path": "src/llama-kv-cache.cpp",
+      "source_blob_sha": "4ab280a6196c9dbac0716475eafb53cbbeb35ce4",
+      "source_bytes": 98668
+    },
+    {
+      "path": "src/llama-kv-cache.h",
+      "source_blob_sha": "9bfb8f231fe6626df5053208b119ce525c3a7b66",
+      "source_bytes": 16594
+    },
+    {
+      "path": "src/llama-moe-cache.cpp",
+      "source_blob_sha": "a5dce4c30e7cad733d57b15e918d211aa962bc0a",
+      "source_bytes": 29592
+    },
+    {
+      "path": "src/llama-moe-cache.h",
+      "source_blob_sha": "9baf063909bc0bc059cf4c7d64977fe4a184432e",
+      "source_bytes": 1827
+    },
+    {
+      "path": "tests/CMakeLists.txt",
+      "source_blob_sha": "220bee96504ac3998a1976ac081e0e475d98efcb",
+      "source_bytes": 19139
+    },
+    {
+      "path": "tests/test-ks-blobpager.cpp",
+      "source_blob_sha": "cd191d46801516965827f9f9d1007dcfd1e84312",
+      "source_bytes": 4269
+    },
+    {
+      "path": "tests/test-ks-expert-cache.cpp",
+      "source_blob_sha": "64f260ef3237b5ab24a899ee0015552e7e124e92",
+      "source_bytes": 8367
+    },
+    {
+      "path": "tests/test-ks-kv-manager.cpp",
+      "source_blob_sha": "08d89cb80e6bedb9116fa1aa8c7cbe93d66b2a38",
+      "source_bytes": 3190
+    },
+    {
+      "path": "tests/test-ks-multi-gpu.cpp",
+      "source_blob_sha": "81be621a899f46b230fb8739470a19fe7ab8b681",
+      "source_bytes": 3566
+    },
+    {
+      "path": "tests/test-ks-planner.cpp",
+      "source_blob_sha": "64d760adf07cb4b40e36c19ef65932bcc7a621b0",
+      "source_bytes": 23733
+    },
+    {
+      "path": "tests/test-ks-spec-selector.cpp",
+      "source_blob_sha": "8148deffc66feea111eb75584faa1ddcf6b7c54b",
+      "source_bytes": 4878
+    },
+    {
+      "path": "tests/test-ks-tensor-class.cpp",
+      "source_blob_sha": "e4c66be2fe78ab2e13f10b8f3e356d9bfabbf2ba",
+      "source_bytes": 1998
+    },
+    {
+      "path": "tests/test-server-checkpoint-io.cpp",
+      "source_blob_sha": "0c0622f5c27aeb6b897fa1507947bbdbd8eeabe1",
+      "source_bytes": 6808
+    },
+    {
+      "path": "tests/test-server-disk-cache.cpp",
+      "source_blob_sha": "2260a6239fe4d1b2bdf850fc3d07282b0136bb47",
+      "source_bytes": 26361
+    },
+    {
+      "path": "tools/ks-plan/CMakeLists.txt",
+      "source_blob_sha": "6272312fd91364b3a46ccbbfaac74b088a0cb1e8",
+      "source_bytes": 276
+    },
+    {
+      "path": "tools/ks-plan/ks-plan.cpp",
+      "source_blob_sha": "7ddfa212c51d643e780d1134c3f3bffe0e6d0f7b",
+      "source_bytes": 7169
+    },
+    {
+      "path": "tools/parallel-decision/CMakeLists.txt",
+      "source_blob_sha": "30d554fd1986c17f1e4724ba7401695cc3080147",
+      "source_bytes": 510
+    },
+    {
+      "path": "tools/parallel-decision/decision-engine.cpp",
+      "source_blob_sha": "8c555efe82328fa2131ddd9f69bb67f671d5776e",
+      "source_bytes": 33149
+    },
+    {
+      "path": "tools/parallel-decision/decision-engine.h",
+      "source_blob_sha": "49e7f104fb4418027580be857f3256daf87cebca",
+      "source_bytes": 6058
+    },
+    {
+      "path": "tools/server/CMakeLists.txt",
+      "source_blob_sha": "c48fe074c82eeb5d3ab1cb1337ef5a560ed9fd9b",
+      "source_bytes": 1991
+    },
+    {
+      "path": "tools/server/server-checkpoint-io.cpp",
+      "source_blob_sha": "9fb0f9a3a707be18d5f6a4e0ecb8b37bcc6f2444",
+      "source_bytes": 11387
+    },
+    {
+      "path": "tools/server/server-checkpoint-io.h",
+      "source_blob_sha": "646e83402b7c90ffe38e44612579e711cc85c9d0",
+      "source_bytes": 870
+    },
+    {
+      "path": "tools/server/server-disk-cache.cpp",
+      "source_blob_sha": "553c788988f51953f6d1119c17dba4f2befabd87",
+      "source_bytes": 23467
+    },
+    {
+      "path": "tools/server/server-disk-cache.h",
+      "source_blob_sha": "72a35dc1658dd0bb1dfce18239219f8a1e49ec40",
+      "source_bytes": 5559
+    }
+  ],
+  "notes": "Partial staged import only. No full native backend build or model inference is claimed. The Rust host remains independently buildable."
+}
