@@ -25,17 +25,25 @@ pub struct ExecutionGrant {
 }
 
 fn required_text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
-    value.get(key).and_then(Value::as_str).with_context(|| format!("missing or invalid {key}"))
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .with_context(|| format!("missing or invalid {key}"))
 }
 
 fn required_u64(value: &Value, key: &str) -> Result<u64> {
-    value.get(key).and_then(Value::as_u64).with_context(|| format!("missing or invalid {key}"))
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .with_context(|| format!("missing or invalid {key}"))
 }
 
 fn safe_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 80
-        && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
 }
 
 fn hex_digest(value: &str) -> bool {
@@ -43,52 +51,100 @@ fn hex_digest(value: &str) -> bool {
 }
 
 pub fn now_unix_ms() -> Result<u64> {
-    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before Unix epoch")?;
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock before Unix epoch")?;
     Ok(u64::try_from(elapsed.as_millis()).context("invalid system clock")?)
 }
 
 impl ExecutionGrant {
     pub fn load(path: &Path, upstream: &Url) -> Result<Self> {
         let metadata = fs::metadata(path).context("execution grant is unavailable")?;
-        ensure!(metadata.is_file() && metadata.len() <= MAX_GRANT_BYTES, "invalid execution grant file");
+        ensure!(
+            metadata.is_file() && metadata.len() <= MAX_GRANT_BYTES,
+            "invalid execution grant file"
+        );
         let contents = fs::read(path).context("cannot read execution grant")?;
         Self::parse_at(&contents, upstream, now_unix_ms()?)
     }
 
     /// Only call this for a trusted local controller document; clients may not supply grants.
     pub fn parse_at(contents: &[u8], upstream: &Url, now: u64) -> Result<Self> {
-        ensure!(contents.len() <= MAX_GRANT_BYTES as usize, "execution grant is too large");
-        let value: Value = serde_json::from_slice(contents).context("invalid execution grant JSON")?;
-        let fields = value.as_object().context("execution grant must be an object")?;
+        ensure!(
+            contents.len() <= MAX_GRANT_BYTES as usize,
+            "execution grant is too large"
+        );
+        let value: Value =
+            serde_json::from_slice(contents).context("invalid execution grant JSON")?;
+        let fields = value
+            .as_object()
+            .context("execution grant must be an object")?;
         const FIELDS: [&str; 10] = [
-            "schema", "node_id", "model_id", "model_sha256", "engine_sha256",
-            "lease_id", "issued_unix_ms", "expires_unix_ms", "endpoint", "max_in_flight",
+            "schema",
+            "node_id",
+            "model_id",
+            "model_sha256",
+            "engine_sha256",
+            "lease_id",
+            "issued_unix_ms",
+            "expires_unix_ms",
+            "endpoint",
+            "max_in_flight",
         ];
-        ensure!(fields.len() == FIELDS.len() && fields.keys().all(|key| FIELDS.contains(&key.as_str())),
-            "execution grant has missing or unknown fields");
-        ensure!(required_text(&value, "schema")? == SCHEMA, "unknown execution grant schema");
+        ensure!(
+            fields.len() == FIELDS.len() && fields.keys().all(|key| FIELDS.contains(&key.as_str())),
+            "execution grant has missing or unknown fields"
+        );
+        ensure!(
+            required_text(&value, "schema")? == SCHEMA,
+            "unknown execution grant schema"
+        );
 
         let node_id = required_text(&value, "node_id")?;
         let lease_id = required_text(&value, "lease_id")?;
         let model_id = required_text(&value, "model_id")?;
         let model_sha256 = required_text(&value, "model_sha256")?;
         let engine_sha256 = required_text(&value, "engine_sha256")?;
-        ensure!(safe_id(node_id) && safe_id(lease_id), "invalid execution grant identity");
-        ensure!(!model_id.is_empty() && model_id.len() <= 256
-            && !model_id.chars().any(char::is_control), "invalid model ID");
-        ensure!(hex_digest(model_sha256) && hex_digest(engine_sha256), "invalid SHA-256 identifier");
+        ensure!(
+            safe_id(node_id) && safe_id(lease_id),
+            "invalid execution grant identity"
+        );
+        ensure!(
+            !model_id.is_empty()
+                && model_id.len() <= 256
+                && !model_id.chars().any(char::is_control),
+            "invalid model ID"
+        );
+        ensure!(
+            hex_digest(model_sha256) && hex_digest(engine_sha256),
+            "invalid SHA-256 identifier"
+        );
 
         let issued = required_u64(&value, "issued_unix_ms")?;
         let expiry = required_u64(&value, "expires_unix_ms")?;
-        ensure!(issued <= now && now < expiry, "execution grant is not currently valid");
-        ensure!(expiry.checked_sub(issued).is_some_and(|lifetime| lifetime <= MAX_GRANT_LIFETIME_MS),
-            "execution grant lifetime exceeds one hour");
+        ensure!(
+            issued <= now && now < expiry,
+            "execution grant is not currently valid"
+        );
+        ensure!(
+            expiry
+                .checked_sub(issued)
+                .is_some_and(|lifetime| lifetime <= MAX_GRANT_LIFETIME_MS),
+            "execution grant lifetime exceeds one hour"
+        );
 
-        let endpoint = Url::parse(required_text(&value, "endpoint")?).context("invalid execution grant endpoint")?;
-        ensure!(&endpoint == upstream, "execution grant endpoint does not match configured upstream");
+        let endpoint = Url::parse(required_text(&value, "endpoint")?)
+            .context("invalid execution grant endpoint")?;
+        ensure!(
+            &endpoint == upstream,
+            "execution grant endpoint does not match configured upstream"
+        );
 
         let capacity = required_u64(&value, "max_in_flight")?;
-        ensure!((1..=64).contains(&capacity), "invalid grant concurrency limit");
+        ensure!(
+            (1..=64).contains(&capacity),
+            "invalid grant concurrency limit"
+        );
         Ok(Self {
             node_id: node_id.to_owned(),
             lease_id: lease_id.to_owned(),
@@ -183,7 +239,10 @@ mod tests {
     fn refuses_oversized_document() {
         let document = vec![b' '; MAX_GRANT_BYTES as usize + 1];
         assert!(ExecutionGrant::parse_at(
-            &document, &Url::parse("http://127.0.0.1:8080/").unwrap(), 100_000
-        ).is_err());
+            &document,
+            &Url::parse("http://127.0.0.1:8080/").unwrap(),
+            100_000
+        )
+        .is_err());
     }
 }
