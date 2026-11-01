@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::{config::Config, grant::ExecutionGrant};
 use anyhow::Result;
 use async_stream::stream;
 use axum::{
@@ -152,6 +152,7 @@ struct AppState {
     slots: Arc<Semaphore>,
     stats: Arc<Counters>,
     limits: ProxyLimits,
+    grant: Option<ExecutionGrant>,
 }
 
 pub fn client() -> Result<Client> {
@@ -172,19 +173,32 @@ pub fn router(config: &Config) -> Result<Router> {
 }
 
 pub fn router_with_limits(config: &Config, limits: ProxyLimits) -> Result<Router> {
-    let limits = limits.validate()?;
+    router_with_grant(config, limits, None)
+}
+
+pub fn router_with_grant(
+    config: &Config,
+    limits: ProxyLimits,
+    grant: Option<ExecutionGrant>,
+) -> Result<Router> {
+    let mut limits = limits.validate()?;
+    if let Some(bound) = &grant {
+        limits.max_in_flight = limits.max_in_flight.min(bound.max_in_flight);
+    }
     let state = AppState {
         client: client_with_timeout(limits.upstream_timeout_seconds)?,
         upstream: config.upstream.clone(),
         slots: Arc::new(Semaphore::new(limits.max_in_flight)),
         stats: Arc::new(Counters::default()),
         limits,
+        grant,
     };
 
     Ok(Router::new()
         .route("/twarok/v1/health", get(health))
         .route("/twarok/v1/ready", get(ready))
         .route("/twarok/v1/stats", get(stats))
+        .route("/twarok/v1/status", get(status))
         .route("/v1/models", get(forward))
         .route("/v1/chat/completions", post(forward))
         .route("/v1/completions", post(forward))
@@ -200,8 +214,24 @@ async fn stats(State(state): State<AppState>) -> impl IntoResponse {
     Json(state.stats.report(state.limits.max_in_flight))
 }
 
-// Upstream reachability is not proof that a model can generate tokens.
+async fn status(State(state): State<AppState>) -> impl IntoResponse {
+    let bounded = state.grant.as_ref();
+    Json(json!({
+        "schema": "twarok.gateway_status.v1",
+        "mode": if bounded.is_some() { "controller_granted_proxy" } else { "standalone_proxy" },
+        "execution_grant_active": bounded.is_some_and(ExecutionGrant::is_current),
+        "max_in_flight": state.limits.max_in_flight,
+        "model_bytes_verified": false,
+        "gpu_lease_verified": false,
+        "note": "Controller-provided grant claims are not independent attestation of loaded weights or GPU allocation."
+    }))
+}
+
+// Discovery reachability and the granted model ID are not proof of token generation.
 async fn ready(State(state): State<AppState>) -> Response {
+    if state.grant.as_ref().is_some_and(|grant| !grant.is_current()) {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "execution grant expired");
+    }
     let mut target = state.upstream;
     target.set_path("/v1/models");
     match state
@@ -211,11 +241,36 @@ async fn ready(State(state): State<AppState>) -> Response {
         .send()
         .await
     {
-        Ok(response) if response.status().is_success() => (
-            StatusCode::OK,
-            Json(json!({"status": "UPSTREAM_RESPONDING"})),
-        )
-            .into_response(),
+        Ok(response) if response.status().is_success() => {
+            if let Some(grant) = &state.grant {
+                // Do not trust an upstream model list to be small or to identify a
+                // model just because /v1/models returned 200.
+                if response.content_length().is_some_and(|n| n > 64 * 1024) {
+                    return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream model discovery is too large");
+                }
+                let mut chunks = response.bytes_stream();
+                let mut bytes = Vec::new();
+                while let Some(chunk) = chunks.next().await {
+                    let Ok(chunk) = chunk else {
+                        return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream model discovery failed");
+                    };
+                    if bytes.len() + chunk.len() > 64 * 1024 {
+                        return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream model discovery is too large");
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                let Ok(models) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream model discovery is invalid");
+                };
+                let advertised = models["data"].as_array().is_some_and(|models| {
+                    models.iter().any(|item| item["id"].as_str() == Some(&grant.model_id))
+                });
+                if !advertised {
+                    return failure(StatusCode::SERVICE_UNAVAILABLE, "granted model not advertised");
+                }
+            }
+            (StatusCode::OK, Json(json!({"status": "UPSTREAM_RESPONDING"}))).into_response()
+        },
         _ => failure(StatusCode::SERVICE_UNAVAILABLE, "upstream unavailable"),
     }
 }
@@ -246,6 +301,17 @@ async fn forward(State(state): State<AppState>, request: Request<Body>) -> Respo
             return failure(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
         }
     };
+
+    if let Some(grant) = &state.grant {
+        if !grant.is_current() {
+            lease.finish(Completion::Failed);
+            return failure(StatusCode::SERVICE_UNAVAILABLE, "execution grant expired");
+        }
+        if parts.method == axum::http::Method::POST && !grant.matches_payload(&payload) {
+            lease.finish(Completion::Failed);
+            return failure(StatusCode::FORBIDDEN, "requested model is not authorised");
+        }
+    }
 
     let mut target = state.upstream;
     target.set_path(parts.uri.path());
