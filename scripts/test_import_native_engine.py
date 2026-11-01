@@ -144,5 +144,37 @@ class ExactSourceParityTests(unittest.TestCase):
             self.assertGreaterEqual(ignored, 1)
 
 
+
+class PinnedFixturePrivacyTests(unittest.TestCase):
+    def test_reviewed_example_in_locked_source_path_is_accepted(self) -> None:
+        importer.audit_text(
+            "tools/server/README.md",
+            b'    api_key = "sk-no-key-required"\n',
+        )
+        importer.audit_text(
+            "tools/ui/src/lib/utils/url.ts",
+            b" *   '192.168.1.1'               -> null\n",
+        )
+
+    def test_same_value_in_unknown_source_path_is_rejected(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "privacy review required"):
+            importer.audit_text(
+                "src/unknown.cpp",
+                b'api_key = "sk-no-key-required"\n',
+            )
+        with self.assertRaisesRegex(RuntimeError, "privacy review required"):
+            importer.audit_text(
+                "src/unknown.cpp",
+                b"private host 192.168.1.1\n",
+            )
+
+    def test_unreviewed_machine_ip_in_reviewed_fixture_file_still_fails(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "privacy review required"):
+            importer.audit_text(
+                "tools/ui/src/lib/utils/url.ts",
+                b"home IP is 192.168.42.17\n",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
