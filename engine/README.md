@@ -19,9 +19,12 @@ The source/digest gate passed. A local Windows MSVC CPU-only `llama-server`
 build and all nine model-free KS regressions also passed. Twarok's Rust host
 passes its model-free acceptance checks independently.
 
-Native builds for additional platforms, real-model output equivalence, Intel
-SYCL, CUDA and Vulkan execution remain **unverified**. Source parity and a
-working CPU compiler do not establish inference speed or model correctness.
+A hosted Linux CPU-only `llama-server` compile also passed in
+[acceptance run 41420311696](https://github.com/jony100200/Twarok/actions/runs/41420311696);
+Linux and Windows Rust checks passed in that run. Real-model output
+equivalence, Intel SYCL, CUDA and Vulkan execution remain **unverified**.
+Source parity and passing CPU compilers do not establish inference speed or
+model correctness. See the [manual real-model acceptance guide](../docs/REAL_MODEL_ACCEPTANCE.md).
 
 ## Target structure
 
