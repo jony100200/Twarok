@@ -6,6 +6,8 @@
 /runtime/
 /models/
 /.agents
+/.pothik/
+/.prothik/
 
 # Local credentials, private agent state and machine-specific settings
 **/settings.local.json

@@ -16,6 +16,19 @@ pub struct BenchOptions {
     pub max_tokens: u16,
     pub streaming: bool,
     pub generation_seconds: u16,
+    /// Optional model-specific chat-template control; never applied implicitly.
+    pub reasoning_strength: Option<String>,
+}
+
+/// A transport match does not imply the underlying model is correct.
+/// A strict receipt must contain both matched output and the expected fixture answer.
+pub fn enforce_correctness(receipt: &Value) -> Result<()> {
+    ensure!(
+        receipt["all_output_pairs_match"] == true
+            && receipt["arithmetic_fixture"]["all_correct"] == true,
+        "strict acceptance failed: paired outputs must match and both answer the arithmetic fixture correctly"
+    );
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -65,9 +78,15 @@ impl BenchOptions {
             "generation timeout must be 5..300 seconds"
         );
         ensure!(
-            (1..=256).contains(&self.max_tokens),
-            "max_tokens must be 1..256"
+            (1..=2048).contains(&self.max_tokens),
+            "max_tokens must be 1..2048"
         );
+        if let Some(level) = &self.reasoning_strength {
+            ensure!(
+                matches!(level.as_str(), "low" | "medium" | "high" | "xhigh"),
+                "reasoning strength must be low, medium, high or xhigh"
+            );
+        }
         ensure!(
             !self.model.trim().is_empty() && self.model.len() <= 256,
             "invalid model ID"
@@ -234,19 +253,27 @@ impl StreamState {
     }
 }
 
+fn completion_payload(opt: &BenchOptions) -> Value {
+    let mut payload = json!({
+        "model": opt.model,
+        "messages": [{"role": "user", "content": PROMPT}],
+        "temperature": 0,
+        "seed": 1,
+        "max_tokens": opt.max_tokens,
+        "stream": opt.streaming,
+        "stream_options": { "include_usage": true }
+    });
+    if let Some(strength) = &opt.reasoning_strength {
+        payload["chat_template_kwargs"] = json!({"reasoning_strength": strength});
+    }
+    payload
+}
+
 async fn complete(client: &Client, base: &Url, opt: &BenchOptions) -> Result<Sample> {
     let started = Instant::now();
     let response = client
         .post(url_with_path(base, "/v1/chat/completions"))
-        .json(&json!({
-            "model": opt.model,
-            "messages": [{"role": "user", "content": PROMPT}],
-            "temperature": 0,
-            "seed": 1,
-            "max_tokens": opt.max_tokens,
-            "stream": opt.streaming,
-            "stream_options": { "include_usage": true }
-        }))
+        .json(&completion_payload(opt))
         .send()
         .await?;
     ensure!(response.status().is_success(), "completion HTTP error");
@@ -330,6 +357,8 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
     let mut direct_samples = Vec::new();
     let mut gateway_samples = Vec::new();
     let mut matches = 0usize;
+    let mut direct_correct = 0usize;
+    let mut gateway_correct = 0usize;
     for index in 0..options.runs {
         // Alternate order to reduce systematic first/second-request bias.
         let (a, b) = if index % 2 == 0 {
@@ -345,6 +374,14 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
         if a.content == b.content {
             matches += 1;
         }
+        // Identical transport output is not proof the model answered correctly.
+        // This verifies only the single exact-answer arithmetic fixture above.
+        if a.content.trim() == "4" {
+            direct_correct += 1;
+        }
+        if b.content.trim() == "4" {
+            gateway_correct += 1;
+        }
         direct_samples.push(a);
         gateway_samples.push(b);
     }
@@ -359,10 +396,18 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
         "warmups": options.warmups,
         "streaming": options.streaming,
         "max_tokens": options.max_tokens,
+        "reasoning_strength": options.reasoning_strength.as_deref().unwrap_or("backend-default"),
         "generation_seconds": options.generation_seconds,
-        "model_identity": "confirmed-on-both-endpoints",
+        "model_identity": "advertised-on-both-endpoints-not-attested",
         "matching_output_pairs": matches,
         "all_output_pairs_match": matches == options.runs as usize,
+        "arithmetic_fixture": {
+            "expected": "4",
+            "direct_exact_matches": direct_correct,
+            "gateway_exact_matches": gateway_correct,
+            "all_correct": direct_correct == options.runs as usize && gateway_correct == options.runs as usize,
+            "note": "One exact-answer arithmetic sanity check; not a general reasoning or model-quality benchmark."
+        },
         "direct": summary(&direct_samples),
         "gateway": summary(&gateway_samples),
         "gateway_minus_direct_p50_ms": gateway_med - direct_med,
@@ -379,13 +424,13 @@ mod tests {
     };
     use tokio::{net::TcpListener, task::JoinHandle};
 
-    async fn server() -> (Url, JoinHandle<()>) {
+    async fn server_with_answer(answer: &'static str) -> (Url, JoinHandle<()>) {
         let router = Router::new()
             .route("/v1/models", get(|| async {
                 Json(json!({"data":[{"id":"test-model"}]}))
             }))
-            .route("/v1/chat/completions", post(|| async {
-                Json(json!({"choices":[{"message":{"content":"4"}}],"usage":{"completion_tokens":1}}))
+            .route("/v1/chat/completions", post(move || async move {
+                Json(json!({"choices":[{"message":{"content":answer}}],"usage":{"completion_tokens":1}}))
             }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -393,6 +438,10 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         (Url::parse(&format!("http://{addr}")).unwrap(), task)
+    }
+
+    async fn server() -> (Url, JoinHandle<()>) {
+        server_with_answer("4").await
     }
 
     #[test]
@@ -407,6 +456,36 @@ mod tests {
         ] {
             assert!(loopback_url(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn reasoning_control_is_opt_in_and_validated() {
+        let mut opt = BenchOptions {
+            direct: "http://127.0.0.1:8001".into(),
+            gateway: "http://127.0.0.1:8002".into(),
+            model: "test-model".into(),
+            runs: 1,
+            warmups: 0,
+            max_tokens: 512,
+            streaming: true,
+            generation_seconds: 60,
+            reasoning_strength: None,
+        };
+        opt.validate().unwrap();
+        assert!(completion_payload(&opt)
+            .get("chat_template_kwargs")
+            .is_none());
+        opt.reasoning_strength = Some("low".into());
+        opt.validate().unwrap();
+        assert_eq!(
+            completion_payload(&opt)["chat_template_kwargs"]["reasoning_strength"],
+            "low"
+        );
+        opt.reasoning_strength = Some("unsupported".into());
+        assert!(opt.validate().is_err());
+        opt.reasoning_strength = None;
+        opt.max_tokens = 2049;
+        assert!(opt.validate().is_err());
     }
 
     #[test]
@@ -514,10 +593,13 @@ mod tests {
             max_tokens: 8,
             streaming: true,
             generation_seconds: 60,
+            reasoning_strength: None,
         })
         .await
         .unwrap();
         assert_eq!(report["matching_output_pairs"], 1);
+        assert_eq!(report["arithmetic_fixture"]["all_correct"], true);
+        enforce_correctness(&report).unwrap();
         assert_eq!(report["streaming"], true);
         assert!(report["direct"]["ttft_ms_p50"].as_f64().is_some());
         assert!(report["gateway"]["ttft_ms_p50"].as_f64().is_some());
@@ -545,14 +627,70 @@ mod tests {
             max_tokens: 8,
             streaming: false,
             generation_seconds: 60,
+            reasoning_strength: None,
         })
         .await
         .unwrap();
         assert_eq!(report["matching_output_pairs"], 2);
         assert_eq!(report["all_output_pairs_match"], true);
+        assert_eq!(
+            report["model_identity"],
+            "advertised-on-both-endpoints-not-attested"
+        );
+        assert_eq!(report["arithmetic_fixture"]["direct_exact_matches"], 2);
+        enforce_correctness(&report).unwrap();
         let text = report.to_string();
         assert!(!text.contains("test-model"));
         assert!(!text.contains("127.0.0.1"));
+        d.abort();
+        g.abort();
+    }
+
+    #[tokio::test]
+    async fn matching_wrong_answers_fail_strict_acceptance() {
+        let (direct, d) = server_with_answer("5").await;
+        let (gateway, g) = server_with_answer("5").await;
+        let report = bench(BenchOptions {
+            direct: direct.to_string(),
+            gateway: gateway.to_string(),
+            model: "test-model".into(),
+            runs: 2,
+            warmups: 0,
+            max_tokens: 8,
+            streaming: false,
+            generation_seconds: 60,
+            reasoning_strength: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(report["all_output_pairs_match"], true);
+        assert_eq!(report["arithmetic_fixture"]["all_correct"], false);
+        assert_eq!(report["arithmetic_fixture"]["direct_exact_matches"], 0);
+        assert!(enforce_correctness(&report).is_err());
+        d.abort();
+        g.abort();
+    }
+
+    #[tokio::test]
+    async fn differing_answers_fail_strict_acceptance_even_when_one_is_correct() {
+        let (direct, d) = server_with_answer("4").await;
+        let (gateway, g) = server_with_answer("5").await;
+        let report = bench(BenchOptions {
+            direct: direct.to_string(),
+            gateway: gateway.to_string(),
+            model: "test-model".into(),
+            runs: 1,
+            warmups: 0,
+            max_tokens: 8,
+            streaming: false,
+            generation_seconds: 60,
+            reasoning_strength: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(report["all_output_pairs_match"], false);
+        assert_eq!(report["arithmetic_fixture"]["direct_exact_matches"], 1);
+        assert!(enforce_correctness(&report).is_err());
         d.abort();
         g.abort();
     }
@@ -570,6 +708,7 @@ mod tests {
             max_tokens: 8,
             streaming: false,
             generation_seconds: 60,
+            reasoning_strength: None,
         })
         .await;
         assert!(result.is_err());

@@ -71,6 +71,12 @@ enum Command {
         generation_seconds: u16,
         #[arg(long, default_value_t = false)]
         streaming: bool,
+        /// Model-specific chat-template reasoning level; left unset by default.
+        #[arg(long, value_parser = ["low", "medium", "high", "xhigh"])]
+        reasoning_strength: Option<String>,
+        /// Fail if paired output differs or the single arithmetic answer is incorrect.
+        #[arg(long, default_value_t = false)]
+        require_correctness: bool,
         #[arg(long, default_value_t = false)]
         execute: bool,
     },
@@ -237,6 +243,8 @@ async fn main() -> Result<()> {
             max_tokens,
             generation_seconds,
             streaming,
+            reasoning_strength,
+            require_correctness,
             execute,
         } => {
             anyhow::ensure!(
@@ -252,9 +260,13 @@ async fn main() -> Result<()> {
                 max_tokens,
                 streaming,
                 generation_seconds,
+                reasoning_strength,
             })
             .await?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
+            if require_correctness {
+                twarok::acceptance::enforce_correctness(&receipt)?;
+            }
         }
         Command::Smoke {
             server,

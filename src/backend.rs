@@ -409,6 +409,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         max_tokens: 64,
         streaming,
         generation_seconds,
+        reasoning_strength: None,
     };
 
     // Bench executes against our child and our gateway only. No unrelated process

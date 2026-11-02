@@ -154,7 +154,7 @@ twarok managed \
 twarok bench \
   --direct http://127.0.0.1:8080 \
   --gateway http://127.0.0.1:8098 \
-  --model YOUR_MODEL_ID --runs 3 --streaming --execute
+  --model YOUR_MODEL_ID --runs 3 --streaming --require-correctness --execute
 
 twarok smoke \
   --server path/to/llama-server \
@@ -168,6 +168,10 @@ a reproducible native-build, CPU smoke and evidence checklist. Passing the
 hosted Linux compile does not substitute for real model-backed generation.
 
 The inference commands are intentionally opt-in. `smoke` enforces a model-file ceiling, validates the backend, launches only its owned native process and records a model-backed receipt; successful receipts omit model paths, model IDs, generated text and endpoints. The owned smoke test selects a stable model alias and disables reasoning to keep its short response-budget check focused on visible text; normal managed inference is unchanged.
+
+`bench` now reports both exact output equality **and** a separate, limited answer sanity check. The fixed prompt asks for two plus two; `arithmetic_fixture` counts exact answers of `4` (ignoring surrounding whitespace). `--require-correctness` prints the receipt and exits non-zero unless **every** direct and gateway answer is correct and all pairs match. This is a single arithmetic fixture, **not** a model-quality certificate. Model discovery means the model is advertised, not necessarily loaded; explicit benchmark inference may cause a backend with automatic model loading to load the selected model. Use only a model known to be safe and already running when preserving other services.
+
+For reasoning models with chat-template controls, `bench` additionally supports opt-in `--reasoning-strength low|medium|high|xhigh` and up to `--max-tokens 2048`. For example, Muse Glimmer's native chat template cannot disable reasoning and may consume a short budget before emitting visible content. When supported by the selected backend, use `--reasoning-strength low --max-tokens 512` for a bounded short-answer probe. Unsupported models may reject this parameter; no reasoning setting is sent by default. A response without visible content is recorded as an inconclusive/failed completion, **not** proof of a broken native engine.
 
 ## HTTP surface
 
@@ -197,7 +201,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-The current implementation passed **47 model-free Rust tests on Windows** (35 library, 12 HTTP integration tests), including request cancellation, capacity saturation, stream idle timeout, oversized upstream response handling, controller-bound admission and smoke launch arguments. An additional opt-in CPU GGUF smoke generated matching output through native and gateway paths and confirmed owned-process cleanup. It does **not** certify semantic correctness, repeatable inference throughput, Intel Arc SYCL/CUDA/Vulkan performance or distribution readiness.
+The current implementation passed **50 model-free Rust tests on Windows** (38 library, 12 HTTP integration tests), including request cancellation, capacity saturation, stream idle timeout, oversized upstream response handling, controller-bound admission, smoke launch arguments, reasoning-control validation, and correct rejection of identical-but-wrong arithmetic outputs. An additional opt-in CPU GGUF smoke generated matching output through native and gateway paths and confirmed owned-process cleanup. A passing single arithmetic fixture does **not** certify broad semantic correctness, repeatable inference throughput, Intel Arc SYCL/CUDA/Vulkan performance or distribution readiness.
 
 ## Repository layout
 
