@@ -40,9 +40,12 @@ Independent verification confirms 3,490 original source blobs and the two
 approved privacy replacements, recorded in
 [`engine/source-manifest.json`](engine/source-manifest.json).
 
-The full source integrity and Windows CPU `llama-server` build gates have passed,
-along with nine model-free KS regressions. Linux builds from Twarok and actual
-model-output / GPU parity remain separate acceptance gates.
+The full source integrity, local Windows CPU `llama-server` build and hosted
+Linux CPU `llama-server` compilation gates have passed, along with nine
+local model-free KS regressions. The Linux build completed in
+[hosted acceptance run 41420311696](https://github.com/jony100200/Twarok/actions/runs/41420311696),
+which also passed Linux/Windows Rust acceptance and source-integrity checks.
+Actual GGUF model-output and GPU parity remain separate acceptance gates.
 
 The source integrity check and import safety tests run without models, GPU access,
 user-specific paths or live services:
@@ -159,6 +162,10 @@ twarok smoke \
   --model-id YOUR_MODEL_ID \
   --backend cpu --gpu-layers 0 --execute
 ```
+
+See the [real-model acceptance guide](docs/REAL_MODEL_ACCEPTANCE.md) for
+a reproducible native-build, CPU smoke and evidence checklist. Passing the
+hosted Linux compile does not substitute for real model-backed generation.
 
 The inference commands are intentionally opt-in. `smoke` enforces a model-file ceiling, validates the native backend before launch, and records model-free receipt fields; successful receipts omit model paths, model IDs, generated text and endpoint addresses.
 
