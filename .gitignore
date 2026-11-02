@@ -29,3 +29,8 @@
 **/.venv/
 **/venv/
 **/node_modules/
+
+# Python test caches
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/

@@ -16,6 +16,19 @@ MANIFEST = BASE / "source-manifest.json"
 LOCK = BASE / "source-lock.json"
 
 
+def pinned_source_bytes(name: str, payload: bytes, expected_sha: str) -> bytes:
+    """Accept exact source or its Windows checkout CRLF projection only."""
+    if blob_sha(payload) == expected_sha:
+        return payload
+    # Git for Windows may check out LF blobs as CRLF. Require the
+    # normalised bytes to match the exact pinned Git object SHA.
+    if b"\r\n" in payload:
+        canonical = payload.replace(b"\r\n", b"\n")
+        if blob_sha(canonical) == expected_sha:
+            return canonical
+    raise ValueError(f"Source bytes differ from locked fork: {name}")
+
+
 def verify() -> dict:
     lock = load_lock()
     source = {entry[0]: entry for entry in lock["files"]}
@@ -49,8 +62,7 @@ def verify() -> dict:
             if source[name][1] != entry["source_blob_sha"]:
                 raise ValueError(f"Partial source manifest disagrees with locked fork: {name}")
             expected_sha = lock["audited_overrides"].get(name, source[name][1])
-            if blob_sha(data_bytes) != expected_sha:
-                raise ValueError(f"Source bytes differ from locked fork or audited override: {name}")
+            pinned_source_bytes(name, data_bytes, expected_sha)
             verified += name not in overrides
         return {
             "schema": "twarok.source_integrity_check.v2",
@@ -77,8 +89,7 @@ def verify() -> dict:
         payload = relative[name].read_bytes()
         audit_text(name, payload)
         expected_sha = lock["audited_overrides"].get(name, source[name][1])
-        if blob_sha(payload) != expected_sha:
-            raise ValueError(f"Source bytes differ from locked fork: {name}")
+        payload = pinned_source_bytes(name, payload, expected_sha)
         digest.update(name.encode("utf-8") + b"\0")
         digest.update(hashlib.sha256(payload).digest())
         total += len(payload)

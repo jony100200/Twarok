@@ -2,9 +2,22 @@
 import unittest
 
 from engine_parity import report
+from import_native_engine import blob_sha
+from verify_engine_snapshot import pinned_source_bytes
 
 
 class EngineParityTests(unittest.TestCase):
+    def test_windows_checkout_crlf_only_with_exact_pinned_blob(self) -> None:
+        original = b"line one\nline two\n"
+        expected = blob_sha(original)
+        self.assertEqual(pinned_source_bytes("sample.cpp", original, expected), original)
+        self.assertEqual(
+            pinned_source_bytes("sample.cpp", original.replace(b"\n", b"\r\n"), expected),
+            original,
+        )
+        with self.assertRaisesRegex(ValueError, "Source bytes differ"):
+            pinned_source_bytes("sample.cpp", b"changed\r\nline two\r\n", expected)
+
     def test_source_totals_and_runtime_gates_are_honest(self) -> None:
         value = report()
         self.assertEqual(

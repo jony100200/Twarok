@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import io
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -29,6 +30,43 @@ def make_archive(path: Path, files: dict[str, bytes], *, symlink: bool = False) 
 
 
 class PortableSourceImportTests(unittest.TestCase):
+    def test_pinned_archive_ignores_windows_autocrlf(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            repo = root / "source"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "config", "core.autocrlf", "true"],
+                check=True,
+            )
+            paths = (importer.SOURCE_ROOT_FILES | importer.SOURCE_BUILD_SCRIPTS)
+            for name in paths:
+                target = repo / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"first line\nsecond line\n")
+            for name in importer.SOURCE_DIRS:
+                target = repo / name / "fixture.txt"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"fixture\n")
+            subprocess.run(
+                ["git", "-C", str(repo), "add", "-A"],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=Test",
+                 "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "Fixture"], check=True,
+            )
+            sha = importer.git("rev-parse", "HEAD", cwd=repo)
+            tree = importer.git("rev-parse", "HEAD^{tree}", cwd=repo)
+            archive = root / "source.tar"
+            importer.inspect_source(repo, sha, archive, tree)
+            with tarfile.open(archive, "r:") as source:
+                archived = source.extractfile("AUTHORS")
+                self.assertIsNotNone(archived)
+                self.assertEqual(archived.read(), b"first line\nsecond line\n")
+
     def test_path_selection_and_traversal_refusal(self) -> None:
         self.assertEqual(importer.safe_source_path("common/ks-planner.cpp"), "common/ks-planner.cpp")
         self.assertEqual(importer.safe_source_path("CMakeLists.txt"), "CMakeLists.txt")

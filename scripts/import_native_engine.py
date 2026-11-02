@@ -168,7 +168,8 @@ def inspect_source(path: Path, revision: str, archive: Path, tree_sha: str | Non
         if actual_tree != tree_sha:
             raise RuntimeError("Native source tree hash differs from pinned source tree")
     paths = sorted(SOURCE_DIRS | SOURCE_ROOT_FILES | SOURCE_BUILD_SCRIPTS)
-    git("archive", "--format=tar", "--output=" + str(archive),
+    # Preserve pinned Git bytes regardless of Windows core.autocrlf settings.
+    git("-c", "core.autocrlf=false", "archive", "--format=tar", "--output=" + str(archive),
         revision, *paths, cwd=path)
 
 
@@ -223,7 +224,14 @@ def prepare_files(archive: Path, lock: dict | None = None) -> tuple[dict[str, tu
                 override = DESTINATION / name
                 if not override.is_file():
                     raise RuntimeError(f"Audited native override is missing: {name}")
-                content = override.read_bytes()
+                # Use the exact audited Git blob, not checkout-converted CRLF bytes.
+                result = subprocess.run(
+                    ["git", "-C", str(ROOT), "cat-file", "blob", overrides[name]],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(f"Audited native Git blob is unavailable: {name}")
+                content = result.stdout
                 if blob_sha(content) != overrides[name]:
                     raise RuntimeError(f"Audited native override has changed: {name}")
             audit_text(name, content)
