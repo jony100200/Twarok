@@ -1,0 +1,71 @@
+# Twarok — offline release candidate gate
+
+This procedure produces a **CPU binary release candidate** from already-built
+executables. It does not build or load a model, contact the network, install
+drivers, start a service, or publish anything. Passing an archive checksum
+is not proof of executable provenance or inference correctness.
+
+## Acceptance prerequisites
+
+1. Use a clean, reviewed commit. Run native inventory checks:
+   `python scripts/verify_engine_snapshot.py`,
+   `python scripts/engine_parity.py --require-complete`, and
+   `python -m unittest discover -s scripts -p "test_*.py"`.
+2. Run `cargo fmt --all -- --check`,
+   `cargo check --locked --all-targets`,
+   `cargo clippy --locked --all-targets -- -D warnings`, and
+   `cargo test --locked --all-targets`.
+3. Build the Rust host with `cargo build --release --locked`.
+   Compile the pinned native `engine/native` llama-server for the **same**
+   target OS and architecture. Record the exact compiler and configuration.
+4. Ensure native `llama-server` and its `ggml`, `llama`, and `mtmd`
+   dynamic libraries are in the same native output directory. This bundle
+   does not automatically discover system or vendor runtime dependencies.
+   Verify any remaining dependency on a clean target system.
+
+## Create and verify an offline candidate
+
+Pass the actual build paths; the following Windows command is illustrative.
+The native output location depends on your CMake generator.
+
+```powershell
+python scripts/package_release.py build `
+  --platform windows-x86_64 `
+  --host target/release/twarok.exe `
+  --native-dir build/native-cpu/bin/Release `
+  --output-dir dist
+python scripts/package_release.py verify dist/twarok-0.1.0-windows-x86_64.zip
+```
+
+On Linux, use `--platform linux-x86_64`, the host named `twarok`,
+and a native output directory containing `llama-server` and the
+appropriate `.so` files. Unsupported platforms fail explicitly rather than
+being relabelled.
+
+The archive includes `bin/twarok`, `bin/llama-server`, only recognised
+native libraries, `README.txt`, and `MANIFEST.json`. It excludes GGUF,
+model projectors, weights, keys, credentials and account configuration.
+All files have recorded SHA-256 checksums and deterministic archive ordering.
+The tool refuses an existing archive and refuses packaging from a dirty
+tracked checkout.
+
+A successful `verify` means the archive matches its internal manifest.
+It does **not** prove that the binaries were built from the stated commit,
+that DLL/SO dependencies are complete, or that hardware inference works.
+Those proofs require build receipts and a clean-machine execution test.
+
+## Candidate smoke and public release conditions
+
+On a fresh Windows/Linux CPU machine, first verify `twarok --help` and
+`llama-server --version` without loading a model. Then, with a deliberately
+selected small owned GGUF and sufficient memory, perform a bounded
+Twarok-native CPU inference smoke with direct-versus-gateway visible output
+and exact-answer correctness. Verify owned-child cleanup, timeouts, and no
+listener left on loopback. Record model digest, target OS and build commit in
+the **private** engineering record, not in the public package.
+
+Before publication, validate artifact provenance, all runtime libraries,
+full repository history privacy, dependency scanning, Windows and Linux
+native start-up, tests, and rollback instructions. GPU backends (SYCL,
+CUDA, Vulkan) require separate explicit compilation and performance evidence.
+Do not label any of these gates PASS merely because packaging succeeded.
