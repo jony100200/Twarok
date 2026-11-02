@@ -26,7 +26,7 @@ cargo run --release --locked -- smoke --server PATH_TO_BUILT_LLAMA_SERVER --mode
 
 This is an **explicit opt-in** operation: Twarok launches its own native child process, binds temporary loopback endpoints, tests direct-versus-gateway chat completions and terminates the owned child. It does not adopt, shut down or restart an unrelated service. For a GGUF larger than 2 GiB, select a larger ceiling explicitly, up to the command's 4096 MiB limit.
 
-The benchmark sends deterministic low-temperature requests and records whether corresponding direct/gateway text matches. It is a transport equivalence check for this selected request, **not** a general model-quality evaluation or an assertion that the model answers correctly.
+The smoke benchmark sends deterministic low-temperature requests, records direct/gateway output matches and checks a single exact-answer arithmetic fixture. A successful `arithmetic_fixture.all_correct` proves only that the selected model answered the fixed two-plus-two prompt correctly in this run, **not** general model quality. Output is not stored in the receipt.
 
 ## 3. Accept or fail closed
 
@@ -36,9 +36,10 @@ The machine-local evidence should show:
 
 - the native GGUF process reached readiness and generated nonempty text;
 - `all_output_pairs_match = true` with the requested `runs` count;
+- `arithmetic_fixture.all_correct = true` for the limited exact-answer check;
 - `native_process_stopped = true` after completion;
 - no uncaught failure or process left behind;
-- a separate, explicitly reviewed semantic sanity check for model correctness (the compact smoke receipt intentionally omits generated text).
+- independent, broader semantic checks if you want to claim real model-quality parity (the compact receipt omits generated text).
 
 If a step fails, report **FAIL** or **NOT RUN**, not partial success. Model-free regressions do not override a failed real-model check.
 
@@ -48,4 +49,23 @@ First establish repeatable CPU acceptance with the same GGUF and native build. T
 
 Intel SYCL, CUDA and Vulkan require separately compiled backends, explicit device preflight, real output checks and repeated measurements. Do not infer GPU execution from the presence of source files or an available backend flag.
 
-**Evidence ledger:** source-lock and current hosted CI prove import integrity and cross-platform compilation; Windows local KS model-free regressions prove selected native test programs. Real model-backed CPU, semantic correctness, Intel, CUDA and Vulkan remain distinct acceptance gates until proven with actual receipts.
+### Vulkan native acceptance (opt-in)
+
+Vulkan needs a working Vulkan SDK and device driver; no Intel SYCL toolchain is needed for the Vulkan backend. A dedicated build directory keeps this separate from the accepted CPU executable and existing production models:
+
+```sh
+cmake -S engine/native -B build/native-vulkan -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_CURL=OFF
+cmake --build build/native-vulkan --config Release --target llama-server --parallel 4
+
+twarok probe --server PATH_TO_VULKAN_LLAMA_SERVER
+twarok check --server PATH_TO_VULKAN_LLAMA_SERVER --model PATH_TO_SMALL_MODEL.gguf --backend vulkan --device SELECTED_VULKAN_DEVICE --gpu-layers 99
+twarok smoke --server PATH_TO_VULKAN_LLAMA_SERVER --model PATH_TO_SMALL_MODEL.gguf --model-id LOCAL_TEST_MODEL --backend vulkan --device SELECTED_VULKAN_DEVICE --gpu-layers 99 --max-model-mib 4096 --gpu-headroom-mib 1024 --runs 2 --streaming --execute
+```
+
+Choose the exact device ID returned by `probe`, not a hard-coded index: enumeration can include integrated and discrete GPUs from several vendors. `check` does not load weights, while `smoke` explicitly starts and stops its own child. Both commands refuse invalid preflight parameters. Vulkan's measured free memory is a **preflight estimate**, not proof of which GPU actually executed every kernel; externally measured device allocations/utilisation or native per-layer offload evidence are a further acceptance gate. Record Vulkan receipt evidence in the private engineering log rather than committing device inventories or local file paths.
+
+### Reasoning-model transport sanity
+
+For already-running models with supported chat-template controls, `bench --require-correctness --reasoning-strength low --max-tokens 512 --execute` can distinguish a wrong exact answer from a correctly forwarded one. The reasoning option is never sent by default, and models without compatible template support may reject it. A model that spends the entire small token budget reasoning can return empty visible content; increase the bounded allowance or explicitly lower reasoning strength before treating that as an inference failure. The single prompt remains a smoke fixture, not a general reasoning benchmark.
+
+**Evidence ledger:** source-lock and hosted CI prove import integrity and cross-platform CPU compilation. Local model-backed CPU and Vulkan runs, when recorded with their exact build and test receipts, can independently satisfy those narrow test gates. Sustained GPU execution/offload telemetry, controlled multi-run comparisons, Intel SYCL, CUDA, Linux standby and two-node acceptance require separate evidence; do not infer them from a passing smoke test.
