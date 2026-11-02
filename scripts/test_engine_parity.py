@@ -1,12 +1,22 @@
 """Offline native source parity report consistency tests."""
+import hashlib
 import unittest
 
 from engine_parity import report
 from import_native_engine import blob_sha
-from verify_engine_snapshot import pinned_source_bytes
+from verify_engine_snapshot import pinned_source_bytes, source_lock_hash_matches
 
 
 class EngineParityTests(unittest.TestCase):
+    def test_source_lock_hash_accepts_only_exact_lf_crlf_forms(self) -> None:
+        lf = b'{\n  "schema": "fixture"\n}\n'
+        crlf = lf.replace(b"\n", b"\r\n")
+        self.assertTrue(source_lock_hash_matches(lf, hashlib.sha256(crlf).hexdigest()))
+        self.assertTrue(source_lock_hash_matches(crlf, hashlib.sha256(lf).hexdigest()))
+        self.assertFalse(
+            source_lock_hash_matches(lf + b"changed", hashlib.sha256(crlf).hexdigest())
+        )
+
     def test_windows_checkout_crlf_only_with_exact_pinned_blob(self) -> None:
         original = b"line one\nline two\n"
         expected = blob_sha(original)

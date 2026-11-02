@@ -29,6 +29,17 @@ def pinned_source_bytes(name: str, payload: bytes, expected_sha: str) -> bytes:
     raise ValueError(f"Source bytes differ from locked fork: {name}")
 
 
+def source_lock_hash_matches(payload: bytes, expected_sha: str) -> bool:
+    """Account only for Git's exact LF/CRLF checkout projection of the JSON lock."""
+    if not isinstance(expected_sha, str):
+        return False
+    canonical = payload.replace(b"\r\n", b"\n")
+    return any(
+        hashlib.sha256(version).hexdigest() == expected_sha
+        for version in (canonical, canonical.replace(b"\n", b"\r\n"))
+    )
+
+
 def verify() -> dict:
     lock = load_lock()
     source = {entry[0]: entry for entry in lock["files"]}
@@ -81,7 +92,7 @@ def verify() -> dict:
         raise ValueError("Unsupported native source manifest schema")
     if count != len(source) or set(relative) != set(source):
         raise ValueError("Full native source inventory not equal to locked fork")
-    if data.get("source_lock_sha256") != hashlib.sha256(LOCK.read_bytes()).hexdigest():
+    if not source_lock_hash_matches(LOCK.read_bytes(), data.get("source_lock_sha256")):
         raise ValueError("Full native source lock hash changed after import")
     digest = hashlib.sha256()
     total = 0
