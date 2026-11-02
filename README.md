@@ -8,13 +8,13 @@
 
 **Local-first inference serving, built in Rust.**
 
-Twarok is the inference and serving component of the Kalponic ecosystem. This repository contains its standalone Rust host: a bounded OpenAI-compatible HTTP gateway, native-backend management, GGUF inspection, device preflight and reproducible inference diagnostics. Model execution currently runs in a separately supplied, llama.cpp-compatible backend; the maintained native engine source is being migrated into `engine/native/` in audited stages.
+Twarok is the inference and serving component of the Kalponic ecosystem. This repository contains its standalone Rust host: a bounded OpenAI-compatible HTTP gateway, native-backend management, GGUF inspection, device preflight and reproducible inference diagnostics. Model execution uses a llama.cpp-compatible native backend. The complete pinned KS native engine source now lives in `engine/native/` and can be built from this repository; the Rust service remains a separate serving layer.
 
 ![Rust 2021](https://img.shields.io/badge/Rust-2021-26775c?style=flat-square)
 ![Development](https://img.shields.io/badge/status-in%20development-36454f?style=flat-square)
-![Model-free tests](https://img.shields.io/badge/model--free%20tests-46%20passed-168b5e?style=flat-square)
+![Model-free tests](https://img.shields.io/badge/model--free%20tests-47%20passed-168b5e?style=flat-square)
 
-> **Development status:** The Rust gateway and model-free Windows acceptance suite are verified. Full native CPU inference, Intel SYCL inference and Linux acceptance remain separate hardware gates. No public product release has been published.
+> **Development status:** The Rust gateway, Windows native CPU build, Linux hosted CPU compilation and an opt-in local CPU GGUF transport smoke have been verified. Model semantics, repeatable performance and Intel SYCL/CUDA/Vulkan inference remain separate gates. No public product release has been published.
 
 ## Why Twarok?
 
@@ -167,7 +167,7 @@ See the [real-model acceptance guide](docs/REAL_MODEL_ACCEPTANCE.md) for
 a reproducible native-build, CPU smoke and evidence checklist. Passing the
 hosted Linux compile does not substitute for real model-backed generation.
 
-The inference commands are intentionally opt-in. `smoke` enforces a model-file ceiling, validates the native backend before launch, and records model-free receipt fields; successful receipts omit model paths, model IDs, generated text and endpoint addresses.
+The inference commands are intentionally opt-in. `smoke` enforces a model-file ceiling, validates the backend, launches only its owned native process and records a model-backed receipt; successful receipts omit model paths, model IDs, generated text and endpoints. The owned smoke test selects a stable model alias and disables reasoning to keep its short response-budget check focused on visible text; normal managed inference is unchanged.
 
 ## HTTP surface
 
@@ -197,7 +197,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-The current implementation passed **46 model-free tests on Windows** (34 library, 12 HTTP integration tests), including request cancellation, capacity saturation, stream idle timeout, oversized upstream response handling and controller-bound model/lease admission. These tests do **not** certify real CPU/GPU generation, Intel Arc SYCL performance, Linux builds or end-to-end distribution.
+The current implementation passed **47 model-free Rust tests on Windows** (35 library, 12 HTTP integration tests), including request cancellation, capacity saturation, stream idle timeout, oversized upstream response handling, controller-bound admission and smoke launch arguments. An additional opt-in CPU GGUF smoke generated matching output through native and gateway paths and confirmed owned-process cleanup. It does **not** certify semantic correctness, repeatable inference throughput, Intel Arc SYCL/CUDA/Vulkan performance or distribution readiness.
 
 ## Repository layout
 

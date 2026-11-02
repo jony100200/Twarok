@@ -291,6 +291,21 @@ pub struct SmokeOptions {
     pub streaming: bool,
 }
 
+/// The owned native process must advertise the caller's selected model ID.
+/// This helper only prepares arguments; it does not start a backend.
+fn smoke_arguments(backend: &Backend, model_id: &str) -> Result<Vec<OsString>> {
+    let mut args = backend.arguments()?;
+    args.extend([
+        OsString::from("--alias"),
+        OsString::from(model_id),
+        OsString::from("--reasoning"),
+        OsString::from("off"),
+        OsString::from("--reasoning-budget"),
+        OsString::from("0"),
+    ]);
+    Ok(args)
+}
+
 /// Explicit, temporary model smoke run: owns one native process and a private proxy.
 /// This is never invoked by the default model-free regression tests.
 pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
@@ -321,7 +336,9 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         "GPU headroom must be 256..65536 MiB"
     );
     ensure!(
-        !model_id.trim().is_empty() && model_id.len() <= 256,
+        !model_id.trim().is_empty()
+            && model_id.len() <= 256
+            && !model_id.chars().any(char::is_control),
         "invalid model identifier"
     );
 
@@ -354,7 +371,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     let router = proxy::router(&config)?;
     let mut command = Command::new(&backend.server);
     configure_child_command(&mut command);
-    command.args(backend.arguments()?);
+    command.args(smoke_arguments(&backend, &model_id)?);
     drop(reservation);
 
     let mut child = command
@@ -810,6 +827,25 @@ fn linux_pid_for_socket(inode: &str) -> Option<u32> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn smoke_supplies_explicit_alias_without_changing_managed_backend() -> Result<()> {
+        let selected = backend();
+        let managed = selected.arguments()?;
+        assert!(!managed.iter().any(|arg| arg.to_string_lossy() == "--alias"));
+        let smoke = smoke_arguments(&selected, "owned-test-model")?;
+        assert!(smoke.windows(2).any(|pair| {
+            pair[0].to_string_lossy() == "--reasoning" && pair[1].to_string_lossy() == "off"
+        }));
+        assert!(smoke.windows(2).any(|pair| {
+            pair[0].to_string_lossy() == "--reasoning-budget" && pair[1].to_string_lossy() == "0"
+        }));
+        assert!(smoke.windows(2).any(|pair| {
+            pair[0].to_string_lossy() == "--alias"
+                && pair[1].to_string_lossy() == "owned-test-model"
+        }));
+        Ok(())
+    }
 
     fn backend() -> Backend {
         Backend {
