@@ -17,10 +17,106 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
+    io::{AsyncRead, AsyncReadExt},
     net::TcpListener,
     process::{Child, Command},
     time::sleep,
 };
+
+// Native backend output may contain private file paths and model metadata.
+// Retain only the whitelisted offload counters, never the raw output.
+#[derive(Default)]
+struct NativeOffload {
+    layers: Option<u32>,
+    total_layers: Option<u32>,
+}
+
+impl NativeOffload {
+    fn observe(&mut self, line: &[u8]) {
+        let Ok(text) = std::str::from_utf8(line) else {
+            return;
+        };
+        let Some(rest) = text.split("offloaded ").nth(1) else {
+            return;
+        };
+        let Some(numbers) = rest.split(" layers to GPU").next() else {
+            return;
+        };
+        if !rest.contains(" layers to GPU") {
+            return;
+        }
+        let Some((layers, total)) = numbers.split_once('/') else {
+            return;
+        };
+        let (Ok(layers), Ok(total)) = (layers.parse::<u32>(), total.parse::<u32>()) else {
+            return;
+        };
+        if total == 0 || layers > total {
+            return;
+        }
+        if self.layers.is_none_or(|current| layers > current) {
+            self.layers = Some(layers);
+            self.total_layers = Some(total);
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        if self
+            .layers
+            .is_none_or(|count| other.layers.is_some_and(|n| n > count))
+        {
+            self.layers = other.layers;
+            self.total_layers = other.total_layers;
+        }
+    }
+
+    fn receipt(&self) -> Value {
+        json!({
+            "source": "owned_native_backend_startup_log",
+            "offloaded_layers": self.layers,
+            "total_layers": self.total_layers,
+            "positive_gpu_offload_reported": self.layers.is_some_and(|n| n > 0),
+            "note": "Counters parsed from the selected owned native process output. Native log evidence is not independent GPU allocation, utilisation or per-kernel execution telemetry. Raw log lines were discarded."
+        })
+    }
+}
+
+/// Drain every byte, including oversized/untrusted log lines, without retaining
+/// arbitrary native output in memory or in acceptance receipts.
+async fn capture_native_output<R: AsyncRead + Unpin>(
+    mut input: R,
+) -> std::io::Result<NativeOffload> {
+    let mut capture = NativeOffload::default();
+    let mut buffer = [0_u8; 8192];
+    let mut line = Vec::with_capacity(256);
+    let mut overlong = false;
+    loop {
+        let count = input.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        for &byte in &buffer[..count] {
+            if byte == b'\n' {
+                if !overlong {
+                    capture.observe(&line);
+                }
+                line.clear();
+                overlong = false;
+            } else if !overlong {
+                if line.len() < 4096 {
+                    line.push(byte);
+                } else {
+                    overlong = true;
+                    line.clear();
+                }
+            }
+        }
+    }
+    if !overlong {
+        capture.observe(&line);
+    }
+    Ok(capture)
+}
 
 #[derive(Debug, Clone)]
 pub struct Backend {
@@ -289,6 +385,7 @@ pub struct SmokeOptions {
     pub gpu_headroom_mib: u64,
     pub runs: u8,
     pub streaming: bool,
+    pub require_gpu_evidence: bool,
 }
 
 /// The owned native process must advertise the caller's selected model ID.
@@ -317,6 +414,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         gpu_headroom_mib,
         runs,
         streaming,
+        require_gpu_evidence,
     } = options;
     ensure!(
         (1..=4096).contains(&max_model_mib),
@@ -344,6 +442,10 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
 
     // Check model metadata and native backend compatibility before reserving ports.
     let (mut backend, evidence) = requested.preflight().await?;
+    ensure!(
+        !require_gpu_evidence || (backend.device.is_some() && backend.gpu_layers > 0),
+        "strict GPU evidence requires an explicitly selected GPU and positive layer count"
+    );
     let model_bytes = fs::metadata(&backend.model)?.len();
     ensure!(
         model_bytes <= max_model_mib.saturating_mul(1024 * 1024),
@@ -371,12 +473,23 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     let router = proxy::router(&config)?;
     let mut command = Command::new(&backend.server);
     configure_child_command(&mut command);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.args(smoke_arguments(&backend, &model_id)?);
     drop(reservation);
 
     let mut child = command
         .spawn()
         .context("cannot spawn selected inference backend")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("cannot capture native stdout")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("cannot capture native stderr")?;
+    let stdout_capture = tokio::spawn(capture_native_output(stdout));
+    let stderr_capture = tokio::spawn(capture_native_output(stderr));
     let containment = match contain_child(&child) {
         Ok(value) => value,
         Err(error) => {
@@ -400,6 +513,25 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         return Err(error);
     }
     let load_ms = start.elapsed().as_secs_f64() * 1000.0;
+    // Query WDDM only for this owned child, after native model readiness.
+    // Native model memory planning is not equivalent to actual GPU allocation.
+    #[cfg(windows)]
+    let gpu_process_memory_mib: Option<u64> = if backend.device.is_some() {
+        match child.id() {
+            Some(pid) => {
+                tokio::task::spawn_blocking(move || crate::windows_gpu::largest_dedicated_mib(pid))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let gpu_process_memory_mib: Option<u64> = None;
     let options = BenchOptions {
         direct: format!("http://127.0.0.1:{}", backend.port),
         gateway: format!("http://127.0.0.1:{gateway_port}"),
@@ -434,6 +566,14 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     let _ = child.start_kill();
     let _ = child.wait().await;
     drop(containment);
+    let mut offload = stdout_capture
+        .await
+        .context("native stdout collector failed")??;
+    offload.merge(
+        stderr_capture
+            .await
+            .context("native stderr collector failed")??,
+    );
     let mut report = result?;
     report["schema"] = json!("twarok.managed_smoke.v1");
     report["model_bytes"] = json!(model_bytes);
@@ -442,11 +582,25 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     report["gpu_preflight"] = gpu_gate;
     report["peak_child_rss_kib"] = json!(peak_child_rss_kib);
     report["native_process_stopped"] = json!(true);
+    report["native_gpu_offload"] = offload.receipt();
+    report["gpu_process_memory"] = json!({
+        "source": if cfg!(windows) { "windows_wddm_pdh_owned_process" } else { "not_available" },
+        "largest_adapter_dedicated_mib": gpu_process_memory_mib,
+        "positive_gpu_allocation_measured": gpu_process_memory_mib.is_some_and(|mib| mib >= 256),
+        "note": "OS counter for dedicated GPU memory allocated to the owned process; not independent proof that every layer or kernel executed on the selected adapter. Adapter identity is not attested by this counter."
+    });
     report["note"] = json!("Opt-in owned local backend smoke; optional backend timing and owned-child peak RSS are recorded. Neither is GPU usage proof. No source paths, model IDs, output or endpoints recorded.");
     ensure!(
         report["all_output_pairs_match"] == json!(true),
         "direct and gateway generated different output"
     );
+    if require_gpu_evidence {
+        ensure!(
+            report["native_gpu_offload"]["positive_gpu_offload_reported"] == true
+                || report["gpu_process_memory"]["positive_gpu_allocation_measured"] == true,
+            "strict GPU evidence gate failed: no native layer-offload report or measured owned-process GPU allocation"
+        );
+    }
     Ok(report)
 }
 
@@ -828,6 +982,55 @@ fn linux_pid_for_socket(inode: &str) -> Option<u32> {
 mod tests {
     use super::*;
     use std::path::Path;
+    use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn parses_only_valid_native_layer_offload_counters() {
+        let mut proof = NativeOffload::default();
+        proof.observe(b"llama_model_load_tensors: offloaded 34/34 layers to GPU");
+        assert_eq!(proof.layers, Some(34));
+        assert_eq!(proof.total_layers, Some(34));
+        proof.observe(b"offloaded 99/34 layers to GPU");
+        proof.observe(b"offloaded 34/34 layers to CPU");
+        proof.observe(b"offloaded secret/34 layers to GPU");
+        assert_eq!(proof.layers, Some(34));
+        assert_eq!(proof.receipt()["positive_gpu_offload_reported"], true);
+        let receipt = proof.receipt().to_string();
+        assert!(!receipt.contains("llama_model_load_tensors"));
+        assert!(!receipt.contains("secret"));
+
+        let mut empty = NativeOffload::default();
+        empty.observe(b"offloaded 0/34 layers to GPU");
+        assert_eq!(empty.receipt()["positive_gpu_offload_reported"], false);
+        empty.merge(proof);
+        assert_eq!(empty.layers, Some(34));
+    }
+
+    #[tokio::test]
+    async fn native_log_collector_handles_fragments_and_discards_private_lines() {
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let capture = tokio::spawn(capture_native_output(reader));
+        writer
+            .write_all(b"private model path: Z:/secret.gguf\n")
+            .await
+            .unwrap();
+        writer
+            .write_all(b"llama_model_load_tensors: offloaded 33/")
+            .await
+            .unwrap();
+        writer.write_all(b"34 layers to GPU\n").await.unwrap();
+        writer.write_all(&vec![b'X'; 10_000]).await.unwrap();
+        writer
+            .write_all(b"\noffloaded 34/34 layers to GPU\n")
+            .await
+            .unwrap();
+        drop(writer);
+        let report = capture.await.unwrap().unwrap().receipt();
+        assert_eq!(report["offloaded_layers"], 34);
+        assert_eq!(report["total_layers"], 34);
+        assert_eq!(report["positive_gpu_offload_reported"], true);
+        assert!(!report.to_string().contains("secret.gguf"));
+    }
 
     #[test]
     fn smoke_supplies_explicit_alias_without_changing_managed_backend() -> Result<()> {
@@ -880,6 +1083,7 @@ mod tests {
                     gpu_headroom_mib: 1024,
                     runs,
                     streaming: false,
+                    require_gpu_evidence: false,
                 },
             )
             .await;
@@ -895,6 +1099,7 @@ mod tests {
                 gpu_headroom_mib: 1024,
                 runs: 1,
                 streaming: false,
+                require_gpu_evidence: false,
             }
         )
         .await

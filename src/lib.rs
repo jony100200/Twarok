@@ -5,3 +5,5 @@ pub mod gguf;
 pub mod grant;
 pub mod probe;
 pub mod proxy;
+#[cfg(windows)]
+pub(crate) mod windows_gpu;

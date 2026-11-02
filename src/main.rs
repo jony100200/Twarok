@@ -108,6 +108,9 @@ enum Command {
         runs: u8,
         #[arg(long, default_value_t = true)]
         streaming: bool,
+        /// Require native GPU-layer log evidence or owned-process GPU allocation.
+        #[arg(long, default_value_t = false)]
+        require_gpu_evidence: bool,
         #[arg(long)]
         execute: bool,
     },
@@ -282,6 +285,7 @@ async fn main() -> Result<()> {
             gpu_headroom_mib,
             runs,
             streaming,
+            require_gpu_evidence,
             execute,
         } => {
             anyhow::ensure!(
@@ -299,6 +303,7 @@ async fn main() -> Result<()> {
                     gpu_headroom_mib,
                     runs,
                     streaming,
+                    require_gpu_evidence,
                 },
             )
             .await?;
