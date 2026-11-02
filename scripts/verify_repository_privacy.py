@@ -2,6 +2,7 @@
 """Reject machine-local files and personal paths from tracked Twarok sources."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -20,6 +21,10 @@ PRIVATE_DIRS = frozenset({
 })
 PRIVATE_SUFFIXES = (".pem", ".p12", ".pfx", ".jks", ".keystore")
 PUBLIC_GUIDES = ("README.md", "engine/README.md")
+# Exact pinned public npm configuration (no registry URL or credentials).
+# All other .npmrc files remain forbidden.
+PINNED_NATIVE_NPMRC = "engine/native/tools/ui/.npmrc"
+PINNED_NATIVE_NPMRC_SHA = "0a690322a452d2da8990615bc9823cda6cd055c9"
 WINDOWS_ABSOLUTE = re.compile(r"(?<![a-zA-Z0-9_])[a-zA-Z]:[\\/]")
 HOME_ABSOLUTE = re.compile(r"(?<![\w/])/(?:home|Users)/[^\s/<>]+")
 PRIVATE_LAN = re.compile(
@@ -56,6 +61,20 @@ def guide_findings(text: str) -> list[str]:
     ) if pattern.search(text)]
 
 
+def approved_native_npmrc(root: Path, path: str) -> bool:
+    if path != PINNED_NATIVE_NPMRC:
+        return False
+    try:
+        content = (root / path).read_bytes()
+    except OSError:
+        return False
+    for payload in (content, content.replace(b"\r\n", b"\n")):
+        digest = hashlib.sha1(b"blob " + str(len(payload)).encode() + b"\0" + payload).hexdigest()
+        if digest == PINNED_NATIVE_NPMRC_SHA:
+            return True
+    return False
+
+
 def tracked_paths(root: Path) -> list[str]:
     result = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z"],
@@ -65,7 +84,10 @@ def tracked_paths(root: Path) -> list[str]:
 
 
 def verify(root: Path = ROOT) -> list[str]:
-    failures = [f"tracked_private_path:{path}" for path in tracked_paths(root) if private_path(path)]
+    failures = [
+        f"tracked_private_path:{path}" for path in tracked_paths(root)
+        if private_path(path) and not approved_native_npmrc(root, path)
+    ]
     for rel in PUBLIC_GUIDES:
         guide = root / rel
         if guide.is_file():

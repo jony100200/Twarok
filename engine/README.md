@@ -6,20 +6,22 @@ or a replacement for Ongon's model orchestration.
 
 ## Migration status
 
-The source parity lock, [`source-lock.json`](source-lock.json), now records the **3,492 pinned native source/build files** from the original KS fork, across CPU, CUDA, Vulkan and SYCL paths. It intentionally excludes original development documentation, media, model/vocabulary fixtures and machine configuration. Exactly **43** of those locked source files are physically present in Twarok today. A lock entry is proof of inventory only; it is not the imported file content.
+The source parity lock, [`source-lock.json`](source-lock.json), records **3,492 pinned
+native source/build files** from the maintained KS llama.cpp fork, across CPU,
+CUDA, Vulkan and SYCL paths. All 3,492 are present in `native/`, pinned to
+`f701afc74121816cf31f424c0f76f2b069cbc824`, preserving their original
+relative paths. The manifest independently verifies 3,490 original Git blobs
+and exactly two hash-pinned privacy-only substitutions.
 
-The first audited source slice contains **43 files** from the maintained llama.cpp
-fork, pinned to `f701afc74121816cf31f424c0f76f2b069cbc824`. It brings the
-KS-specific memory planner, multi-GPU policy, expert cache, KV policies, speculative
-selector, tensor taxonomy, BlobPager, MoE cache, decision API, server disk cache,
-checkpoint IO and corresponding tests, preserving their native source paths.
-The source manifest records the original blob identifiers and two small privacy
-sanitisations.
+The import includes the KS planner, multi-GPU policy, expert cache, KV policies,
+speculative selector, BlobPager, MoE cache, server cache, checkpoint IO and tests.
+The source/digest gate passed. A local Windows MSVC CPU-only `llama-server`
+build and all nine model-free KS regressions also passed. Twarok's Rust host
+passes its model-free acceptance checks independently.
 
-**The native tree is incomplete and must not be advertised or compiled as a finished
-engine yet.** Core source dependencies, complete CMake build inputs, other backends and
-runtime assets still require a separate source-only import and audit. Twarok's existing
-Rust host continues to work independently. No GPU inference was run during this import.
+Native builds for additional platforms, real-model output equivalence, Intel
+SYCL, CUDA and Vulkan execution remain **unverified**. Source parity and a
+working CPU compiler do not establish inference speed or model correctness.
 
 ## Target structure
 
@@ -84,10 +86,12 @@ drive, CPU/GPU, local model, or existing native-server installation is required.
 First audit a full source snapshot against its pinned commit; this is read-only:
 
 ```sh
-python scripts/import_native_engine.py --remote GIT_SOURCE_URL --revision f701afc74121816cf31f424c0f76f2b069cbc824
+python scripts/import_native_engine.py --source PATH_TO_LOCAL_KS_CLONE --revision f701afc74121816cf31f424c0f76f2b069cbc824
 ```
 
-When the privacy review and diff are accepted, repeat with `--apply` in a clean
+An authenticated `--remote GIT_SOURCE_URL` is also supported where no local
+checkout exists. When the privacy review and diff are accepted, repeat with
+`--apply` in a clean
 checkout. The importer permits only native build/source paths, skips binary model
 fixtures, preserves the two audited privacy overrides, checks input size and
 path traversal, and replaces the staged native directory without mixing
@@ -100,8 +104,9 @@ python -m unittest discover -s scripts -p "test_*.py"
 
 The hosted verification workflow checks source identity and model-free Rust
 acceptance on clean runners. Native CMake CPU compilation is gated on complete
-source parity; even a passing build will not establish model-output correctness,
-Intel SYCL performance, or GPU compatibility.
+source parity; a Windows MSVC CPU-only build and nine model-free KS regressions
+have passed locally. This does not establish model-output correctness, Intel
+SYCL performance, or GPU compatibility.
 
 The completed distribution will be built from version-pinned, platform-specific
 source and packaged with checksums. Neither the source tree nor build scripts will

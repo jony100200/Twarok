@@ -34,13 +34,15 @@ Twarok **serves inference**; [Ongon](https://github.com/jony100200/Kolpona/tree/
 
 Twarok has a locked inventory of **3,492 native source/build files** from the
 maintained KS fork, including CPU, SYCL, CUDA and Vulkan backends. It is recorded
-in [`engine/source-lock.json`](engine/source-lock.json). **Only the initial 43
-source files are currently imported** into [`engine/native/`](engine/native/).
-The current import and two audited privacy-only differences are recorded in
+in [`engine/source-lock.json`](engine/source-lock.json). **All 3,492 pinned
+source files are imported** into [`engine/native/`](engine/native/).
+Independent verification confirms 3,490 original source blobs and the two
+approved privacy replacements, recorded in
 [`engine/source-manifest.json`](engine/source-manifest.json).
 
-The lock is *not* source parity: full native source, Linux CPU compilation, Windows
-builds and actual model-output parity are separate acceptance gates.
+The full source integrity and Windows CPU `llama-server` build gates have passed,
+along with nine model-free KS regressions. Linux builds from Twarok and actual
+model-output / GPU parity remain separate acceptance gates.
 
 The source integrity check and import safety tests run without models, GPU access,
 user-specific paths or live services:
@@ -194,7 +196,7 @@ The current implementation passed **46 model-free tests on Windows** (34 library
 
 ```text
 assets/brand/    Approved Twarok banner and transparent emblem
-engine/native/    Pinned native inference source (partial; not yet buildable)
+engine/native/    Complete pinned KS inference source (Windows CPU build verified)
 engine/          Source provenance and integrity manifest
 scripts/         Portable source import and integrity checks
 .github/workflows/ Hosted source and Rust verification

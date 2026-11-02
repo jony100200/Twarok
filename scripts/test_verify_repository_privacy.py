@@ -2,12 +2,28 @@
 import unittest
 from pathlib import Path
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_repository_privacy import private_path, guide_findings
+from verify_repository_privacy import (
+    PINNED_NATIVE_NPMRC, ROOT, approved_native_npmrc,
+    private_path, guide_findings,
+)
 
 
 class RepositoryPrivacyTests(unittest.TestCase):
+    def test_only_exact_pinned_native_npmrc_is_exempt(self):
+        self.assertTrue(private_path(PINNED_NATIVE_NPMRC))
+        if (ROOT / PINNED_NATIVE_NPMRC).is_file():
+            self.assertTrue(approved_native_npmrc(ROOT, PINNED_NATIVE_NPMRC))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / PINNED_NATIVE_NPMRC
+            target.parent.mkdir(parents=True)
+            target.write_text("engine-strict=true\n_authToken=unsafe\n")
+            self.assertFalse(approved_native_npmrc(root, PINNED_NATIVE_NPMRC))
+            self.assertFalse(approved_native_npmrc(root, "other/.npmrc"))
+
     def test_rejects_private_local_files(self):
         for path in (
             "UpStream/.claude/settings.local.json", "settings.local.json", ".env",
