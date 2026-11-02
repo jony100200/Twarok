@@ -23,6 +23,7 @@ class BundleTests(unittest.TestCase):
         self.host.write_bytes(b"MZ" + bytes(range(16)))
         (self.native / "llama-server.exe").write_bytes(b"MZ-LLAMA-SERVER")
         (self.native / "ggml.dll").write_bytes(b"MZ-GGML")
+        (self.native / "llama-common.dll").write_bytes(b"MZ-COMMON")
         (self.native / "libggml-cpu.dll").write_bytes(b"MZ-CPU")
         (self.native / "private.gguf").write_bytes(b"DO_NOT_PACKAGE")
         (self.native / "secret.env").write_bytes(b"DO_NOT_PACKAGE")
@@ -36,7 +37,7 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(
             set(items),
             {"bin/twarok.exe", "bin/llama-server.exe", "bin/ggml.dll",
-             "bin/libggml-cpu.dll", "MANIFEST.json", "README.txt"},
+             "bin/llama-common.dll", "bin/libggml-cpu.dll", "MANIFEST.json", "README.txt"},
         )
         archive = self.root / "release.zip"
         first = write_bundle(items, archive)

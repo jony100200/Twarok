@@ -22,7 +22,7 @@ EPOCH = (1980, 1, 1, 0, 0, 0)
 MAX_BINARY_SIZE = 256 * 1024 * 1024
 MAX_ARCHIVE_UNCOMPRESSED = 768 * 1024 * 1024
 LIBRARY_NAME = re.compile(
-    r"^(?:lib)?(?:ggml(?:[-_][a-z0-9_-]+)?|llama|mtmd)(?:\.so(?:\.\d+)*|\.dll|\.dylib)$",
+    r"^(?:lib)?(?:ggml|llama|mtmd)(?:[-_][a-z0-9_-]+)?(?:\.so(?:\.\d+)*|\.dll|\.dylib)$",
     re.IGNORECASE,
 )
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
