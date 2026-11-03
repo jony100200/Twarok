@@ -30,6 +30,44 @@ use tokio::{
 struct NativeOffload {
     layers: Option<u32>,
     total_layers: Option<u32>,
+    moe_cache_allocated_mib: Option<f64>,
+}
+
+fn critical_owned_memory(reading: &Value) -> Option<&'static str> {
+    let Some(ram) = reading["physical_available_mib"].as_u64() else {
+        return Some("physical RAM availability cannot be measured");
+    };
+    if ram < 4096 {
+        return Some("physical RAM fell below the 4 GiB safety floor");
+    }
+    if reading["os"] == "windows" {
+        let Some(headroom) = reading["commit_headroom_mib"].as_u64() else {
+            return Some("Windows commit headroom cannot be measured");
+        };
+        if headroom < 3072 {
+            return Some("Windows commit headroom fell below the 3 GiB safety floor");
+        }
+    } else if reading["os"] == "linux"
+        && reading["linux_memory_psi"]["full_avg10_percent"]
+            .as_f64()
+            .is_some_and(|pct| pct >= 5.0)
+    {
+        return Some("Linux memory PSI full stalls exceeded 5%");
+    }
+    None
+}
+
+// Monitor only a newly spawned, explicitly owned MoE-cache smoke process.
+// Returning an error triggers the existing child cleanup path. Other model
+// processes are never searched for, adopted, stopped or reconfigured.
+async fn watch_owned_moe_memory() -> Result<()> {
+    loop {
+        sleep(Duration::from_secs(2)).await;
+        let reading = tokio::task::spawn_blocking(|| crate::memory::observe(200)).await??;
+        if let Some(reason) = critical_owned_memory(&reading) {
+            bail!("stopping owned MoE smoke: {reason}");
+        }
+    }
 }
 
 impl NativeOffload {
@@ -37,6 +75,20 @@ impl NativeOffload {
         let Ok(text) = std::str::from_utf8(line) else {
             return;
         };
+        // Native cache startup emits only numeric totals and backend buffer
+        // names. Retain the number, never arbitrary log lines or model paths.
+        if let Some(rest) = text.split("MoE cache size = ").nth(1) {
+            if let Some(value) = rest
+                .split(" MiB")
+                .next()
+                .and_then(|n| n.trim().parse::<f64>().ok())
+            {
+                if value.is_finite() && (0.0..=65536.0).contains(&value) {
+                    self.moe_cache_allocated_mib =
+                        Some(self.moe_cache_allocated_mib.unwrap_or(0.0) + value);
+                }
+            }
+        }
         let Some(rest) = text.split("offloaded ").nth(1) else {
             return;
         };
@@ -62,6 +114,12 @@ impl NativeOffload {
     }
 
     fn merge(&mut self, other: Self) {
+        self.moe_cache_allocated_mib =
+            match (self.moe_cache_allocated_mib, other.moe_cache_allocated_mib) {
+                (Some(a), Some(b)) => Some(a + b),
+                (Some(v), None) | (None, Some(v)) => Some(v),
+                (None, None) => None,
+            };
         if self
             .layers
             .is_none_or(|count| other.layers.is_some_and(|n| n > count))
@@ -77,6 +135,8 @@ impl NativeOffload {
             "offloaded_layers": self.layers,
             "total_layers": self.total_layers,
             "positive_gpu_offload_reported": self.layers.is_some_and(|n| n > 0),
+            "moe_cache_allocated_mib": self.moe_cache_allocated_mib,
+            "positive_moe_cache_allocation_reported": self.moe_cache_allocated_mib.is_some_and(|n| n > 0.0),
             "note": "Counters parsed from the selected owned native process output. Native log evidence is not independent GPU allocation, utilisation or per-kernel execution telemetry. Raw log lines were discarded."
         })
     }
@@ -284,7 +344,11 @@ pub async fn managed(
         }
     };
 
-    if let Err(error) = wait_ready(&mut child, backend.port, startup_seconds).await {
+    let ready = tokio::select! {
+        result = wait_ready(&mut child, backend.port, startup_seconds) => result,
+        result = watch_owned_moe_memory(), if memory_profile.native_moe_cache() => result,
+    };
+    if let Err(error) = ready {
         let _ = child.start_kill();
         let _ = child.wait().await;
         drop(containment);
@@ -653,6 +717,9 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         _ = tokio::signal::ctrl_c() => {
             Err(anyhow::anyhow!("smoke test interrupted"))
         }
+        pressure = watch_owned_moe_memory(), if memory_profile.native_moe_cache() => {
+            pressure.and(Err(anyhow::anyhow!("owned MoE smoke memory monitor exited unexpectedly")))
+        }
     };
 
     let child_memory = child_memory_stats(&child);
@@ -705,6 +772,12 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
             report["native_gpu_offload"]["positive_gpu_offload_reported"] == true
                 || report["gpu_process_memory"]["positive_gpu_allocation_measured"] == true,
             "strict GPU evidence gate failed: no native layer-offload report or measured owned-process GPU allocation"
+        );
+    }
+    if memory_profile.native_moe_cache() {
+        ensure!(
+            report["native_gpu_offload"]["positive_moe_cache_allocation_reported"] == true,
+            "MoE cache smoke refused success: native backend did not report a positive GPU expert-cache allocation"
         );
     }
     Ok(report)
@@ -1091,6 +1164,34 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     #[test]
+    fn owned_moe_watchdog_checks_ram_and_commit_not_pagefile_usage() {
+        assert_eq!(
+            critical_owned_memory(&json!({
+                "os":"windows", "physical_available_mib":8000, "commit_headroom_mib":9000
+            })),
+            None
+        );
+        assert!(critical_owned_memory(&json!({
+            "os":"windows", "physical_available_mib":4000, "commit_headroom_mib":3071
+        }))
+        .is_some());
+        assert!(critical_owned_memory(&json!({
+            "os":"windows", "physical_available_mib":4095, "commit_headroom_mib":10000
+        }))
+        .is_some());
+        assert!(critical_owned_memory(&json!({
+            "os":"windows", "physical_available_mib":12000
+        }))
+        .is_some());
+        assert!(critical_owned_memory(&json!({"os":"windows"})).is_some());
+        assert!(critical_owned_memory(&json!({
+            "os":"linux", "physical_available_mib":9000,
+            "linux_memory_psi":{"full_avg10_percent":5.1}
+        }))
+        .is_some());
+    }
+
+    #[test]
     fn parses_only_valid_native_layer_offload_counters() {
         let mut proof = NativeOffload::default();
         proof.observe(b"llama_model_load_tensors: offloaded 34/34 layers to GPU");
@@ -1110,6 +1211,24 @@ mod tests {
         assert_eq!(empty.receipt()["positive_gpu_offload_reported"], false);
         empty.merge(proof);
         assert_eq!(empty.layers, Some(34));
+    }
+
+    #[test]
+    fn parses_native_moe_cache_allocation_without_leaking_log_text() {
+        let mut capture = NativeOffload::default();
+        capture.observe(b"llama_moe_cache::impl: Vulkan0 MoE cache size =  512.00 MiB for 4096.00 MiB of host experts");
+        capture.observe(b"llama_moe_cache::impl: Vulkan1 MoE cache size =  256.50 MiB for 2048.00 MiB of host experts");
+        capture.observe(b"MoE cache size = NaN MiB");
+        capture.observe(b"MoE cache size = -12 MiB");
+        capture.observe(b"private file name: /untrusted/model.gguf");
+        let receipt = capture.receipt();
+        assert_eq!(receipt["positive_moe_cache_allocation_reported"], true);
+        assert_eq!(receipt["moe_cache_allocated_mib"], 768.5);
+        assert!(!receipt.to_string().contains("model.gguf"));
+        let mut other = NativeOffload::default();
+        other.observe(b"MoE cache size = 1.25 MiB");
+        capture.merge(other);
+        assert_eq!(capture.receipt()["moe_cache_allocated_mib"], 769.75);
     }
 
     #[tokio::test]

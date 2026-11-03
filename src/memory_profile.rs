@@ -13,6 +13,11 @@ const MAX_STAGING_MIB: u64 = 4096;
 const COMMIT_RESERVE_MIB: u64 = 3072;
 const VRAM_RESERVE_MIB: u64 = 1024;
 const MIN_GPU_WORK_MIB: u64 = 512;
+// Keep room for dense layers, KV, graph buffers and driver overhead before
+// giving any of the *currently free* GPU memory to an optional expert cache.
+const MOE_CACHE_GPU_FLOOR_MIB: u64 = 6144;
+const MOE_CACHE_MIN_MIB: u64 = 256;
+const MOE_CACHE_MAX_MIB: u64 = 2048;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum MemoryProfile {
@@ -24,6 +29,8 @@ pub enum MemoryProfile {
     SsdVramNoHost,
     /// SSD-mapped weights with native automatic GPU/CPU fit for oversized GGUFs.
     SsdVramTiered,
+    /// CPU-backed MoE experts with a bounded, native adaptive GPU hot-expert cache.
+    SsdVramMoeCache,
 }
 
 impl MemoryProfile {
@@ -40,7 +47,35 @@ impl MemoryProfile {
     }
 
     pub fn native_auto_fit(self) -> bool {
-        self == Self::SsdVramTiered
+        matches!(self, Self::SsdVramTiered | Self::SsdVramMoeCache)
+    }
+
+    pub fn native_moe_cache(self) -> bool {
+        self == Self::SsdVramMoeCache
+    }
+
+    fn moe_cache_budget_mib(free_mib: u64) -> Option<u64> {
+        let budget = free_mib.saturating_sub(MOE_CACHE_GPU_FLOOR_MIB) / 4;
+        (budget >= MOE_CACHE_MIN_MIB).then(|| budget.min(MOE_CACHE_MAX_MIB))
+    }
+
+    fn moe_metadata(evidence: &Value) -> Result<(u64, u64)> {
+        let meta = evidence["model"]["metadata"]
+            .as_object()
+            .context("MoE profile requires GGUF model metadata")?;
+        let count = |suffix: &str| {
+            meta.iter()
+                .find(|(key, _)| key.ends_with(suffix))
+                .and_then(|(_, value)| value.as_u64())
+        };
+        let total = count(".expert_count").context("MoE profile requires GGUF expert_count")?;
+        let active =
+            count(".expert_used_count").context("MoE profile requires GGUF expert_used_count")?;
+        ensure!(
+            total > 1 && active > 0 && active < total && total <= 4096,
+            "MoE profile requires valid sparse expert metadata"
+        );
+        Ok((total, active))
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -48,6 +83,7 @@ impl MemoryProfile {
             Self::SsdVram => "ssd-vram",
             Self::SsdVramNoHost => "ssd-vram-no-host",
             Self::SsdVramTiered => "ssd-vram-tiered",
+            Self::SsdVramMoeCache => "ssd-vram-moe-cache",
         }
     }
 
@@ -78,7 +114,29 @@ impl MemoryProfile {
                 ("--fit-target", Some("1024"), "native_fit"),
             ]);
         }
+        if self.native_moe_cache() {
+            flags.push(("--cpu-moe", None, "cpu_moe"));
+        }
         flags
+    }
+
+    fn launch_args(self, moe_cache_mib: Option<u64>) -> Vec<OsString> {
+        let mut args: Vec<OsString> = self
+            .flags()
+            .into_iter()
+            .flat_map(|(flag, value, _)| {
+                std::iter::once(OsString::from(flag)).chain(value.map(OsString::from))
+            })
+            .collect();
+        if self.native_moe_cache() {
+            if let Some(mib) = moe_cache_mib {
+                args.extend([
+                    OsString::from("--moe-cache-mib"),
+                    OsString::from(mib.to_string()),
+                ]);
+            }
+        }
+        args
     }
 
     /// The native process is still the only actor that allocates VRAM.
@@ -98,6 +156,16 @@ impl MemoryProfile {
                 "selected native backend does not advertise required profile flag {flag}"
             );
         }
+        let (moe_experts, moe_active) = if self.native_moe_cache() {
+            ensure!(
+                evidence["backend"]["capabilities"]["moe_cache_mib"] == true,
+                "selected native backend does not advertise --moe-cache-mib"
+            );
+            let (total, active) = Self::moe_metadata(evidence)?;
+            (Some(total), Some(active))
+        } else {
+            (None, None)
+        };
         if self.native_auto_fit() {
             ensure!(
                 evidence["gpu_layers"].as_u64() == Some(0),
@@ -132,17 +200,18 @@ impl MemoryProfile {
             free >= gpu_minimum,
             "selected native GPU has insufficient free VRAM for the requested memory profile"
         );
+        let moe_cache_mib = if self.native_moe_cache() {
+            Some(Self::moe_cache_budget_mib(free)
+                .context("MoE cache refused: selected GPU has insufficient spare VRAM for a safe cache budget")?)
+        } else {
+            None
+        };
 
         let pressure = crate::memory::observe(200)?;
         Self::validate_pressure_for_profile(&pressure, model_mib, self)?;
+        let args = self.launch_args(moe_cache_mib);
         Ok(ProfileLaunch {
-            args: self
-                .flags()
-                .into_iter()
-                .flat_map(|(flag, value, _)| {
-                    std::iter::once(OsString::from(flag)).chain(value.map(OsString::from))
-                })
-                .collect(),
+            args,
             receipt: json!({
                 "schema": "twarok.ssd_vram_preflight.v1",
                 "memory_profile": self.name(),
@@ -154,6 +223,10 @@ impl MemoryProfile {
                 "model_larger_than_gpu_weight_budget": model_mib > free.saturating_sub(VRAM_RESERVE_MIB),
                 "native_auto_fit_requested": self.native_auto_fit(),
                 "native_gpu_layer_count_unset": self.native_auto_fit(),
+                "native_moe_cache_requested": self.native_moe_cache(),
+                "native_moe_cache_budget_mib": moe_cache_mib,
+                "moe_expert_count": moe_experts,
+                "moe_experts_per_token": moe_active,
                 "physical_available_mib_before_launch": pressure["physical_available_mib"],
                 "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
                 "ram_reserve_mib": RAM_RESERVE_MIB,
@@ -162,7 +235,7 @@ impl MemoryProfile {
                 "model_bytes": model_bytes,
                 "model_location_attested_ssd": false,
                 "gpu_allocations_attested": false,
-                "note": "Mmap permits file-backed weight pages, not GPU-like SSD speed. Tiered mode leaves GPU layer count unset and requests native --fit; the native engine alone chooses actual placement and may still OOM or page heavily. The GPU weight budget is an upper bound from a momentary inventory, not predicted residency. SSD location, GPU allocation, performance and inference correctness are NOT attested. No live model or other process is changed by this preflight."
+                "note": "Mmap permits file-backed weight pages, not GPU-like SSD speed. Tiered modes leave GPU layer count unset and request native --fit. MoE-cache mode additionally keeps expert weights in host-backed storage and requests an existing native SLRU GPU cache sized conservatively from available VRAM. The native engine controls allocation, replacement and GPU/CPU execution; the selected model may still OOM or page heavily. Cache hit rate, SSD storage type, GPU allocations, performance and inference correctness are NOT attested by this preflight. No live model or other process is changed."
             }),
         })
     }
@@ -218,6 +291,80 @@ pub struct ProfileLaunch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_cache_budget_reserves_gpu_and_caps_size() {
+        assert_eq!(MemoryProfile::moe_cache_budget_mib(6_144), None);
+        assert_eq!(MemoryProfile::moe_cache_budget_mib(7_167), None);
+        assert_eq!(MemoryProfile::moe_cache_budget_mib(7_168), Some(256));
+        assert_eq!(MemoryProfile::moe_cache_budget_mib(10_240), Some(1024));
+        assert_eq!(MemoryProfile::moe_cache_budget_mib(23_613), Some(2048));
+        assert_eq!(MemoryProfile::moe_cache_budget_mib(100_000), Some(2048));
+        assert!(MemoryProfile::SsdVramMoeCache.native_auto_fit());
+        assert!(MemoryProfile::SsdVramMoeCache.native_moe_cache());
+        assert!(MemoryProfile::SsdVramMoeCache
+            .flags()
+            .contains(&("--cpu-moe", None, "cpu_moe")));
+        assert!(!MemoryProfile::SsdVramTiered.native_moe_cache());
+        let args = MemoryProfile::SsdVramMoeCache.launch_args(Some(1024));
+        assert!(args
+            .windows(2)
+            .any(|pair| { pair[0] == "--moe-cache-mib" && pair[1] == "1024" }));
+        assert!(args.iter().any(|arg| arg == "--cpu-moe"));
+        assert!(args
+            .windows(2)
+            .any(|pair| { pair[0] == "--fit" && pair[1] == "on" }));
+        assert!(!MemoryProfile::SsdVramTiered
+            .launch_args(Some(1024))
+            .iter()
+            .any(|arg| arg == "--moe-cache-mib"));
+    }
+
+    #[test]
+    fn sparse_gguf_metadata_is_mandatory() {
+        let mut evidence = supported();
+        assert_eq!(MemoryProfile::moe_metadata(&evidence).unwrap(), (256, 8));
+        evidence["model"]["metadata"] = json!({"general.architecture":"llama"});
+        assert!(MemoryProfile::moe_metadata(&evidence).is_err());
+        evidence = supported();
+        evidence["model"]["metadata"]["qwen3moe.expert_used_count"] = json!(256);
+        assert!(MemoryProfile::moe_metadata(&evidence).is_err());
+    }
+
+    #[tokio::test]
+    async fn moe_cache_fails_closed_on_capabilities_layers_and_vram() {
+        let mut evidence = supported();
+        evidence["gpu_layers"] = json!(0);
+        evidence["backend"]["capabilities"]["moe_cache_mib"] = json!(false);
+        assert!(MemoryProfile::SsdVramMoeCache
+            .prepare(&evidence, 12_000 * MIB)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("--moe-cache-mib"));
+        evidence["backend"]["capabilities"]["moe_cache_mib"] = json!(true);
+        evidence["backend"]["capabilities"]["cpu_moe"] = json!(false);
+        assert!(MemoryProfile::SsdVramMoeCache
+            .prepare(&evidence, 12_000 * MIB)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("--cpu-moe"));
+        evidence["backend"]["capabilities"]["cpu_moe"] = json!(true);
+        evidence["gpu_layers"] = json!(99);
+        assert!(MemoryProfile::SsdVramMoeCache
+            .prepare(&evidence, 12_000 * MIB)
+            .await
+            .is_err());
+        evidence["gpu_layers"] = json!(0);
+        evidence["backend"]["devices"][0]["free_mb"] = json!(7_167);
+        assert!(MemoryProfile::SsdVramMoeCache
+            .prepare(&evidence, 12_000 * MIB)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("insufficient spare VRAM"));
+    }
 
     #[test]
     fn tiered_mode_requires_native_fit_and_never_forces_host_bypass() {
@@ -290,11 +437,17 @@ mod tests {
         json!({
             "gpu_layers":99,
             "selected_device":"Vulkan2",
+            "model":{"metadata":{
+                "general.architecture":"qwen3moe",
+                "qwen3moe.expert_count":256,
+                "qwen3moe.expert_used_count":8
+            }},
             "backend":{
                 "capabilities":{
                     "load_mode":true, "lazy_mode":true, "cache_ram":true,
                     "cache_type_k":true, "cache_type_v":true, "flash_attn":true,
-                    "kv_offload":true,"parallel":true,"no_host":true,"native_fit":true
+                    "kv_offload":true,"parallel":true,"no_host":true,"native_fit":true,
+                    "cpu_moe":true,"moe_cache_mib":true
                 },
                 "devices":[{"id":"Vulkan2","free_mb":16384}]
             }

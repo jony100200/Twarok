@@ -76,6 +76,8 @@ impl ProbeReport {
                 "parallel": has_flag(&self.help, "--parallel"),
                 "no_host": has_flag(&self.help, "--no-host"),
                 "n_cpu_moe": has_flag(&self.help, "--n-cpu-moe"),
+                "cpu_moe": has_flag(&self.help, "--cpu-moe"),
+                "moe_cache_mib": has_flag(&self.help, "--moe-cache-mib"),
                 "native_fit": has_flag(&self.help, "--fit") && has_flag(&self.help, "--fit-target") && has_flag(&self.help, "--fit-ctx"),
                 "decision_seqs": has_flag(&self.help, "--decision-seqs"),
             },

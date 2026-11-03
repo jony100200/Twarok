@@ -205,8 +205,40 @@ explicitly owned `smoke --execute` or `managed` launch. For smoke, specify
 to 262144 MiB; ordinary smoke stays limited to 4096 MiB). Confirm
 GPU offload, working-set and commit measurements, token speed, and answer
 quality. The model is not downloaded, moved or loaded by `check`. Native
-`--fit` is not an expert cache; a future MoE cache needs separate native
-benchmarks. Ongon continues to own machine-wide scheduling and leases.
+`--fit` alone is not an expert cache; see the separate opt-in native MoE
+profile below. Ongon continues to own machine-wide scheduling and leases.
+
+#### Experimental adaptive MoE expert cache
+
+For a sparse Mixture-of-Experts GGUF, `ssd-vram-moe-cache` activates the
+**existing native SLRU GPU expert cache**, not a Rust GPU kernel. It keeps
+MoE experts host-backed (`--cpu-moe`) with mmap loading, uses the same
+native automatic dense-layer fit, and assigns the cache a conservative
+**256–2048 MiB** budget from the selected GPU's reported free VRAM. At least
+6 GiB is reserved for other GPU allocations before budgeting the cache.
+Frequently reused experts remain in GPU cache slots; misses are uploaded
+from host-backed pages, potentially faulting in data from the SSD.
+
+Before launching, check that the exact selected native executable advertises
+`--cpu-moe` and `--moe-cache-mib` in addition to the tiered flags, that
+the GGUF header declares a valid sparse expert count, and that the OS/GPU
+memory admission checks pass:
+
+```sh
+twarok check --server path/to/llama-server --model path/to/moe-on-ssd.gguf --backend vulkan --device Vulkan0 --memory-profile ssd-vram-moe-cache --for-smoke
+```
+
+This is opt-in. `check` never starts inference or changes an existing model.
+An owned `smoke --memory-profile ssd-vram-moe-cache --execute` additionally
+requires the native startup logs to report a **positive GPU cache allocation**;
+an offered budget without a usable cache does not pass. Cache size is chosen
+at startup, while native SLRU adapts which experts occupy the slots during
+generation. During this owned test, a watchdog stops its child if physical
+RAM falls below 4 GiB or Windows commit headroom below 3 GiB; it never
+interferes with other applications. No runtime cache-resizing, CPU/GPU overlap speedup, or measured
+cache hit rate is claimed. The engine can still run slowly with SSD misses
+or fail if the native backend cannot allocate its buffers. Compare against
+`ssd-vram-tiered` using the same GGUF, device and prompts before adoption.
 
 For **owned smoke tests**, the same conservative RAM and Windows commit gate
 also applies to the standard baseline, preventing a comparison from starting
