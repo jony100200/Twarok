@@ -12,9 +12,11 @@ Twarok is the inference and serving component of the Kalponic ecosystem. This re
 
 ![Rust 2021](https://img.shields.io/badge/Rust-2021-26775c?style=flat-square)
 ![Development](https://img.shields.io/badge/status-in%20development-36454f?style=flat-square)
-![Model-free tests](https://img.shields.io/badge/model--free%20tests-47%20passed-168b5e?style=flat-square)
+![Model-free tests](https://img.shields.io/badge/model--free%20tests-79%20passed-168b5e?style=flat-square)
 
 > **Development status:** The Rust gateway, Windows native CPU build, Linux hosted CPU compilation and an opt-in local CPU GGUF transport smoke have been verified. Model semantics, repeatable performance and Intel SYCL/CUDA/Vulkan inference remain separate gates. No public product release has been published.
+
+Development history: [Development changelog](CHANGELOG.md). Benchmark and release claims remain gated by the [real-model acceptance guide](docs/REAL_MODEL_ACCEPTANCE.md).
 
 ## Why Twarok?
 
