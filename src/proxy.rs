@@ -203,6 +203,7 @@ pub fn router_with_grant(
         .route("/v1/chat/completions", post(forward))
         .route("/v1/completions", post(forward))
         .route("/v1/embeddings", post(forward))
+        .route("/v1/decision", post(forward))
         .with_state(state))
 }
 

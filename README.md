@@ -27,6 +27,7 @@ Development history: [Development changelog](CHANGELOG.md). Benchmark and releas
 | **Bounded admission** | Configurable concurrent-request limit, request-size ceiling and no unbounded queue. |
 | **Lifecycle safety** | Releases slots on disconnect, detects upstream failures and stops stalled streams. |
 | **Native backend control** | Explicit CPU, SYCL, Vulkan or CUDA backend selection with conservative device preflight. |
+| **KS serving features** | Opt-in persistent disk prompt cache, idle sleep, adaptive speculation, prompt reuse and `/v1/decision` scoring for a managed backend, each verified against the native binary before launch. |
 | **GGUF inspection** | Bounded model-header inspection without loading tensors. |
 | **Evidence over assumptions** | Opt-in direct-versus-gateway benchmarks, native timing fields and guarded smoke runs. |
 

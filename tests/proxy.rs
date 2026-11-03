@@ -407,3 +407,38 @@ async fn oversized_chunked_stream_fails_and_releases_capacity() {
     gateway_task.abort();
     upstream_task.abort();
 }
+
+#[tokio::test]
+async fn forwards_decision_scoring_to_the_native_engine() {
+    let upstream = Router::new().route(
+        "/v1/decision",
+        post(|| async { axum::Json(serde_json::json!({"choice": 1, "scores": [0.1, 0.9]})) }),
+    );
+    let (upstream_addr, upstream_task) = spawn(upstream).await;
+    let config = Config::new(
+        "127.0.0.1:8098".parse().unwrap(),
+        &format!("http://{upstream_addr}"),
+    )
+    .unwrap();
+    let (address, gateway_task) = spawn(proxy::router(&config).unwrap()).await;
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/v1/decision"))
+        .body(r#"{"prompt":"pick one","choices":["a","b"]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let content: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(content["choice"], 1);
+
+    let unrouted = reqwest::Client::new()
+        .get(format!("http://{address}/v1/decision"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unrouted.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    gateway_task.abort();
+    upstream_task.abort();
+}

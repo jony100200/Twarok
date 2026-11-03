@@ -80,6 +80,10 @@ impl ProbeReport {
                 "moe_cache_mib": has_flag(&self.help, "--moe-cache-mib"),
                 "native_fit": has_flag(&self.help, "--fit") && has_flag(&self.help, "--fit-target") && has_flag(&self.help, "--fit-ctx"),
                 "decision_seqs": has_flag(&self.help, "--decision-seqs"),
+                "cache_disk": has_flag(&self.help, "--cache-disk") && has_flag(&self.help, "--cache-disk-limit"),
+                "sleep_idle": has_flag(&self.help, "--sleep-idle-seconds"),
+                "spec_adaptive": has_flag(&self.help, "--spec-adaptive"),
+                "cache_reuse": has_flag(&self.help, "--cache-reuse"),
             },
             "note": "Read-only process probing; no model weights loaded or inference measured."
         })
@@ -373,6 +377,35 @@ mod tests {
             "--fit [on|off] --fit-target MiB --fit-ctx N",
             "--fit"
         ));
+    }
+
+    #[test]
+    fn ks_serving_flags_are_detected_only_when_advertised() {
+        let mut r = report(Vec::new());
+        r.help = "--cache-disk PATH --cache-disk-limit N --sleep-idle-seconds SECONDS \
+                  --spec-adaptive --decision-seqs N --cache-reuse N"
+            .into();
+        let capabilities = r.to_json()["capabilities"].clone();
+        for key in [
+            "cache_disk",
+            "sleep_idle",
+            "spec_adaptive",
+            "decision_seqs",
+            "cache_reuse",
+        ] {
+            assert_eq!(capabilities[key], true, "{key}");
+        }
+        r.help = "--cache-disk-limit N --model MODEL --cache-reuse-draft".into();
+        let capabilities = r.to_json()["capabilities"].clone();
+        for key in [
+            "cache_disk",
+            "sleep_idle",
+            "spec_adaptive",
+            "decision_seqs",
+            "cache_reuse",
+        ] {
+            assert_eq!(capabilities[key], false, "{key}");
+        }
     }
 
     fn report(devices: Vec<Device>) -> ProbeReport {

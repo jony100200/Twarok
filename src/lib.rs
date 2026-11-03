@@ -7,5 +7,6 @@ pub mod memory;
 pub mod memory_profile;
 pub mod probe;
 pub mod proxy;
+pub mod serving;
 #[cfg(windows)]
 pub(crate) mod windows_gpu;

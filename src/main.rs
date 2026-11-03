@@ -8,6 +8,7 @@ use twarok::{
     grant::ExecutionGrant,
     probe::{self, BackendKind},
     proxy,
+    serving::ServingOptions,
 };
 
 #[derive(Parser)]
@@ -187,6 +188,24 @@ enum Command {
         /// Opt-in SSD-mmap + VRAM-KV profile; default launch remains unchanged.
         #[arg(long, value_enum, default_value = "standard")]
         memory_profile: twarok::memory_profile::MemoryProfile,
+        /// Existing directory for the native persistent prompt-cache disk tier.
+        #[arg(long, value_name = "DIR")]
+        cache_disk: Option<PathBuf>,
+        /// LRU limit of the disk tier in GiB; requires --cache-disk.
+        #[arg(long, value_name = "GIB")]
+        cache_disk_limit_gib: Option<u32>,
+        /// Let the native server sleep after this many idle seconds.
+        #[arg(long, value_name = "SECONDS")]
+        sleep_idle_seconds: Option<u32>,
+        /// Size each speculative draft from measured acceptance (native adaptive mode).
+        #[arg(long, default_value_t = false)]
+        spec_adaptive: bool,
+        /// Extra sequences reserved for POST /v1/decision (3 or more).
+        #[arg(long, value_name = "N")]
+        decision_seqs: Option<u32>,
+        /// Minimum chunk size, in tokens, for KV-shift prompt reuse.
+        #[arg(long, value_name = "TOKENS")]
+        cache_reuse: Option<u32>,
     },
 }
 
@@ -422,6 +441,12 @@ async fn main() -> Result<()> {
             backend: kind,
             startup_seconds,
             memory_profile,
+            cache_disk,
+            cache_disk_limit_gib,
+            sleep_idle_seconds,
+            spec_adaptive,
+            decision_seqs,
+            cache_reuse,
         } => {
             let selected = backend(
                 server,
@@ -432,7 +457,15 @@ async fn main() -> Result<()> {
                 device,
                 kind,
             );
-            backend::managed(listen, selected, startup_seconds, memory_profile).await?;
+            let serving = ServingOptions {
+                cache_disk,
+                cache_disk_limit_gib,
+                sleep_idle_seconds,
+                spec_adaptive,
+                decision_seqs,
+                cache_reuse,
+            };
+            backend::managed(listen, selected, startup_seconds, memory_profile, serving).await?;
         }
     }
     Ok(())

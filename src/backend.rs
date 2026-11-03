@@ -5,6 +5,7 @@ use crate::{
     memory_profile::MemoryProfile,
     probe::{self, BackendKind},
     proxy,
+    serving::ServingOptions,
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
@@ -457,15 +458,19 @@ pub async fn managed(
     backend: Backend,
     startup_seconds: u64,
     memory_profile: MemoryProfile,
+    serving: ServingOptions,
 ) -> Result<()> {
     ensure!(
         (5..=600).contains(&startup_seconds),
         "startup timeout must be 5..600 seconds"
     );
+    serving.validate()?;
     let (backend, evidence) = backend.preflight().await?;
     let profile = memory_profile
         .prepare(&evidence, fs::metadata(&backend.model)?.len())
         .await?;
+    // KS serving flags are verified against the probed --help, like the profile.
+    let serving = serving.prepare(&evidence["backend"]["capabilities"])?;
     let config = Config::new(listen, &format!("http://127.0.0.1:{}", backend.port))?;
 
     let listener = TcpListener::bind(config.listen)
@@ -479,7 +484,8 @@ pub async fn managed(
     configure_child_command(&mut command);
     command
         .args(backend.arguments_for_profile(memory_profile)?)
-        .args(&profile.args);
+        .args(&profile.args)
+        .args(&serving.args);
     drop(reservation);
     let mut child = command
         .spawn()
@@ -510,6 +516,9 @@ pub async fn managed(
         "Twarok serving on {} with a managed local backend",
         config.listen
     );
+    if !serving.receipt.is_null() {
+        println!("{}", serving.receipt);
+    }
     let router = proxy::router(&config)?;
     let unexpected_exit = tokio::select! {
         signal = tokio::signal::ctrl_c() => {
@@ -959,7 +968,7 @@ fn resolve_existing_file(path: &Path, label: &str) -> Result<PathBuf> {
     Ok(plain_absolute(&canonical))
 }
 
-fn plain_absolute(path: &Path) -> PathBuf {
+pub(crate) fn plain_absolute(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\") {
         if let Some(unc) = rest.strip_prefix(r"UNC\") {
