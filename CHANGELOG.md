@@ -1,0 +1,25 @@
+# Twarok changelog
+
+Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
+
+## Unreleased — 3 November 2026
+
+### Safer experimental MoE inference
+
+- Added an explicitly opt-in `ssd-vram-moe-cache` profile to activate the native engine's existing segmented-LRU GPU expert cache, with model and GPU preflight checks. The standard inference profile is unchanged. [Implementation](https://github.com/jony100200/Twarok/commit/58d277f292fcc996370e186b0cbca7b9853497e2).
+- Corrected owned MoE process monitoring so a memory watchdog covers **startup and generation**. The guarded path stops its own process below an 8 GiB available-RAM floor or 3 GiB Windows commit-headroom floor; unrelated services are not managed by this watchdog. [Safety fix](https://github.com/jony100200/Twarok/commit/7712368ffc586b0b759ac0fa40d53b79186c5e29).
+- Added sanitised native startup-failure categories and numeric cache hit/miss/upload diagnostics where available. Absent backend statistics remain unknown, not zero. [Diagnostics](https://github.com/jony100200/Twarok/commit/7712368ffc586b0b759ac0fa40d53b79186c5e29).
+- Added guarded SSD/VRAM launch and tiered-fit options without automatically relocating models or loading an unrelated service. [Tiered profile](https://github.com/jony100200/Twarok/commit/da6d7d5a53ffd773ed1e86b9bf7e067f8cc9f5ce).
+
+**Evidence boundary:** the latest repair passed 79 model-free Rust tests plus formatting, strict Clippy, compilation and repository privacy checks in the recorded local verification. A large-model MoE cache startup encountered unacceptable physical-memory pressure and was interrupted. A successful live cache allocation, hit rate, speedup and quality parity **have not been demonstrated**. The next acceptance gate is a lightweight startup-watchdog check, followed by carefully bounded, sequential cache-off/cache-on measurements only when safe.
+
+## Earlier verified milestones
+
+- **2 November 2026 —** an explicitly owned Windows CPU GGUF smoke using the integrated native build matched two direct-versus-Rust-gateway output pairs and cleaned up its child process. This proves a narrow transport path, not general model correctness or throughput. [Smoke correction](https://github.com/jony100200/Twarok/commit/74aa89f90ef65a97c9e759364fc03ae894e2c861).
+- **1–2 November 2026 —** the pinned 3,492-file native source import was verified, together with source integrity checks, local Windows CPU compilation and hosted Linux CPU compilation. GPU backend execution requires its own acceptance evidence.
+
+## How to read this log
+
+A compile, unit-test pass or read-only admission check is not a successful model-backed benchmark. Publish measured results only with a pinned model/build, an explicitly owned test, output/correctness checks and reproducible performance receipts. Keep model files, personal paths, host details, private logs and internal milestone reports out of this repository.
+
+For reproducible procedures see [real-model acceptance](docs/REAL_MODEL_ACCEPTANCE.md) and [release gates](docs/RELEASE.md).
