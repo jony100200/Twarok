@@ -67,6 +67,12 @@ enum Command {
         warmups: u8,
         #[arg(long, default_value_t = 64)]
         max_tokens: u16,
+        /// Arithmetic sanity fixture or longer, throughput-oriented generation.
+        #[arg(long, value_enum, default_value = "arithmetic")]
+        workload: twarok::acceptance::BenchWorkload,
+        /// Required reported completion-token depth for long-decode samples.
+        #[arg(long, default_value_t = 128)]
+        min_completion_tokens: u16,
         #[arg(long, default_value_t = 90)]
         generation_seconds: u16,
         #[arg(long, default_value_t = false)]
@@ -77,6 +83,9 @@ enum Command {
         /// Fail if paired output differs or the single arithmetic answer is incorrect.
         #[arg(long, default_value_t = false)]
         require_correctness: bool,
+        /// Reject long-decode receipts without sufficient token and text depth.
+        #[arg(long, default_value_t = false)]
+        require_min_tokens: bool,
         #[arg(long, default_value_t = false)]
         execute: bool,
     },
@@ -244,10 +253,13 @@ async fn main() -> Result<()> {
             runs,
             warmups,
             max_tokens,
+            workload,
+            min_completion_tokens,
             generation_seconds,
             streaming,
             reasoning_strength,
             require_correctness,
+            require_min_tokens,
             execute,
         } => {
             anyhow::ensure!(
@@ -264,11 +276,16 @@ async fn main() -> Result<()> {
                 streaming,
                 generation_seconds,
                 reasoning_strength,
+                workload,
+                min_completion_tokens,
             })
             .await?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
             if require_correctness {
                 twarok::acceptance::enforce_correctness(&receipt)?;
+            }
+            if require_min_tokens {
+                twarok::acceptance::enforce_long_decode(&receipt)?;
             }
         }
         Command::Smoke {

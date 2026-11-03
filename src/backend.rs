@@ -542,6 +542,8 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         streaming,
         generation_seconds,
         reasoning_strength: None,
+        workload: acceptance::BenchWorkload::Arithmetic,
+        min_completion_tokens: 128,
     };
 
     // Bench executes against our child and our gateway only. No unrelated process

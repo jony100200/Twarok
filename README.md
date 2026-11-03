@@ -175,6 +175,24 @@ For opt-in hardware verification, `smoke --require-gpu-evidence` requires either
 
 For reasoning models with chat-template controls, `bench` additionally supports opt-in `--reasoning-strength low|medium|high|xhigh` and up to `--max-tokens 2048`. For example, Muse Glimmer's native chat template cannot disable reasoning and may consume a short budget before emitting visible content. When supported by the selected backend, use `--reasoning-strength low --max-tokens 512` for a bounded short-answer probe. Unsupported models may reject this parameter; no reasoning setting is sent by default. A response without visible content is recorded as an inconclusive/failed completion, **not** proof of a broken native engine.
 
+### Longer generation measurements
+
+Use the separate long-decode workload when studying throughput rather than
+the two-token arithmetic fixture. It never changes backend/model placement:
+
+```sh
+twarok bench --direct http://127.0.0.1:8080 --gateway http://127.0.0.1:8098 --model YOUR_MODEL_ID --workload long-decode --max-tokens 512 --min-completion-tokens 128 --runs 5 --warmups 1 --streaming --require-min-tokens --execute
+```
+
+Every sample must contain at least 128 backend-reported completion tokens and
+256 visible characters. The receipt separates prefill, decode and first-token
+timings when provided, and never prints the prompt or generated text. Hidden
+reasoning may count towards backend token usage, so the visible-output floor is
+independent. These endpoints normally share an inference engine: this is an
+HTTP overhead and duration sanity test, **not** a cross-engine speed comparison.
+The arithmetic correctness gate remains available only for the arithmetic
+workload. Run only against an explicitly approved existing model.
+
 ## HTTP surface
 
 | Route | Meaning |

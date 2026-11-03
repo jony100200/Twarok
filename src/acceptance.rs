@@ -5,6 +5,40 @@ use std::time::{Duration, Instant};
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const PROMPT: &str = "Reply with only the integer obtained by adding two and two.";
+const LONG_DECODE_PROMPT: &str = "Write a detailed, numbered explanation of how a computer loads a model and generates tokens. Cover memory layout, CPU/GPU transfers, prompt processing, decoding, caching, and measurements. Include at least twenty numbered steps, each with two full sentences. Do not abbreviate your answer or stop after a summary.";
+const MIN_VISIBLE_CHARS: usize = 256;
+
+/// Keep arithmetic correctness and longer performance measurements distinct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum BenchWorkload {
+    Arithmetic,
+    LongDecode,
+}
+
+fn long_decode_qualifies(sample: &Sample, minimum: u16) -> bool {
+    sample.tokens.is_some_and(|t| t >= u64::from(minimum))
+        && sample.content.chars().count() >= MIN_VISIBLE_CHARS
+}
+
+/// Long generation needs both visible output and backend token accounting.
+/// This is a measurement-duration gate, not a semantic-quality certificate.
+pub fn enforce_long_decode(receipt: &Value) -> Result<()> {
+    ensure!(
+        receipt["workload"] == "long-decode"
+            && receipt["long_decode"]["all_samples_qualify"] == true,
+        "long-decode acceptance failed: at least one sample lacked enough visible text or reported completion tokens"
+    );
+    Ok(())
+}
+
+impl BenchWorkload {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Arithmetic => "arithmetic",
+            Self::LongDecode => "long-decode",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct BenchOptions {
@@ -18,11 +52,18 @@ pub struct BenchOptions {
     pub generation_seconds: u16,
     /// Optional model-specific chat-template control; never applied implicitly.
     pub reasoning_strength: Option<String>,
+    pub workload: BenchWorkload,
+    /// Minimum backend-reported completion tokens for each long-decode sample.
+    pub min_completion_tokens: u16,
 }
 
 /// A transport match does not imply the underlying model is correct.
 /// A strict receipt must contain both matched output and the expected fixture answer.
 pub fn enforce_correctness(receipt: &Value) -> Result<()> {
+    ensure!(
+        receipt["workload"] == "arithmetic",
+        "arithmetic correctness gate is not valid for long-decode workload"
+    );
     ensure!(
         receipt["all_output_pairs_match"] == true
             && receipt["arithmetic_fixture"]["all_correct"] == true,
@@ -81,6 +122,16 @@ impl BenchOptions {
             (1..=2048).contains(&self.max_tokens),
             "max_tokens must be 1..2048"
         );
+        if self.workload == BenchWorkload::LongDecode {
+            ensure!(
+                self.streaming,
+                "long-decode measurement requires streaming for first-token timing"
+            );
+            ensure!(
+                self.min_completion_tokens >= 64 && self.min_completion_tokens <= self.max_tokens,
+                "min completion tokens must be 64..max_tokens for long-decode"
+            );
+        }
         if let Some(level) = &self.reasoning_strength {
             ensure!(
                 matches!(level.as_str(), "low" | "medium" | "high" | "xhigh"),
@@ -256,7 +307,10 @@ impl StreamState {
 fn completion_payload(opt: &BenchOptions) -> Value {
     let mut payload = json!({
         "model": opt.model,
-        "messages": [{"role": "user", "content": PROMPT}],
+        "messages": [{"role": "user", "content": match opt.workload {
+            BenchWorkload::Arithmetic => PROMPT,
+            BenchWorkload::LongDecode => LONG_DECODE_PROMPT,
+        }}],
         "temperature": 0,
         "seed": 1,
         "max_tokens": opt.max_tokens,
@@ -389,6 +443,37 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
         .context("no direct samples")?;
     let gateway_med = percentile(gateway_samples.iter().map(|s| s.elapsed_ms).collect(), 0.5)
         .context("no gateway samples")?;
+    let arithmetic = if options.workload == BenchWorkload::Arithmetic {
+        json!({
+            "expected": "4",
+            "direct_exact_matches": direct_correct,
+            "gateway_exact_matches": gateway_correct,
+            "all_correct": direct_correct == options.runs as usize && gateway_correct == options.runs as usize,
+            "note": "One exact-answer arithmetic sanity check; not a general reasoning or model-quality benchmark."
+        })
+    } else {
+        Value::Null
+    };
+    let long_decode = if options.workload == BenchWorkload::LongDecode {
+        let direct_valid = direct_samples
+            .iter()
+            .filter(|s| long_decode_qualifies(s, options.min_completion_tokens))
+            .count();
+        let gateway_valid = gateway_samples
+            .iter()
+            .filter(|s| long_decode_qualifies(s, options.min_completion_tokens))
+            .count();
+        json!({
+            "minimum_backend_reported_completion_tokens": options.min_completion_tokens,
+            "minimum_visible_chars": MIN_VISIBLE_CHARS,
+            "direct_qualifying_samples": direct_valid,
+            "gateway_qualifying_samples": gateway_valid,
+            "all_samples_qualify": direct_valid == options.runs as usize && gateway_valid == options.runs as usize,
+            "note": "Depth gate requires backend-reported token usage AND substantial visible text for every run. Completion-token counts can include hidden reasoning. This does not assess semantic quality, correctness, expert caching, or physical GPU utilisation."
+        })
+    } else {
+        Value::Null
+    };
 
     Ok(json!({
         "schema": "twarok.inference_acceptance.v1",
@@ -396,22 +481,18 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
         "warmups": options.warmups,
         "streaming": options.streaming,
         "max_tokens": options.max_tokens,
+        "workload": options.workload.name(),
         "reasoning_strength": options.reasoning_strength.as_deref().unwrap_or("backend-default"),
         "generation_seconds": options.generation_seconds,
         "model_identity": "advertised-on-both-endpoints-not-attested",
         "matching_output_pairs": matches,
         "all_output_pairs_match": matches == options.runs as usize,
-        "arithmetic_fixture": {
-            "expected": "4",
-            "direct_exact_matches": direct_correct,
-            "gateway_exact_matches": gateway_correct,
-            "all_correct": direct_correct == options.runs as usize && gateway_correct == options.runs as usize,
-            "note": "One exact-answer arithmetic sanity check; not a general reasoning or model-quality benchmark."
-        },
+        "arithmetic_fixture": arithmetic,
+        "long_decode": long_decode,
         "direct": summary(&direct_samples),
         "gateway": summary(&gateway_samples),
         "gateway_minus_direct_p50_ms": gateway_med - direct_med,
-        "note": "Observed HTTP wall time and optional native backend prefill/decode timings. Native throughput is backend-reported, not proof of GPU execution; absent timings remain null. Generated text, model ID, prompt and endpoints are omitted."
+        "note": "Paired direct/gateway HTTP latency and optional native backend prefill/decode timings. Longer output is needed before comparing throughput; even with a depth PASS, native throughput is backend-reported, not proof of GPU execution. The two endpoints may share one engine and these data alone do not compare two different engines. Generated text, model ID, prompt and endpoints are omitted."
     }))
 }
 
@@ -470,6 +551,8 @@ mod tests {
             streaming: true,
             generation_seconds: 60,
             reasoning_strength: None,
+            workload: BenchWorkload::Arithmetic,
+            min_completion_tokens: 128,
         };
         opt.validate().unwrap();
         assert!(completion_payload(&opt)
@@ -486,6 +569,119 @@ mod tests {
         opt.reasoning_strength = None;
         opt.max_tokens = 2049;
         assert!(opt.validate().is_err());
+    }
+
+    #[test]
+    fn long_decode_requires_streaming_and_meaningful_token_budget() {
+        let mut opt = BenchOptions {
+            direct: "http://127.0.0.1:8001".into(),
+            gateway: "http://127.0.0.1:8002".into(),
+            model: "test-model".into(),
+            runs: 3,
+            warmups: 1,
+            max_tokens: 512,
+            streaming: true,
+            generation_seconds: 90,
+            reasoning_strength: None,
+            workload: BenchWorkload::LongDecode,
+            min_completion_tokens: 128,
+        };
+        opt.validate().unwrap();
+        let text = completion_payload(&opt)["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("twenty numbered steps"));
+        assert!(!text.contains(PROMPT));
+        opt.streaming = false;
+        assert!(opt.validate().is_err());
+        opt.streaming = true;
+        opt.max_tokens = 100;
+        assert!(opt.validate().is_err());
+        opt.max_tokens = 512;
+        opt.min_completion_tokens = 12;
+        assert!(opt.validate().is_err());
+    }
+
+    #[test]
+    fn long_decode_gate_cannot_be_passed_by_hidden_reasoning_or_short_answers() {
+        let mut sample = Sample {
+            content: "4".into(),
+            elapsed_ms: 100.0,
+            ttft_ms: Some(20.0),
+            tokens: Some(512),
+            native_timing: Value::Null,
+        };
+        assert!(!long_decode_qualifies(&sample, 128));
+        sample.content = "This is a longer visible model response. ".repeat(16);
+        assert!(long_decode_qualifies(&sample, 128));
+        sample.tokens = None;
+        assert!(!long_decode_qualifies(&sample, 128));
+        sample.tokens = Some(20);
+        assert!(!long_decode_qualifies(&sample, 128));
+        assert!(enforce_long_decode(
+            &json!({"workload":"long-decode","long_decode":{"all_samples_qualify":false}})
+        )
+        .is_err());
+        assert!(enforce_long_decode(
+            &json!({"workload":"long-decode","long_decode":{"all_samples_qualify":true}})
+        )
+        .is_ok());
+        assert!(enforce_correctness(&json!({"workload":"long-decode","arithmetic_fixture":{"all_correct":true},"all_output_pairs_match":true})).is_err());
+    }
+
+    #[tokio::test]
+    async fn long_decode_stream_receipt_tracks_depth_without_leaking_output() {
+        use axum::http::header;
+        let response_text =
+            "A model must account for memory, bandwidth, context and token generation. ".repeat(12);
+        let event = json!({
+            "choices": [{"delta": {"content": response_text}}],
+            "usage": {"completion_tokens": 256}
+        });
+        let response_body = format!("data: {event}\n\ndata: [DONE]\n\n");
+        let router = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data":[{"id":"test-model"}]})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move || {
+                    let response_body = response_body.clone();
+                    async move { ([(header::CONTENT_TYPE, "text/event-stream")], response_body) }
+                }),
+            );
+        let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct = first.local_addr().unwrap();
+        let gateway = second.local_addr().unwrap();
+        let direct_router = router.clone();
+        let a = tokio::spawn(async move { axum::serve(first, direct_router).await.unwrap() });
+        let b = tokio::spawn(async move { axum::serve(second, router).await.unwrap() });
+        let receipt = bench(BenchOptions {
+            direct: format!("http://{direct}"),
+            gateway: format!("http://{gateway}"),
+            model: "test-model".into(),
+            runs: 2,
+            warmups: 0,
+            max_tokens: 512,
+            streaming: true,
+            generation_seconds: 60,
+            reasoning_strength: None,
+            workload: BenchWorkload::LongDecode,
+            min_completion_tokens: 128,
+        })
+        .await
+        .unwrap();
+        assert_eq!(receipt["long_decode"]["all_samples_qualify"], true);
+        assert_eq!(receipt["long_decode"]["direct_qualifying_samples"], 2);
+        assert!(receipt["arithmetic_fixture"].is_null());
+        enforce_long_decode(&receipt).unwrap();
+        assert!(enforce_correctness(&receipt).is_err());
+        assert!(!receipt.to_string().contains("A model must account"));
+        a.abort();
+        b.abort();
     }
 
     #[test]
@@ -594,6 +790,8 @@ mod tests {
             streaming: true,
             generation_seconds: 60,
             reasoning_strength: None,
+            workload: BenchWorkload::Arithmetic,
+            min_completion_tokens: 128,
         })
         .await
         .unwrap();
@@ -628,6 +826,8 @@ mod tests {
             streaming: false,
             generation_seconds: 60,
             reasoning_strength: None,
+            workload: BenchWorkload::Arithmetic,
+            min_completion_tokens: 128,
         })
         .await
         .unwrap();
@@ -660,6 +860,8 @@ mod tests {
             streaming: false,
             generation_seconds: 60,
             reasoning_strength: None,
+            workload: BenchWorkload::Arithmetic,
+            min_completion_tokens: 128,
         })
         .await
         .unwrap();
@@ -685,6 +887,8 @@ mod tests {
             streaming: false,
             generation_seconds: 60,
             reasoning_strength: None,
+            workload: BenchWorkload::Arithmetic,
+            min_completion_tokens: 128,
         })
         .await
         .unwrap();
@@ -709,6 +913,8 @@ mod tests {
             streaming: false,
             generation_seconds: 60,
             reasoning_strength: None,
+            workload: BenchWorkload::Arithmetic,
+            min_completion_tokens: 128,
         })
         .await;
         assert!(result.is_err());
