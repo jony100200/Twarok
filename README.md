@@ -117,6 +117,22 @@ Requests for another model or with an expired grant are refused; granted readine
 
 ### Inspect and validate before loading
 
+Measure current memory pressure first, without launching or disturbing models:
+
+```sh
+twarok memory --sample-ms 1000
+```
+
+The read-only Windows/Linux JSON reports physical RAM available, system commit
+and its headroom, plus a one-second paging activity sample. Windows reads OS
+commit and PDH page I/O counters; Linux reads `/proc/meminfo`, `/proc/vmstat`
+and memory PSI. These are different OS counters, not identical metrics across
+systems. High commit usage does **not** imply an equally large physical working
+set, and page reads can come from mapped files rather than the pagefile.
+Missing counter values remain null. The command never reads model weights,
+collects process names or changes OS memory settings. Run before and after
+one explicitly owned model-loading experiment to compare the difference.
+
 ```sh
 twarok inspect path/to/model.gguf
 twarok probe --server path/to/llama-server

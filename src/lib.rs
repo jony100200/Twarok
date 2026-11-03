@@ -3,6 +3,7 @@ pub mod backend;
 pub mod config;
 pub mod gguf;
 pub mod grant;
+pub mod memory;
 pub mod probe;
 pub mod proxy;
 #[cfg(windows)]

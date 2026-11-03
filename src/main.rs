@@ -22,6 +22,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Observe Windows/Linux RAM, commit and disk-backed paging without loading a model.
+    Memory {
+        #[arg(long, default_value_t = 1000)]
+        sample_ms: u64,
+    },
     Serve {
         #[arg(long, default_value = "127.0.0.1:8098")]
         listen: SocketAddr,
@@ -188,6 +193,10 @@ fn backend(
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Memory { sample_ms } => {
+            let report = twarok::memory::observe(sample_ms)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::Serve {
             listen,
             upstream,
