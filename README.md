@@ -150,7 +150,7 @@ and a known GPU ID from `twarok probe`. Test the available RAM, commit budget,
 VRAM budget and required native flags **without loading the model**:
 
 ```sh
-twarok check --server path/to/llama-server --model path/to/model-on-ssd.gguf --backend vulkan --device Vulkan0 --gpu-layers 99 --memory-profile ssd-vram
+twarok check --server path/to/llama-server --model path/to/model-on-ssd.gguf --backend vulkan --device Vulkan0 --gpu-layers 99 --memory-profile ssd-vram --for-smoke
 ```
 
 Only after a passing preflight, opt into the same profile on a separately owned
@@ -163,7 +163,8 @@ twarok managed --server path/to/llama-server --model path/to/model-on-ssd.gguf -
 This profile requests memory-mapped weights (`--load-mode mmap`), lazy mode
 `auto`, GPU KV offload with Q8 K/V cache and Flash Attention, one parallel
 slot, and a disabled in-RAM prompt cache. It requires at least 4 GiB of
-available system RAM, conservative Windows commit headroom, and selected-GPU
+available system RAM **plus a bounded model-staging allowance** (up to another
+4 GiB), conservative Windows commit headroom, and selected-GPU
 free VRAM greater than the model file size plus a 1 GiB reserve. It checks
 supported flags against the **exact selected binary** and rejects a launch
 when a requirement is missing; the existing `standard` default is unchanged.
@@ -176,6 +177,14 @@ keeping this setting. `ssd-vram-no-host` is a separate experimental opt-in
 which also requests `--no-host`; it can be slower or fail on some backends.
 Keep an unmodified standard profile as the rollback. No existing LM Studio
 model or unmanaged worker is modified.
+
+For **owned smoke tests**, the same conservative RAM and Windows commit gate
+also applies to the standard baseline, preventing a comparison from starting
+a model when another program has consumed the memory budget. This cannot
+control other applications or replace Ongon's fleet-wide admission authority.
+Use `twarok check --memory-profile standard --for-smoke` to test the baseline's
+headroom **without starting a model**. An unsuccessful check must not be
+bypassed merely to obtain a benchmark result.
 
 ```sh
 twarok managed \
@@ -243,6 +252,28 @@ HTTP overhead and duration sanity test, **not** a cross-engine speed comparison.
 The arithmetic correctness gate remains available only for the arithmetic
 workload. Run only against an explicitly approved existing model.
 
+To compare **standard vs SSD-VRAM memory use** on one model and GPU, use the
+owned-model `smoke` command twice, **sequentially**: once with
+`--memory-profile standard`, then `--memory-profile ssd-vram`. Use the same
+native server, GGUF, device, context size, 256–512 token budget, warmup and
+repeats; confirm the model file hash independently. For either run, supply:
+
+```sh
+twarok smoke --server path/to/llama-server --model path/to/model-on-ssd.gguf --model-id owned-test --backend vulkan --device Vulkan0 --gpu-layers 99 --context-size 2048 --max-model-mib 4096 --workload long-decode --max-tokens 512 --min-completion-tokens 128 --runs 3 --memory-profile ssd-vram --require-gpu-evidence --execute
+```
+
+Each successful receipt includes Windows peak process commit (PSAPI
+PeakPagefileUsage), peak resident working set, system-wide memory snapshots
+before load, after readiness and after generation, native timing, and owned
+process GPU allocation where available. The Windows peak commit measure is
+**not actual pagefile disk usage**. System-wide snapshots can include other
+agents' work; they are not proof that this model caused every memory change.
+This test rejects unsafe host headroom before starting the owned native child.
+If a long generation lacks sufficient visible output or token accounting it
+**fails** rather than producing an invented performance figure. The short
+arithmetic smoke remains the default. The command never replaces or unloads
+an existing server.
+
 ## HTTP surface
 
 | Route | Meaning |
@@ -271,7 +302,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-The current implementation passed **53 model-free Rust tests on Windows** (41 library, 12 HTTP integration tests), including request cancellation, capacity saturation, stream idle timeout, controller-bound admission, exact-answer acceptance, bounded native log parsing, PID-specific Windows GPU counter parsing, and smoke launch controls. Opt-in CPU and Intel B60 Vulkan GGUF smokes generated matching, correct arithmetic output through native and gateway paths and confirmed owned-process cleanup; the Vulkan smoke additionally measured positive dedicated GPU memory for its owned native process. Three paired two-token completions per backend are **not** a sustained throughput or general model-quality benchmark, nor certification of Intel SYCL/CUDA or distribution readiness.
+The model-free Rust suite covers request cancellation, capacity saturation, stream idle timeout, controller-bound admission, exact-answer acceptance, long-decode receipt limits, bounded native log parsing, PID-specific Windows GPU counter parsing, and smoke launch controls. Earlier opt-in CPU and Intel B60 Vulkan GGUF smokes generated matching, correct arithmetic output through native and gateway paths and confirmed owned-process cleanup; the Vulkan smoke additionally measured positive dedicated GPU memory for its owned native process. Three paired two-token completions per backend are **not** a sustained throughput or general model-quality benchmark, nor certification of Intel SYCL/CUDA or distribution readiness. Consult the current CI run for up-to-date test counts.
 
 ## Repository layout
 

@@ -120,6 +120,14 @@ enum Command {
         gpu_headroom_mib: u64,
         #[arg(long, default_value_t = 2)]
         runs: u8,
+        /// Arithmetic correctness fixture, or sustained output for RAM/VRAM A/B tests.
+        #[arg(long, value_enum, default_value = "arithmetic")]
+        workload: twarok::acceptance::BenchWorkload,
+        /// Native maximum generated tokens; use 256-512 for long-decode.
+        #[arg(long, default_value_t = 64)]
+        max_tokens: u16,
+        #[arg(long, default_value_t = 128)]
+        min_completion_tokens: u16,
         #[arg(long, default_value_t = true)]
         streaming: bool,
         /// Require native GPU-layer log evidence or owned-process GPU allocation.
@@ -153,6 +161,9 @@ enum Command {
         /// Read-only check of SSD-VRAM launch requirements; never loads a model.
         #[arg(long, value_enum, default_value = "standard")]
         memory_profile: twarok::memory_profile::MemoryProfile,
+        /// Also check the conservative host RAM/commit budget for an owned smoke.
+        #[arg(long, default_value_t = false)]
+        for_smoke: bool,
     },
     Managed {
         #[arg(long, value_name = "PATH")]
@@ -319,6 +330,9 @@ async fn main() -> Result<()> {
             generation_seconds,
             gpu_headroom_mib,
             runs,
+            workload,
+            max_tokens,
+            min_completion_tokens,
             streaming,
             require_gpu_evidence,
             memory_profile,
@@ -338,6 +352,9 @@ async fn main() -> Result<()> {
                     generation_seconds,
                     gpu_headroom_mib,
                     runs,
+                    workload,
+                    max_tokens,
+                    min_completion_tokens,
                     streaming,
                     require_gpu_evidence,
                     memory_profile,
@@ -359,6 +376,7 @@ async fn main() -> Result<()> {
             device,
             backend: kind,
             memory_profile,
+            for_smoke,
         } => {
             let selected = backend(
                 server,
@@ -370,14 +388,22 @@ async fn main() -> Result<()> {
                 kind,
             );
             let (selected, evidence) = selected.preflight().await?;
-            if memory_profile.active() {
+            if memory_profile.active() || for_smoke {
                 let bytes = std::fs::metadata(&selected.model)?.len();
                 let profile = memory_profile.prepare(&evidence, bytes).await?;
+                let smoke_headroom = if for_smoke {
+                    Some(twarok::memory_profile::MemoryProfile::smoke_headroom(
+                        bytes,
+                    )?)
+                } else {
+                    None
+                };
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "native_preflight": evidence,
-                        "memory_profile_preflight": profile.receipt
+                        "memory_profile_preflight": profile.receipt,
+                        "owned_smoke_headroom": smoke_headroom
                     }))?
                 );
             } else {

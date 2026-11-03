@@ -7,6 +7,9 @@ use std::ffi::OsString;
 
 const MIB: u64 = 1024 * 1024;
 const RAM_RESERVE_MIB: u64 = 4096;
+// Allow mmap+VRAM offload without assuming the full model is resident in RAM,
+// but leave bounded staging capacity for this model on a busy 32 GiB desktop.
+const MAX_STAGING_MIB: u64 = 4096;
 const COMMIT_RESERVE_MIB: u64 = 3072;
 const VRAM_RESERVE_MIB: u64 = 1024;
 
@@ -21,6 +24,13 @@ pub enum MemoryProfile {
 }
 
 impl MemoryProfile {
+    /// Conservative admission for an explicitly owned local smoke run.
+    /// Never assumes that spare GPU memory can substitute for process RAM.
+    pub fn smoke_headroom(model_bytes: u64) -> Result<Value> {
+        let reading = crate::memory::observe(200)?;
+        Self::validate_pressure(&reading, model_bytes.div_ceil(MIB))?;
+        Ok(reading)
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Standard => "standard",
@@ -114,6 +124,7 @@ impl MemoryProfile {
                 "physical_available_mib_before_launch": pressure["physical_available_mib"],
                 "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
                 "ram_reserve_mib": RAM_RESERVE_MIB,
+                "minimum_available_ram_mib": RAM_RESERVE_MIB.saturating_add(model_mib.min(MAX_STAGING_MIB)),
                 "commit_reserve_mib": COMMIT_RESERVE_MIB,
                 "model_bytes": model_bytes,
                 "model_location_attested_ssd": false,
@@ -128,8 +139,8 @@ impl MemoryProfile {
             .as_u64()
             .context("available RAM measurement unavailable")?;
         ensure!(
-            available >= RAM_RESERVE_MIB,
-            "SSD-VRAM profile refused: available physical RAM under 4 GiB"
+            available >= RAM_RESERVE_MIB.saturating_add(model_mib.min(MAX_STAGING_MIB)),
+            "owned model launch refused: insufficient physical RAM for 4 GiB reserve plus bounded model staging"
         );
         match reading["os"].as_str() {
             Some("windows") => {
@@ -138,7 +149,7 @@ impl MemoryProfile {
                     .context("Windows commit headroom measurement unavailable")?;
                 ensure!(
                     headroom >= model_mib.saturating_add(COMMIT_RESERVE_MIB),
-                    "SSD-VRAM profile refused: insufficient Windows commit headroom"
+                    "owned model launch refused: insufficient Windows commit headroom"
                 );
             }
             Some("linux") => {
@@ -146,7 +157,7 @@ impl MemoryProfile {
                 let psi = reading["linux_memory_psi"]["full_avg10_percent"].as_f64();
                 ensure!(
                     !psi.is_some_and(|pressure| pressure >= 1.0),
-                    "SSD-VRAM profile refused: active Linux memory pressure"
+                    "owned model launch refused: active Linux memory pressure"
                 );
             }
             _ => bail!("SSD-VRAM profile supports only Windows/Linux memory readings"),
@@ -205,6 +216,29 @@ mod tests {
         let windows =
             json!({"os":"windows","physical_available_mib":8000,"commit_headroom_mib":7800});
         assert!(MemoryProfile::validate_pressure(&windows, 3000).is_ok());
+        // With 2.7 GiB weights, 6.3 GiB free RAM must not admit another owned
+        // model, even when the GPU reports enough VRAM.
+        assert!(MemoryProfile::validate_pressure(
+            &json!({"os":"windows","physical_available_mib":6300,"commit_headroom_mib":16000}),
+            2700,
+        )
+        .is_err());
+        assert!(MemoryProfile::validate_pressure(
+            &json!({"os":"windows","physical_available_mib":6800,"commit_headroom_mib":16000}),
+            2700,
+        )
+        .is_ok());
+        // Staging allowance is bounded for very large mmap'd weights.
+        assert!(MemoryProfile::validate_pressure(
+            &json!({"os":"windows","physical_available_mib":7900,"commit_headroom_mib":40000}),
+            12000,
+        )
+        .is_err());
+        assert!(MemoryProfile::validate_pressure(
+            &json!({"os":"windows","physical_available_mib":8192,"commit_headroom_mib":40000}),
+            12000,
+        )
+        .is_ok());
         assert!(MemoryProfile::validate_pressure(
             &json!({"os":"windows","physical_available_mib":3000,"commit_headroom_mib":8000}),
             3000

@@ -336,11 +336,19 @@ fn gpu_memory_gate(
     }))
 }
 
-/// Peak RSS/working set of the owned child, excluding any descendant processes and VRAM.
-fn child_peak_rss_kib(child: &Child) -> Option<u64> {
+/// OS-owned process counters, excluding descendants and GPU allocations.
+#[derive(Default)]
+struct ChildMemoryStats {
+    peak_rss_kib: Option<u64>,
+    peak_commit_mib: Option<u64>,
+}
+
+fn child_memory_stats(child: &Child) -> ChildMemoryStats {
     #[cfg(windows)]
     {
-        let handle = child.raw_handle()?;
+        let Some(handle) = child.raw_handle() else {
+            return ChildMemoryStats::default();
+        };
         let mut info = ProcessMemoryCounters {
             cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
             page_fault_count: 0,
@@ -360,18 +368,32 @@ fn child_peak_rss_kib(child: &Child) -> Option<u64> {
                 std::mem::size_of::<ProcessMemoryCounters>() as u32,
             )
         };
-        (ok != 0).then_some((info.peak_working_set_size / 1024) as u64)
+        if ok != 0 {
+            ChildMemoryStats {
+                peak_rss_kib: Some((info.peak_working_set_size / 1024) as u64),
+                // PSAPI peak PagefileUsage counts process commit, not pages
+                // physically written to a pagefile on disk.
+                peak_commit_mib: Some((info.peak_pagefile_usage / (1024 * 1024)) as u64),
+            }
+        } else {
+            ChildMemoryStats::default()
+        }
     }
     #[cfg(target_os = "linux")]
     {
-        let pid = child.id()?;
-        let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-        parse_linux_peak_rss(&status)
+        let peak_rss_kib = child
+            .id()
+            .and_then(|pid| fs::read_to_string(format!("/proc/{pid}/status")).ok())
+            .and_then(|status| parse_linux_peak_rss(&status));
+        ChildMemoryStats {
+            peak_rss_kib,
+            peak_commit_mib: None,
+        }
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = child;
-        None
+        ChildMemoryStats::default()
     }
 }
 
@@ -396,6 +418,9 @@ pub struct SmokeOptions {
     pub streaming: bool,
     pub require_gpu_evidence: bool,
     pub memory_profile: MemoryProfile,
+    pub workload: acceptance::BenchWorkload,
+    pub max_tokens: u16,
+    pub min_completion_tokens: u16,
 }
 
 /// The owned native process must advertise the caller's selected model ID.
@@ -426,6 +451,9 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         streaming,
         require_gpu_evidence,
         memory_profile,
+        workload,
+        max_tokens,
+        min_completion_tokens,
     } = options;
     ensure!(
         (1..=4096).contains(&max_model_mib),
@@ -436,6 +464,17 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         "startup timeout must be 5..600 seconds"
     );
     ensure!((1..=5).contains(&runs), "smoke runs must be 1..5");
+    ensure!(
+        (1..=2048).contains(&max_tokens),
+        "smoke max_tokens must be 1..2048"
+    );
+    if workload == acceptance::BenchWorkload::LongDecode {
+        ensure!(streaming, "long-decode smoke requires streaming");
+        ensure!(
+            min_completion_tokens >= 64 && min_completion_tokens <= max_tokens,
+            "long-decode smoke requires min_completion_tokens in 64..max_tokens"
+        );
+    }
     ensure!(
         (5..=300).contains(&generation_seconds),
         "generation timeout must be 5..300 seconds"
@@ -463,6 +502,9 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         "model exceeds explicit smoke-test size ceiling"
     );
     let profile = memory_profile.prepare(&evidence, model_bytes).await?;
+    // Applies to the standard baseline as well: a manual smoke must not
+    // overcommit the host just because the opt-in profile is disabled.
+    let pressure_before = MemoryProfile::smoke_headroom(model_bytes)?;
     let gpu_gate = gpu_memory_gate(
         &evidence,
         backend.device.as_deref(),
@@ -527,6 +569,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         return Err(error);
     }
     let load_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let pressure_at_ready = crate::memory::observe(200).ok();
     // Query WDDM only for this owned child, after native model readiness.
     // Native model memory planning is not equivalent to actual GPU allocation.
     #[cfg(windows)]
@@ -552,12 +595,12 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         model: model_id,
         runs,
         warmups: 1,
-        max_tokens: 64,
+        max_tokens,
         streaming,
         generation_seconds,
         reasoning_strength: None,
-        workload: acceptance::BenchWorkload::Arithmetic,
-        min_completion_tokens: 128,
+        workload,
+        min_completion_tokens,
     };
 
     // Bench executes against our child and our gateway only. No unrelated process
@@ -578,7 +621,8 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         }
     };
 
-    let peak_child_rss_kib = child_peak_rss_kib(&child);
+    let child_memory = child_memory_stats(&child);
+    let pressure_after_inference = crate::memory::observe(200).ok();
     let _ = child.start_kill();
     let _ = child.wait().await;
     drop(containment);
@@ -597,7 +641,14 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     report["backend_kind"] = json!(format!("{:?}", backend.kind).to_lowercase());
     report["gpu_preflight"] = gpu_gate;
     report["memory_profile_preflight"] = profile.receipt;
-    report["peak_child_rss_kib"] = json!(peak_child_rss_kib);
+    report["peak_child_rss_kib"] = json!(child_memory.peak_rss_kib);
+    report["peak_child_commit_mib"] = json!(child_memory.peak_commit_mib);
+    report["memory_observations"] = json!({
+        "before_owned_launch": pressure_before,
+        "after_model_ready": pressure_at_ready,
+        "after_inference_before_child_exit": pressure_after_inference,
+        "note": "System-wide snapshots may reflect other workloads. Windows peak child commit is PSAPI peak PagefileUsage (commit charge, NOT disk pagefile bytes). Peak working set is physical RAM resident at a point in time, not total private commit. Absent measurements stay null."
+    });
     report["native_process_stopped"] = json!(true);
     report["native_gpu_offload"] = offload.receipt();
     report["gpu_process_memory"] = json!({
@@ -607,10 +658,14 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         "note": "OS counter for dedicated GPU memory allocated to the owned process; not independent proof that every layer or kernel executed on the selected adapter. Adapter identity is not attested by this counter."
     });
     report["note"] = json!("Opt-in owned local backend smoke; optional backend timing and owned-child peak RSS are recorded. Neither is GPU usage proof. No source paths, model IDs, output or endpoints recorded.");
-    ensure!(
-        report["all_output_pairs_match"] == json!(true),
-        "direct and gateway generated different output"
-    );
+    if workload == acceptance::BenchWorkload::Arithmetic {
+        ensure!(
+            report["all_output_pairs_match"] == json!(true),
+            "direct and gateway generated different output"
+        );
+    } else {
+        acceptance::enforce_long_decode(&report)?;
+    }
     if require_gpu_evidence {
         ensure!(
             report["native_gpu_offload"]["positive_gpu_offload_reported"] == true
@@ -1102,6 +1157,9 @@ mod tests {
                     streaming: false,
                     require_gpu_evidence: false,
                     memory_profile: MemoryProfile::Standard,
+                    workload: acceptance::BenchWorkload::Arithmetic,
+                    max_tokens: 64,
+                    min_completion_tokens: 128,
                 },
             )
             .await;
@@ -1119,10 +1177,41 @@ mod tests {
                 streaming: false,
                 require_gpu_evidence: false,
                 memory_profile: MemoryProfile::Standard,
+                workload: acceptance::BenchWorkload::Arithmetic,
+                max_tokens: 64,
+                min_completion_tokens: 128,
             }
         )
         .await
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn long_decode_smoke_rejects_invalid_budget_without_loading_a_model() {
+        let mut options = SmokeOptions {
+            model_id: "test-model".into(),
+            max_model_mib: 4096,
+            startup_seconds: 30,
+            generation_seconds: 90,
+            gpu_headroom_mib: 1024,
+            runs: 2,
+            streaming: false,
+            require_gpu_evidence: false,
+            memory_profile: MemoryProfile::Standard,
+            workload: acceptance::BenchWorkload::LongDecode,
+            max_tokens: 512,
+            min_completion_tokens: 128,
+        };
+        let error = smoke(backend(), options.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("requires streaming"));
+        options.streaming = true;
+        options.max_tokens = 64;
+        let error = smoke(backend(), options.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("min_completion_tokens"));
+        options.max_tokens = 512;
+        options.min_completion_tokens = 10;
+        let error = smoke(backend(), options).await.unwrap_err();
+        assert!(error.to_string().contains("min_completion_tokens"));
     }
 
     #[test]
