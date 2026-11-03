@@ -143,6 +143,40 @@ These checks do not load model weights. GPU selection fails closed if required n
 
 ### Run an explicitly owned backend
 
+#### Optional SSD + dedicated-VRAM launch profile
+
+Use an existing GGUF on a **local SSD/NVMe**, a native server with GPU support,
+and a known GPU ID from `twarok probe`. Test the available RAM, commit budget,
+VRAM budget and required native flags **without loading the model**:
+
+```sh
+twarok check --server path/to/llama-server --model path/to/model-on-ssd.gguf --backend vulkan --device Vulkan0 --gpu-layers 99 --memory-profile ssd-vram
+```
+
+Only after a passing preflight, opt into the same profile on a separately owned
+model launch (`managed` or `smoke --execute`):
+
+```sh
+twarok managed --server path/to/llama-server --model path/to/model-on-ssd.gguf --backend vulkan --device Vulkan0 --gpu-layers 99 --memory-profile ssd-vram
+```
+
+This profile requests memory-mapped weights (`--load-mode mmap`), lazy mode
+`auto`, GPU KV offload with Q8 K/V cache and Flash Attention, one parallel
+slot, and a disabled in-RAM prompt cache. It requires at least 4 GiB of
+available system RAM, conservative Windows commit headroom, and selected-GPU
+free VRAM greater than the model file size plus a 1 GiB reserve. It checks
+supported flags against the **exact selected binary** and rejects a launch
+when a requirement is missing; the existing `standard` default is unchanged.
+
+**SSD placement is a prerequisite, not automatic:** this does not move model
+files, attest physical storage type, promise GPU-only execution or combine
+separate GPUs' VRAM. Driver allocations may still use shared system memory.
+Q8 KV may change model output; benchmark correctness and memory use before
+keeping this setting. `ssd-vram-no-host` is a separate experimental opt-in
+which also requests `--no-host`; it can be slower or fail on some backends.
+Keep an unmodified standard profile as the rollback. No existing LM Studio
+model or unmanaged worker is modified.
+
 ```sh
 twarok managed \
   --server path/to/llama-server \

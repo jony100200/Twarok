@@ -2,6 +2,7 @@ use crate::{
     acceptance::{self, BenchOptions},
     config::Config,
     gguf,
+    memory_profile::MemoryProfile,
     probe::{self, BackendKind},
     proxy,
 };
@@ -228,12 +229,20 @@ async fn wait_ready(child: &mut Child, port: u16, seconds: u64) -> Result<()> {
 }
 
 // This process owns only the child it created. Never discovers or kills other workers.
-pub async fn managed(listen: SocketAddr, backend: Backend, startup_seconds: u64) -> Result<()> {
+pub async fn managed(
+    listen: SocketAddr,
+    backend: Backend,
+    startup_seconds: u64,
+    memory_profile: MemoryProfile,
+) -> Result<()> {
     ensure!(
         (5..=600).contains(&startup_seconds),
         "startup timeout must be 5..600 seconds"
     );
-    let (backend, _evidence) = backend.preflight().await?;
+    let (backend, evidence) = backend.preflight().await?;
+    let profile = memory_profile
+        .prepare(&evidence, fs::metadata(&backend.model)?.len())
+        .await?;
     let config = Config::new(listen, &format!("http://127.0.0.1:{}", backend.port))?;
 
     let listener = TcpListener::bind(config.listen)
@@ -245,7 +254,7 @@ pub async fn managed(listen: SocketAddr, backend: Backend, startup_seconds: u64)
 
     let mut command = Command::new(&backend.server);
     configure_child_command(&mut command);
-    command.args(backend.arguments()?);
+    command.args(backend.arguments()?).args(&profile.args);
     drop(reservation);
     let mut child = command
         .spawn()
@@ -386,6 +395,7 @@ pub struct SmokeOptions {
     pub runs: u8,
     pub streaming: bool,
     pub require_gpu_evidence: bool,
+    pub memory_profile: MemoryProfile,
 }
 
 /// The owned native process must advertise the caller's selected model ID.
@@ -415,6 +425,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         runs,
         streaming,
         require_gpu_evidence,
+        memory_profile,
     } = options;
     ensure!(
         (1..=4096).contains(&max_model_mib),
@@ -451,6 +462,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         model_bytes <= max_model_mib.saturating_mul(1024 * 1024),
         "model exceeds explicit smoke-test size ceiling"
     );
+    let profile = memory_profile.prepare(&evidence, model_bytes).await?;
     let gpu_gate = gpu_memory_gate(
         &evidence,
         backend.device.as_deref(),
@@ -474,7 +486,9 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     let mut command = Command::new(&backend.server);
     configure_child_command(&mut command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    command.args(smoke_arguments(&backend, &model_id)?);
+    command
+        .args(smoke_arguments(&backend, &model_id)?)
+        .args(&profile.args);
     drop(reservation);
 
     let mut child = command
@@ -582,6 +596,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     report["startup_ms"] = json!(load_ms);
     report["backend_kind"] = json!(format!("{:?}", backend.kind).to_lowercase());
     report["gpu_preflight"] = gpu_gate;
+    report["memory_profile_preflight"] = profile.receipt;
     report["peak_child_rss_kib"] = json!(peak_child_rss_kib);
     report["native_process_stopped"] = json!(true);
     report["native_gpu_offload"] = offload.receipt();
@@ -1086,6 +1101,7 @@ mod tests {
                     runs,
                     streaming: false,
                     require_gpu_evidence: false,
+                    memory_profile: MemoryProfile::Standard,
                 },
             )
             .await;
@@ -1102,6 +1118,7 @@ mod tests {
                 runs: 1,
                 streaming: false,
                 require_gpu_evidence: false,
+                memory_profile: MemoryProfile::Standard,
             }
         )
         .await

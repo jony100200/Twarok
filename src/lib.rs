@@ -4,6 +4,7 @@ pub mod config;
 pub mod gguf;
 pub mod grant;
 pub mod memory;
+pub mod memory_profile;
 pub mod probe;
 pub mod proxy;
 #[cfg(windows)]

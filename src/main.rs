@@ -125,6 +125,9 @@ enum Command {
         /// Require native GPU-layer log evidence or owned-process GPU allocation.
         #[arg(long, default_value_t = false)]
         require_gpu_evidence: bool,
+        /// Opt-in SSD-mmap + VRAM-KV profile; checks headroom before loading any model.
+        #[arg(long, value_enum, default_value = "standard")]
+        memory_profile: twarok::memory_profile::MemoryProfile,
         #[arg(long)]
         execute: bool,
     },
@@ -147,6 +150,9 @@ enum Command {
         device: Option<String>,
         #[arg(long, value_enum, default_value_t = BackendKind::Auto)]
         backend: BackendKind,
+        /// Read-only check of SSD-VRAM launch requirements; never loads a model.
+        #[arg(long, value_enum, default_value = "standard")]
+        memory_profile: twarok::memory_profile::MemoryProfile,
     },
     Managed {
         #[arg(long, value_name = "PATH")]
@@ -167,6 +173,9 @@ enum Command {
         backend: BackendKind,
         #[arg(long, default_value_t = 120)]
         startup_seconds: u64,
+        /// Opt-in SSD-mmap + VRAM-KV profile; default launch remains unchanged.
+        #[arg(long, value_enum, default_value = "standard")]
+        memory_profile: twarok::memory_profile::MemoryProfile,
     },
 }
 
@@ -312,6 +321,7 @@ async fn main() -> Result<()> {
             runs,
             streaming,
             require_gpu_evidence,
+            memory_profile,
             execute,
         } => {
             anyhow::ensure!(
@@ -330,6 +340,7 @@ async fn main() -> Result<()> {
                     runs,
                     streaming,
                     require_gpu_evidence,
+                    memory_profile,
                 },
             )
             .await?;
@@ -347,6 +358,7 @@ async fn main() -> Result<()> {
             gpu_layers,
             device,
             backend: kind,
+            memory_profile,
         } => {
             let selected = backend(
                 server,
@@ -357,8 +369,20 @@ async fn main() -> Result<()> {
                 device,
                 kind,
             );
-            let (_, evidence) = selected.preflight().await?;
-            println!("{}", serde_json::to_string_pretty(&evidence)?);
+            let (selected, evidence) = selected.preflight().await?;
+            if memory_profile.active() {
+                let bytes = std::fs::metadata(&selected.model)?.len();
+                let profile = memory_profile.prepare(&evidence, bytes).await?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "native_preflight": evidence,
+                        "memory_profile_preflight": profile.receipt
+                    }))?
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&evidence)?);
+            }
         }
         Command::Managed {
             server,
@@ -370,6 +394,7 @@ async fn main() -> Result<()> {
             device,
             backend: kind,
             startup_seconds,
+            memory_profile,
         } => {
             let selected = backend(
                 server,
@@ -380,7 +405,7 @@ async fn main() -> Result<()> {
                 device,
                 kind,
             );
-            backend::managed(listen, selected, startup_seconds).await?;
+            backend::managed(listen, selected, startup_seconds, memory_profile).await?;
         }
     }
     Ok(())

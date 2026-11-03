@@ -1,0 +1,248 @@
+//! Opt-in local SSD-mmap and GPU-memory launch profiles.
+//! This module never schedules remote nodes, stages files or controls existing models.
+use anyhow::{bail, ensure, Context, Result};
+use clap::ValueEnum;
+use serde_json::{json, Value};
+use std::ffi::OsString;
+
+const MIB: u64 = 1024 * 1024;
+const RAM_RESERVE_MIB: u64 = 4096;
+const COMMIT_RESERVE_MIB: u64 = 3072;
+const VRAM_RESERVE_MIB: u64 = 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum MemoryProfile {
+    #[default]
+    Standard,
+    /// SSD-friendly mmap weights and VRAM-backed f16->q8 KV; no host-buffer override.
+    SsdVram,
+    /// Same options plus an experimental native host-buffer bypass.
+    SsdVramNoHost,
+}
+
+impl MemoryProfile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::SsdVram => "ssd-vram",
+            Self::SsdVramNoHost => "ssd-vram-no-host",
+        }
+    }
+
+    pub fn active(self) -> bool {
+        self != Self::Standard
+    }
+
+    fn flags(self) -> Vec<(&'static str, Option<&'static str>, &'static str)> {
+        if !self.active() {
+            return Vec::new();
+        }
+        let mut flags = vec![
+            ("--load-mode", Some("mmap"), "load_mode"),
+            ("--lazy-mode", Some("auto"), "lazy_mode"),
+            ("--cache-ram", Some("0"), "cache_ram"),
+            ("--cache-type-k", Some("q8_0"), "cache_type_k"),
+            ("--cache-type-v", Some("q8_0"), "cache_type_v"),
+            ("--flash-attn", Some("on"), "flash_attn"),
+            ("--kv-offload", None, "kv_offload"),
+            ("--parallel", Some("1"), "parallel"),
+        ];
+        if self == Self::SsdVramNoHost {
+            flags.push(("--no-host", None, "no_host"));
+        }
+        flags
+    }
+
+    /// The native process is still the only actor that allocates VRAM.
+    /// This verifies advertised flags and conservative available capacity.
+    /// Neither backend-reported free VRAM nor the OS snapshot attests SSD speed,
+    /// a named GPU allocation, or the absence of driver-shared system memory.
+    pub async fn prepare(self, evidence: &Value, model_bytes: u64) -> Result<ProfileLaunch> {
+        if !self.active() {
+            return Ok(ProfileLaunch {
+                args: Vec::new(),
+                receipt: Value::Null,
+            });
+        }
+        for (flag, _, capability) in self.flags() {
+            ensure!(
+                evidence["backend"]["capabilities"][capability] == true,
+                "selected native backend does not advertise required profile flag {flag}"
+            );
+        }
+        ensure!(
+            evidence["gpu_layers"].as_u64().is_some_and(|n| n > 0),
+            "SSD-VRAM profile requires explicitly requested positive GPU layers"
+        );
+        let device = evidence["selected_device"]
+            .as_str()
+            .context("SSD-VRAM profile requires an enumerated GPU device")?;
+        let devices = evidence["backend"]["devices"]
+            .as_array()
+            .context("SSD-VRAM profile requires native GPU inventory")?;
+        let gpu = devices
+            .iter()
+            .find(|d| d["id"].as_str() == Some(device))
+            .context("selected native GPU not present in the latest inventory")?;
+        let free = gpu["free_mb"]
+            .as_u64()
+            .context("selected native GPU free VRAM cannot be measured")?;
+        let model_mib = model_bytes.div_ceil(MIB);
+        let gpu_minimum = model_mib.saturating_add(VRAM_RESERVE_MIB);
+        ensure!(
+            free >= gpu_minimum,
+            "selected native GPU has insufficient free VRAM for the model and 1 GiB reserve"
+        );
+
+        let pressure = crate::memory::observe(200)?;
+        Self::validate_pressure(&pressure, model_mib)?;
+        Ok(ProfileLaunch {
+            args: self
+                .flags()
+                .into_iter()
+                .flat_map(|(flag, value, _)| {
+                    std::iter::once(OsString::from(flag)).chain(value.map(OsString::from))
+                })
+                .collect(),
+            receipt: json!({
+                "schema": "twarok.ssd_vram_preflight.v1",
+                "memory_profile": self.name(),
+                "backend_flags_verified": true,
+                "gpu_device_enumerated": true,
+                "gpu_reported_free_mib": free,
+                "gpu_required_free_mib": gpu_minimum,
+                "physical_available_mib_before_launch": pressure["physical_available_mib"],
+                "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
+                "ram_reserve_mib": RAM_RESERVE_MIB,
+                "commit_reserve_mib": COMMIT_RESERVE_MIB,
+                "model_bytes": model_bytes,
+                "model_location_attested_ssd": false,
+                "gpu_allocations_attested": false,
+                "note": "Mmap prefers file-backed model pages; it does not itself copy a model to SSD or eliminate CPU RAM. Native flags and conservative available RAM/commit/VRAM are checked before launching ONLY an owned process. GPU free memory is native-reported; WDDM shared-memory fallback remains possible. Q8 KV and Flash Attention can affect output or be unsupported by a GPU kernel. No model inference or quality gain is established by this preflight."
+            }),
+        })
+    }
+
+    fn validate_pressure(reading: &Value, model_mib: u64) -> Result<()> {
+        let available = reading["physical_available_mib"]
+            .as_u64()
+            .context("available RAM measurement unavailable")?;
+        ensure!(
+            available >= RAM_RESERVE_MIB,
+            "SSD-VRAM profile refused: available physical RAM under 4 GiB"
+        );
+        match reading["os"].as_str() {
+            Some("windows") => {
+                let headroom = reading["commit_headroom_mib"]
+                    .as_u64()
+                    .context("Windows commit headroom measurement unavailable")?;
+                ensure!(
+                    headroom >= model_mib.saturating_add(COMMIT_RESERVE_MIB),
+                    "SSD-VRAM profile refused: insufficient Windows commit headroom"
+                );
+            }
+            Some("linux") => {
+                // Linux allows overcommit; Committed_AS is not an allocation budget.
+                let psi = reading["linux_memory_psi"]["full_avg10_percent"].as_f64();
+                ensure!(
+                    !psi.is_some_and(|pressure| pressure >= 1.0),
+                    "SSD-VRAM profile refused: active Linux memory pressure"
+                );
+            }
+            _ => bail!("SSD-VRAM profile supports only Windows/Linux memory readings"),
+        }
+        Ok(())
+    }
+}
+
+pub struct ProfileLaunch {
+    pub args: Vec<OsString>,
+    pub receipt: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn supported() -> Value {
+        json!({
+            "gpu_layers":99,
+            "selected_device":"Vulkan2",
+            "backend":{
+                "capabilities":{
+                    "load_mode":true, "lazy_mode":true, "cache_ram":true,
+                    "cache_type_k":true, "cache_type_v":true, "flash_attn":true,
+                    "kv_offload":true,"parallel":true,"no_host":true
+                },
+                "devices":[{"id":"Vulkan2","free_mb":16384}]
+            }
+        })
+    }
+
+    #[test]
+    fn standard_profile_never_adds_any_flags() {
+        assert!(MemoryProfile::Standard.flags().is_empty());
+        assert!(!MemoryProfile::Standard.active());
+    }
+
+    #[test]
+    fn opt_in_profile_uses_mmap_gpu_kv_and_one_slot_without_host_bypass() {
+        let flags = MemoryProfile::SsdVram.flags();
+        assert!(flags.contains(&("--load-mode", Some("mmap"), "load_mode")));
+        assert!(flags.contains(&("--cache-type-k", Some("q8_0"), "cache_type_k")));
+        assert!(flags.contains(&("--cache-type-v", Some("q8_0"), "cache_type_v")));
+        assert!(flags.contains(&("--flash-attn", Some("on"), "flash_attn")));
+        assert!(flags.contains(&("--cache-ram", Some("0"), "cache_ram")));
+        assert!(!flags.iter().any(|(flag, _, _)| *flag == "--no-host"));
+        assert!(MemoryProfile::SsdVramNoHost
+            .flags()
+            .iter()
+            .any(|(flag, _, _)| *flag == "--no-host"));
+    }
+
+    #[test]
+    fn pressure_is_not_confused_with_ram_and_linux_overcommit() {
+        let windows =
+            json!({"os":"windows","physical_available_mib":8000,"commit_headroom_mib":7800});
+        assert!(MemoryProfile::validate_pressure(&windows, 3000).is_ok());
+        assert!(MemoryProfile::validate_pressure(
+            &json!({"os":"windows","physical_available_mib":3000,"commit_headroom_mib":8000}),
+            3000
+        )
+        .is_err());
+        assert!(MemoryProfile::validate_pressure(
+            &json!({"os":"windows","physical_available_mib":8000,"commit_headroom_mib":3500}),
+            3000
+        )
+        .is_err());
+        let linux = json!({"os":"linux","physical_available_mib":8000,"commit_headroom_mib":0,"linux_memory_psi":{"full_avg10_percent":0.0}});
+        assert!(MemoryProfile::validate_pressure(&linux, 3000).is_ok());
+        assert!(MemoryProfile::validate_pressure(&json!({"os":"linux","physical_available_mib":8000,"linux_memory_psi":{"full_avg10_percent":2.0}}),3000).is_err());
+    }
+
+    #[tokio::test]
+    async fn profile_fails_closed_before_spawning_on_insufficient_native_capability() {
+        let mut evidence = supported();
+        evidence["backend"]["capabilities"]["cache_ram"] = json!(false);
+        assert!(MemoryProfile::SsdVram
+            .prepare(&evidence, 1024 * MIB)
+            .await
+            .is_err());
+        evidence = supported();
+        evidence["gpu_layers"] = json!(0);
+        assert!(MemoryProfile::SsdVram
+            .prepare(&evidence, 1024 * MIB)
+            .await
+            .is_err());
+        evidence = supported();
+        evidence["backend"]["devices"][0]["free_mb"] = json!(200);
+        assert!(MemoryProfile::SsdVram
+            .prepare(&evidence, 1024 * MIB)
+            .await
+            .is_err());
+        assert!(MemoryProfile::Standard
+            .prepare(&Value::Null, 0)
+            .await
+            .is_ok());
+    }
+}
