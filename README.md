@@ -178,6 +178,36 @@ which also requests `--no-host`; it can be slower or fail on some backends.
 Keep an unmodified standard profile as the rollback. No existing LM Studio
 model or unmanaged worker is modified.
 
+For an **oversized model** that cannot be placed entirely in one GPU's free
+VRAM, use the separate `ssd-vram-tiered` profile. It takes advantage of the
+native backend's automatic GPU layer fit rather than assuming the whole GGUF
+must fit in VRAM. **Do not specify GPU layers**: the profile requires
+`--gpu-layers 0` (the CLI default) and omits `--n-gpu-layers` from the
+native command so the native `auto` default can take effect. Explicitly
+select one supported GPU. Start with a *read-only check*:
+
+```sh
+twarok check --server path/to/llama-server --model path/to/model-on-ssd.gguf --backend vulkan --device Vulkan0 --memory-profile ssd-vram-tiered --for-smoke
+```
+
+It validates actual backend `--fit` support, mmap and Q8 KV flags, the
+selected GPU's reported available memory (including a reserve), at least
+4 GiB host RAM reserve plus up to 4 GiB model staging, and bounded Windows
+commit headroom. The receipt reports when the GGUF file is larger than the
+safe GPU weight budget; **this is not a prediction of working fit or speed**.
+File bytes can undercount sharded models. Mapped SSD pages can generate
+significant disk I/O when models exceed RAM and VRAM. Do not mistake
+file-backed pages for actual system memory saved.
+
+Only after verifying a controlled test model, use the same mode on an
+explicitly owned `smoke --execute` or `managed` launch. For smoke, specify
+`--max-model-mib` to allow the selected model size (tiered mode permits up
+to 262144 MiB; ordinary smoke stays limited to 4096 MiB). Confirm
+GPU offload, working-set and commit measurements, token speed, and answer
+quality. The model is not downloaded, moved or loaded by `check`. Native
+`--fit` is not an expert cache; a future MoE cache needs separate native
+benchmarks. Ongon continues to own machine-wide scheduling and leases.
+
 For **owned smoke tests**, the same conservative RAM and Windows commit gate
 also applies to the standard baseline, preventing a comparison from starting
 a model when another program has consumed the memory budget. This cannot

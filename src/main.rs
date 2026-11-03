@@ -394,6 +394,7 @@ async fn main() -> Result<()> {
                 let smoke_headroom = if for_smoke {
                     Some(twarok::memory_profile::MemoryProfile::smoke_headroom(
                         bytes,
+                        memory_profile,
                     )?)
                 } else {
                     None

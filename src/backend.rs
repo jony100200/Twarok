@@ -201,6 +201,20 @@ impl Backend {
         }
         Ok(args)
     }
+
+    /// Tiered native --fit must get an UNSET layer count. Passing an explicit
+    /// --n-gpu-layers=0 or 99 can prevent native automatic placement.
+    pub fn arguments_for_profile(&self, profile: MemoryProfile) -> Result<Vec<OsString>> {
+        let mut args = self.arguments()?;
+        if profile.native_auto_fit() {
+            let index = args
+                .iter()
+                .position(|value| value == std::ffi::OsStr::new("--n-gpu-layers"))
+                .context("native GPU layer argument missing")?;
+            args.drain(index..index + 2);
+        }
+        Ok(args)
+    }
 }
 
 async fn wait_ready(child: &mut Child, port: u16, seconds: u64) -> Result<()> {
@@ -254,7 +268,9 @@ pub async fn managed(
 
     let mut command = Command::new(&backend.server);
     configure_child_command(&mut command);
-    command.args(backend.arguments()?).args(&profile.args);
+    command
+        .args(backend.arguments_for_profile(memory_profile)?)
+        .args(&profile.args);
     drop(reservation);
     let mut child = command
         .spawn()
@@ -308,6 +324,7 @@ fn gpu_memory_gate(
     selected: Option<&str>,
     model_bytes: u64,
     headroom_mib: u64,
+    memory_profile: MemoryProfile,
 ) -> Result<Value> {
     let Some(id) = selected else {
         return Ok(json!({"required": false, "selected_device_verified": false}));
@@ -322,17 +339,23 @@ fn gpu_memory_gate(
     let free = device["free_mb"]
         .as_u64()
         .context("native GPU free memory not measured")?;
-    let required = model_bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024) + headroom_mib;
+    let required = if memory_profile.native_auto_fit() {
+        headroom_mib.saturating_add(512)
+    } else {
+        model_bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024) + headroom_mib
+    };
     ensure!(
         free >= required,
-        "selected GPU reports insufficient free VRAM for model plus headroom"
+        "selected GPU reports insufficient free VRAM for requested profile and headroom"
     );
     Ok(json!({
         "required": true,
         "selected_device_verified": true,
         "free_vram_mib_at_preflight": free,
         "required_minimum_free_vram_mib": required,
-        "note": "Native reported free VRAM at preflight. GPU allocation, usage and execution require separate verification."
+        "native_auto_fit_requested": memory_profile.native_auto_fit(),
+        "model_exceeds_gpu_weight_budget": model_bytes.div_ceil(1024 * 1024) > free.saturating_sub(headroom_mib),
+        "note": "Native reported free VRAM at preflight. Tiered mode only requires safe GPU working headroom, not full model residency; the native engine must determine actual weight placement. Neither successful fit nor inference speed is proven."
     }))
 }
 
@@ -425,8 +448,12 @@ pub struct SmokeOptions {
 
 /// The owned native process must advertise the caller's selected model ID.
 /// This helper only prepares arguments; it does not start a backend.
-fn smoke_arguments(backend: &Backend, model_id: &str) -> Result<Vec<OsString>> {
-    let mut args = backend.arguments()?;
+fn smoke_arguments(
+    backend: &Backend,
+    model_id: &str,
+    memory_profile: MemoryProfile,
+) -> Result<Vec<OsString>> {
+    let mut args = backend.arguments_for_profile(memory_profile)?;
     args.extend([
         OsString::from("--alias"),
         OsString::from(model_id),
@@ -456,8 +483,13 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         min_completion_tokens,
     } = options;
     ensure!(
-        (1..=4096).contains(&max_model_mib),
-        "model size limit must be 1..4096 MiB"
+        (1..=if memory_profile.native_auto_fit() {
+            262_144
+        } else {
+            4096
+        })
+            .contains(&max_model_mib),
+        "model size limit must be 1..4096 MiB, or 1..262144 MiB for explicit tiered mode"
     );
     ensure!(
         (5..=600).contains(&startup_seconds),
@@ -493,8 +525,9 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     // Check model metadata and native backend compatibility before reserving ports.
     let (mut backend, evidence) = requested.preflight().await?;
     ensure!(
-        !require_gpu_evidence || (backend.device.is_some() && backend.gpu_layers > 0),
-        "strict GPU evidence requires an explicitly selected GPU and positive layer count"
+        !require_gpu_evidence
+            || (backend.device.is_some() && (backend.gpu_layers > 0 || memory_profile.native_auto_fit())),
+        "strict GPU evidence requires a selected GPU and either positive layers or native tiered fit"
     );
     let model_bytes = fs::metadata(&backend.model)?.len();
     ensure!(
@@ -504,12 +537,13 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     let profile = memory_profile.prepare(&evidence, model_bytes).await?;
     // Applies to the standard baseline as well: a manual smoke must not
     // overcommit the host just because the opt-in profile is disabled.
-    let pressure_before = MemoryProfile::smoke_headroom(model_bytes)?;
+    let pressure_before = MemoryProfile::smoke_headroom(model_bytes, memory_profile)?;
     let gpu_gate = gpu_memory_gate(
         &evidence,
         backend.device.as_deref(),
         model_bytes,
         gpu_headroom_mib,
+        memory_profile,
     )?;
 
     // Both ports are OS-chosen ephemeral loopback listeners. No live port is reused.
@@ -529,7 +563,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     configure_child_command(&mut command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command
-        .args(smoke_arguments(&backend, &model_id)?)
+        .args(smoke_arguments(&backend, &model_id, memory_profile)?)
         .args(&profile.args);
     drop(reservation);
 
@@ -1109,7 +1143,7 @@ mod tests {
         let selected = backend();
         let managed = selected.arguments()?;
         assert!(!managed.iter().any(|arg| arg.to_string_lossy() == "--alias"));
-        let smoke = smoke_arguments(&selected, "owned-test-model")?;
+        let smoke = smoke_arguments(&selected, "owned-test-model", MemoryProfile::Standard)?;
         assert!(smoke.windows(2).any(|pair| {
             pair[0].to_string_lossy() == "--reasoning" && pair[1].to_string_lossy() == "off"
         }));
@@ -1218,13 +1252,93 @@ mod tests {
     fn gpu_headroom_rejects_unverified_capacity() {
         let evidence = json!({"backend":{"devices":[{"id":"SYCL0","free_mb":1400}]}});
         let model = 800 * 1024 * 1024;
-        assert!(gpu_memory_gate(&evidence, Some("SYCL0"), model, 1024).is_err());
-        assert!(gpu_memory_gate(&evidence, Some("SYCL1"), model, 256).is_err());
-        assert!(gpu_memory_gate(&evidence, Some("SYCL0"), model, 256).is_ok());
+        assert!(gpu_memory_gate(
+            &evidence,
+            Some("SYCL0"),
+            model,
+            1024,
+            MemoryProfile::Standard
+        )
+        .is_err());
+        assert!(gpu_memory_gate(
+            &evidence,
+            Some("SYCL1"),
+            model,
+            256,
+            MemoryProfile::Standard
+        )
+        .is_err());
+        assert!(gpu_memory_gate(
+            &evidence,
+            Some("SYCL0"),
+            model,
+            256,
+            MemoryProfile::Standard
+        )
+        .is_ok());
         assert_eq!(
-            gpu_memory_gate(&evidence, None, model, 1024).unwrap()["required"],
+            gpu_memory_gate(&evidence, None, model, 1024, MemoryProfile::Standard).unwrap()
+                ["required"],
             false
         );
+    }
+
+    #[test]
+    fn native_tiered_fit_unsets_gpu_layer_count_without_changing_standard_argv() {
+        let mut selected = backend();
+        selected.gpu_layers = 0;
+        selected.device = Some("Vulkan2".into());
+        let standard = selected
+            .arguments_for_profile(MemoryProfile::Standard)
+            .unwrap();
+        assert!(standard
+            .windows(2)
+            .any(|pair| pair[0] == "--n-gpu-layers" && pair[1] == "0"));
+        let tiered = selected
+            .arguments_for_profile(MemoryProfile::SsdVramTiered)
+            .unwrap();
+        assert!(!tiered.iter().any(|arg| arg == "--n-gpu-layers"));
+        assert!(tiered
+            .windows(2)
+            .any(|pair| pair[0] == "--device" && pair[1] == "Vulkan2"));
+        assert_eq!(standard.len(), tiered.len() + 2);
+        let smoke = smoke_arguments(&selected, "owned-test", MemoryProfile::SsdVramTiered).unwrap();
+        assert!(smoke.iter().any(|arg| arg == "--alias"));
+        assert!(!smoke.iter().any(|arg| arg == "--n-gpu-layers"));
+    }
+
+    #[test]
+    fn oversized_model_may_enter_tiered_gpu_headroom_gate_but_not_standard_gate() {
+        let model_bytes = 42 * 1024 * 1024 * 1024_u64;
+        let evidence = json!({"backend":{"devices":[{"id":"Vulkan2","free_mb":18000}]}});
+        assert!(gpu_memory_gate(
+            &evidence,
+            Some("Vulkan2"),
+            model_bytes,
+            1024,
+            MemoryProfile::Standard
+        )
+        .is_err());
+        let report = gpu_memory_gate(
+            &evidence,
+            Some("Vulkan2"),
+            model_bytes,
+            1024,
+            MemoryProfile::SsdVramTiered,
+        )
+        .unwrap();
+        assert_eq!(report["native_auto_fit_requested"], true);
+        assert_eq!(report["model_exceeds_gpu_weight_budget"], true);
+        assert_eq!(report["required_minimum_free_vram_mib"], 1536);
+        let low = json!({"backend":{"devices":[{"id":"Vulkan2","free_mb":1500}]}});
+        assert!(gpu_memory_gate(
+            &low,
+            Some("Vulkan2"),
+            model_bytes,
+            1024,
+            MemoryProfile::SsdVramTiered
+        )
+        .is_err());
     }
 
     #[test]

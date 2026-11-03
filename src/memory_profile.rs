@@ -12,6 +12,7 @@ const RAM_RESERVE_MIB: u64 = 4096;
 const MAX_STAGING_MIB: u64 = 4096;
 const COMMIT_RESERVE_MIB: u64 = 3072;
 const VRAM_RESERVE_MIB: u64 = 1024;
+const MIN_GPU_WORK_MIB: u64 = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum MemoryProfile {
@@ -21,21 +22,32 @@ pub enum MemoryProfile {
     SsdVram,
     /// Same options plus an experimental native host-buffer bypass.
     SsdVramNoHost,
+    /// SSD-mapped weights with native automatic GPU/CPU fit for oversized GGUFs.
+    SsdVramTiered,
 }
 
 impl MemoryProfile {
     /// Conservative admission for an explicitly owned local smoke run.
     /// Never assumes that spare GPU memory can substitute for process RAM.
-    pub fn smoke_headroom(model_bytes: u64) -> Result<Value> {
+    pub fn smoke_headroom(model_bytes: u64, profile: Self) -> Result<Value> {
         let reading = crate::memory::observe(200)?;
-        Self::validate_pressure(&reading, model_bytes.div_ceil(MIB))?;
+        if profile.native_auto_fit() {
+            Self::validate_pressure_for_profile(&reading, model_bytes.div_ceil(MIB), profile)?;
+        } else {
+            Self::validate_pressure(&reading, model_bytes.div_ceil(MIB))?;
+        }
         Ok(reading)
+    }
+
+    pub fn native_auto_fit(self) -> bool {
+        self == Self::SsdVramTiered
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Standard => "standard",
             Self::SsdVram => "ssd-vram",
             Self::SsdVramNoHost => "ssd-vram-no-host",
+            Self::SsdVramTiered => "ssd-vram-tiered",
         }
     }
 
@@ -60,6 +72,12 @@ impl MemoryProfile {
         if self == Self::SsdVramNoHost {
             flags.push(("--no-host", None, "no_host"));
         }
+        if self.native_auto_fit() {
+            flags.extend([
+                ("--fit", Some("on"), "native_fit"),
+                ("--fit-target", Some("1024"), "native_fit"),
+            ]);
+        }
         flags
     }
 
@@ -80,10 +98,17 @@ impl MemoryProfile {
                 "selected native backend does not advertise required profile flag {flag}"
             );
         }
-        ensure!(
-            evidence["gpu_layers"].as_u64().is_some_and(|n| n > 0),
-            "SSD-VRAM profile requires explicitly requested positive GPU layers"
-        );
+        if self.native_auto_fit() {
+            ensure!(
+                evidence["gpu_layers"].as_u64() == Some(0),
+                "tiered profile requires --gpu-layers 0 (native fit selects GPU layers)"
+            );
+        } else {
+            ensure!(
+                evidence["gpu_layers"].as_u64().is_some_and(|n| n > 0),
+                "SSD-VRAM profile requires explicitly requested positive GPU layers"
+            );
+        }
         let device = evidence["selected_device"]
             .as_str()
             .context("SSD-VRAM profile requires an enumerated GPU device")?;
@@ -98,14 +123,18 @@ impl MemoryProfile {
             .as_u64()
             .context("selected native GPU free VRAM cannot be measured")?;
         let model_mib = model_bytes.div_ceil(MIB);
-        let gpu_minimum = model_mib.saturating_add(VRAM_RESERVE_MIB);
+        let gpu_minimum = if self.native_auto_fit() {
+            VRAM_RESERVE_MIB + MIN_GPU_WORK_MIB
+        } else {
+            model_mib.saturating_add(VRAM_RESERVE_MIB)
+        };
         ensure!(
             free >= gpu_minimum,
-            "selected native GPU has insufficient free VRAM for the model and 1 GiB reserve"
+            "selected native GPU has insufficient free VRAM for the requested memory profile"
         );
 
         let pressure = crate::memory::observe(200)?;
-        Self::validate_pressure(&pressure, model_mib)?;
+        Self::validate_pressure_for_profile(&pressure, model_mib, self)?;
         Ok(ProfileLaunch {
             args: self
                 .flags()
@@ -121,6 +150,10 @@ impl MemoryProfile {
                 "gpu_device_enumerated": true,
                 "gpu_reported_free_mib": free,
                 "gpu_required_free_mib": gpu_minimum,
+                "gpu_max_weight_budget_mib": free.saturating_sub(VRAM_RESERVE_MIB),
+                "model_larger_than_gpu_weight_budget": model_mib > free.saturating_sub(VRAM_RESERVE_MIB),
+                "native_auto_fit_requested": self.native_auto_fit(),
+                "native_gpu_layer_count_unset": self.native_auto_fit(),
                 "physical_available_mib_before_launch": pressure["physical_available_mib"],
                 "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
                 "ram_reserve_mib": RAM_RESERVE_MIB,
@@ -129,12 +162,16 @@ impl MemoryProfile {
                 "model_bytes": model_bytes,
                 "model_location_attested_ssd": false,
                 "gpu_allocations_attested": false,
-                "note": "Mmap prefers file-backed model pages; it does not itself copy a model to SSD or eliminate CPU RAM. Native flags and conservative available RAM/commit/VRAM are checked before launching ONLY an owned process. GPU free memory is native-reported; WDDM shared-memory fallback remains possible. Q8 KV and Flash Attention can affect output or be unsupported by a GPU kernel. No model inference or quality gain is established by this preflight."
+                "note": "Mmap permits file-backed weight pages, not GPU-like SSD speed. Tiered mode leaves GPU layer count unset and requests native --fit; the native engine alone chooses actual placement and may still OOM or page heavily. The GPU weight budget is an upper bound from a momentary inventory, not predicted residency. SSD location, GPU allocation, performance and inference correctness are NOT attested. No live model or other process is changed by this preflight."
             }),
         })
     }
 
     fn validate_pressure(reading: &Value, model_mib: u64) -> Result<()> {
+        Self::validate_pressure_for_profile(reading, model_mib, Self::Standard)
+    }
+
+    fn validate_pressure_for_profile(reading: &Value, model_mib: u64, profile: Self) -> Result<()> {
         let available = reading["physical_available_mib"]
             .as_u64()
             .context("available RAM measurement unavailable")?;
@@ -148,7 +185,13 @@ impl MemoryProfile {
                     .as_u64()
                     .context("Windows commit headroom measurement unavailable")?;
                 ensure!(
-                    headroom >= model_mib.saturating_add(COMMIT_RESERVE_MIB),
+                    headroom
+                        >= (if profile.native_auto_fit() {
+                            model_mib.min(MAX_STAGING_MIB)
+                        } else {
+                            model_mib
+                        })
+                        .saturating_add(COMMIT_RESERVE_MIB),
                     "owned model launch refused: insufficient Windows commit headroom"
                 );
             }
@@ -166,6 +209,7 @@ impl MemoryProfile {
     }
 }
 
+#[derive(Debug)]
 pub struct ProfileLaunch {
     pub args: Vec<OsString>,
     pub receipt: Value,
@@ -175,6 +219,73 @@ pub struct ProfileLaunch {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tiered_mode_requires_native_fit_and_never_forces_host_bypass() {
+        let profile = MemoryProfile::SsdVramTiered;
+        assert!(profile.active());
+        assert!(profile.native_auto_fit());
+        assert!(profile
+            .flags()
+            .contains(&("--fit", Some("on"), "native_fit")));
+        assert!(profile
+            .flags()
+            .contains(&("--fit-target", Some("1024"), "native_fit")));
+        assert!(!profile
+            .flags()
+            .iter()
+            .any(|(flag, _, _)| *flag == "--no-host"));
+        assert!(!MemoryProfile::SsdVram.native_auto_fit());
+        assert!(!MemoryProfile::SsdVramNoHost.native_auto_fit());
+    }
+
+    #[test]
+    fn tiered_uses_bounded_commit_headroom_but_refuses_host_memory_pressure() {
+        let ten_gib_available = json!({
+            "os":"windows",
+            "physical_available_mib":10000,
+            "commit_headroom_mib":7168
+        });
+        let huge_file_mib = 90 * 1024;
+        assert!(MemoryProfile::validate_pressure_for_profile(
+            &ten_gib_available,
+            huge_file_mib,
+            MemoryProfile::SsdVramTiered
+        )
+        .is_ok());
+        assert!(MemoryProfile::validate_pressure(&ten_gib_available, huge_file_mib).is_err());
+        assert!(MemoryProfile::validate_pressure_for_profile(
+            &json!({"os":"windows","physical_available_mib":10000,"commit_headroom_mib":7167}),
+            huge_file_mib,
+            MemoryProfile::SsdVramTiered
+        )
+        .is_err());
+        assert!(MemoryProfile::validate_pressure_for_profile(
+            &json!({"os":"windows","physical_available_mib":7900,"commit_headroom_mib":20000}),
+            huge_file_mib,
+            MemoryProfile::SsdVramTiered
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn tiered_fails_closed_on_missing_native_fit_or_explicit_gpu_layers() {
+        let mut report = supported();
+        report["gpu_layers"] = json!(0);
+        report["backend"]["capabilities"]["native_fit"] = json!(false);
+        let err = MemoryProfile::SsdVramTiered
+            .prepare(&report, 90 * 1024 * MIB)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("--fit"));
+        report["backend"]["capabilities"]["native_fit"] = json!(true);
+        report["gpu_layers"] = json!(99);
+        let err = MemoryProfile::SsdVramTiered
+            .prepare(&report, 90 * 1024 * MIB)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("--gpu-layers 0"));
+    }
+
     fn supported() -> Value {
         json!({
             "gpu_layers":99,
@@ -183,7 +294,7 @@ mod tests {
                 "capabilities":{
                     "load_mode":true, "lazy_mode":true, "cache_ram":true,
                     "cache_type_k":true, "cache_type_v":true, "flash_attn":true,
-                    "kv_offload":true,"parallel":true,"no_host":true
+                    "kv_offload":true,"parallel":true,"no_host":true,"native_fit":true
                 },
                 "devices":[{"id":"Vulkan2","free_mb":16384}]
             }

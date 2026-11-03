@@ -60,6 +60,7 @@ fn inspect_reader<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Value> {
             }
         }
     }
+
     read_tensor_headers(&mut reader, tensor_count, file_bytes)?;
     Ok(json!({
         "gguf_version": version,
@@ -124,6 +125,8 @@ fn should_include(key: &str) -> bool {
         key,
         "general.architecture" | "general.name" | "general.file_type"
     ) || key.ends_with(".block_count")
+        || key.ends_with(".expert_count")
+        || key.ends_with(".expert_used_count")
         || key.ends_with(".context_length")
         || key.ends_with(".embedding_length")
         || key.ends_with(".attention.head_count")
@@ -278,6 +281,24 @@ impl<R: Read + Seek> Header<R> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn exposes_bounded_moe_expert_counts_without_reading_tensors() {
+        let mut bytes = bare(0, 3);
+        string(&mut bytes, "general.architecture");
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        string(&mut bytes, "qwen3moe");
+        string(&mut bytes, "qwen3moe.expert_count");
+        bytes.extend_from_slice(&4_u32.to_le_bytes());
+        bytes.extend_from_slice(&128_u32.to_le_bytes());
+        string(&mut bytes, "qwen3moe.expert_used_count");
+        bytes.extend_from_slice(&4_u32.to_le_bytes());
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        let result = inspect_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+        assert_eq!(result["metadata"]["qwen3moe.expert_count"], 128);
+        assert_eq!(result["metadata"]["qwen3moe.expert_used_count"], 8);
+        assert_eq!(result["tensor_count"], 0);
+    }
 
     fn string(buf: &mut Vec<u8>, value: &str) {
         buf.extend_from_slice(&(value.len() as u64).to_le_bytes());

@@ -76,7 +76,7 @@ impl ProbeReport {
                 "parallel": has_flag(&self.help, "--parallel"),
                 "no_host": has_flag(&self.help, "--no-host"),
                 "n_cpu_moe": has_flag(&self.help, "--n-cpu-moe"),
-                "native_fit": has_flag(&self.help, "--fit-target") && has_flag(&self.help, "--fit-ctx"),
+                "native_fit": has_flag(&self.help, "--fit") && has_flag(&self.help, "--fit-target") && has_flag(&self.help, "--fit-ctx"),
                 "decision_seqs": has_flag(&self.help, "--decision-seqs"),
             },
             "note": "Read-only process probing; no model weights loaded or inference measured."
@@ -363,6 +363,15 @@ fn has_flag(help: &str, flag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_flag_is_not_inferred_from_fit_target_or_fit_context_alone() {
+        assert!(!has_flag("--fit-target MiB --fit-ctx N", "--fit"));
+        assert!(has_flag(
+            "--fit [on|off] --fit-target MiB --fit-ctx N",
+            "--fit"
+        ));
+    }
 
     fn report(devices: Vec<Device>) -> ProbeReport {
         ProbeReport {
