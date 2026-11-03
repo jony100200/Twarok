@@ -233,12 +233,21 @@ An owned `smoke --memory-profile ssd-vram-moe-cache --execute` additionally
 requires the native startup logs to report a **positive GPU cache allocation**;
 an offered budget without a usable cache does not pass. Cache size is chosen
 at startup, while native SLRU adapts which experts occupy the slots during
-generation. During this owned test, a watchdog stops its child if physical
-RAM falls below 4 GiB or Windows commit headroom below 3 GiB; it never
-interferes with other applications. No runtime cache-resizing, CPU/GPU overlap speedup, or measured
-cache hit rate is claimed. The engine can still run slowly with SSD misses
+generation. During native **startup and inference** of an owned MoE-cache
+process, a roughly one-second watchdog stops that child if physical RAM
+falls below 8 GiB or Windows commit headroom below 3 GiB; it never
+interferes with other applications. Completed owned tests record native
+cache hits, misses, calculated hit rate and uploaded MiB where the backend
+emits its destructor counters. Startup failures report only an allowlisted
+diagnostic class, never arbitrary native logs. Absent cache metrics stay
+unknown; they must not be interpreted as zero misses. No runtime
+cache-resizing or CPU/GPU overlap speedup is claimed. The engine can still run slowly with SSD misses
 or fail if the native backend cannot allocate its buffers. Compare against
 `ssd-vram-tiered` using the same GGUF, device and prompts before adoption.
+On Windows, mmap-backed model loads can rapidly consume physical RAM as
+file-backed pages are faulted in; successful admission is not a guarantee
+that available RAM will remain stable. Do not bypass a watchdog stop merely
+to complete a comparison.
 
 For **owned smoke tests**, the same conservative RAM and Windows commit gate
 also applies to the standard baseline, preventing a comparison from starting

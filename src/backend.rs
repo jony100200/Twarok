@@ -31,14 +31,101 @@ struct NativeOffload {
     layers: Option<u32>,
     total_layers: Option<u32>,
     moe_cache_allocated_mib: Option<f64>,
+    moe_small: Option<MoeTraffic>,
+    moe_large: Option<MoeTraffic>,
+    native_failure_class: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct MoeTraffic {
+    hits: u64,
+    misses: u64,
+    uploaded_mib: f64,
+}
+
+impl MoeTraffic {
+    fn merge(self, other: Self) -> Self {
+        Self {
+            hits: self.hits.saturating_add(other.hits),
+            misses: self.misses.saturating_add(other.misses),
+            uploaded_mib: self.uploaded_mib + other.uploaded_mib,
+        }
+    }
+}
+
+fn parse_moe_traffic(text: &str) -> Option<(bool, MoeTraffic)> {
+    if !text.contains("llama_moe_cache:") {
+        return None;
+    }
+    let small = if text.contains("ubatch <= 8:") {
+        true
+    } else if text.contains("ubatch  > 8:") {
+        false
+    } else {
+        return None;
+    };
+    let hits = text
+        .split("hits = ")
+        .nth(1)?
+        .split(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    let misses = text
+        .split("misses = ")
+        .nth(1)?
+        .split(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    let uploaded_mib: f64 = text
+        .split("uploaded = ")
+        .nth(1)?
+        .split(" MiB")
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    if !uploaded_mib.is_finite() || uploaded_mib < 0.0 {
+        return None;
+    }
+    Some((
+        small,
+        MoeTraffic {
+            hits,
+            misses,
+            uploaded_mib,
+        },
+    ))
+}
+
+fn native_failure_class(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("out of memory") || lower.contains("failed to allocate") {
+        Some("allocation_failure")
+    } else if lower.contains("unrecognized argument") || lower.contains("unknown argument") {
+        Some("unsupported_native_argument")
+    } else if lower.contains("moe cache") && (lower.contains("failed") || lower.contains("error")) {
+        Some("moe_cache_initialization")
+    } else if lower.contains("failed to load model") || lower.contains("error loading model") {
+        Some("model_load_failure")
+    } else if lower.contains("vulkan") && lower.contains("error") {
+        Some("vulkan_backend_failure")
+    } else if lower.contains("unsupported model") {
+        Some("unsupported_model")
+    } else {
+        None
+    }
 }
 
 fn critical_owned_memory(reading: &Value) -> Option<&'static str> {
     let Some(ram) = reading["physical_available_mib"].as_u64() else {
         return Some("physical RAM availability cannot be measured");
     };
-    if ram < 4096 {
-        return Some("physical RAM fell below the 4 GiB safety floor");
+    if ram < 8192 {
+        return Some("physical RAM fell below the 8 GiB MoE smoke safety floor");
     }
     if reading["os"] == "windows" {
         let Some(headroom) = reading["commit_headroom_mib"].as_u64() else {
@@ -62,11 +149,28 @@ fn critical_owned_memory(reading: &Value) -> Option<&'static str> {
 // processes are never searched for, adopted, stopped or reconfigured.
 async fn watch_owned_moe_memory() -> Result<()> {
     loop {
-        sleep(Duration::from_secs(2)).await;
+        sleep(Duration::from_secs(1)).await;
         let reading = tokio::task::spawn_blocking(|| crate::memory::observe(200)).await??;
         if let Some(reason) = critical_owned_memory(&reading) {
-            bail!("stopping owned MoE smoke: {reason}");
+            bail!("stopping owned MoE native process: {reason}");
         }
+    }
+}
+
+// The watchdog must cover native model STARTUP as well as generation. Model
+// loading can rapidly fault many SSD-backed pages into physical RAM.
+async fn monitored_ready<F, G>(ready: F, watchdog: G, enabled: bool) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>>,
+    G: std::future::Future<Output = Result<()>>,
+{
+    if enabled {
+        tokio::select! {
+            result = ready => result,
+            pressure = watchdog => pressure,
+        }
+    } else {
+        ready.await
     }
 }
 
@@ -75,6 +179,17 @@ impl NativeOffload {
         let Ok(text) = std::str::from_utf8(line) else {
             return;
         };
+        if self.native_failure_class.is_none() {
+            self.native_failure_class = native_failure_class(text);
+        }
+        if let Some((small, stats)) = parse_moe_traffic(text) {
+            let slot = if small {
+                &mut self.moe_small
+            } else {
+                &mut self.moe_large
+            };
+            *slot = Some(slot.map_or(stats, |previous| previous.merge(stats)));
+        }
         // Native cache startup emits only numeric totals and backend buffer
         // names. Retain the number, never arbitrary log lines or model paths.
         if let Some(rest) = text.split("MoE cache size = ").nth(1) {
@@ -114,6 +229,19 @@ impl NativeOffload {
     }
 
     fn merge(&mut self, other: Self) {
+        if self.native_failure_class.is_none() {
+            self.native_failure_class = other.native_failure_class;
+        }
+        self.moe_small = match (self.moe_small, other.moe_small) {
+            (Some(a), Some(b)) => Some(a.merge(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        self.moe_large = match (self.moe_large, other.moe_large) {
+            (Some(a), Some(b)) => Some(a.merge(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
         self.moe_cache_allocated_mib =
             match (self.moe_cache_allocated_mib, other.moe_cache_allocated_mib) {
                 (Some(a), Some(b)) => Some(a + b),
@@ -130,6 +258,17 @@ impl NativeOffload {
     }
 
     fn receipt(&self) -> Value {
+        let (hits, misses, uploaded_mib) = [self.moe_small, self.moe_large]
+            .into_iter()
+            .flatten()
+            .fold((0_u64, 0_u64, 0_f64), |(h, m, bytes), stats| {
+                (
+                    h.saturating_add(stats.hits),
+                    m.saturating_add(stats.misses),
+                    bytes + stats.uploaded_mib,
+                )
+            });
+        let total = hits.saturating_add(misses);
         json!({
             "source": "owned_native_backend_startup_log",
             "offloaded_layers": self.layers,
@@ -137,7 +276,17 @@ impl NativeOffload {
             "positive_gpu_offload_reported": self.layers.is_some_and(|n| n > 0),
             "moe_cache_allocated_mib": self.moe_cache_allocated_mib,
             "positive_moe_cache_allocation_reported": self.moe_cache_allocated_mib.is_some_and(|n| n > 0.0),
-            "note": "Counters parsed from the selected owned native process output. Native log evidence is not independent GPU allocation, utilisation or per-kernel execution telemetry. Raw log lines were discarded."
+            "native_failure_class": self.native_failure_class,
+            "moe_cache_traffic": if self.moe_small.is_some() || self.moe_large.is_some() {
+                json!({
+                    "hits": hits,
+                    "misses": misses,
+                    "hit_rate_percent": if total == 0 { None } else { Some(100.0 * hits as f64 / total as f64) },
+                    "uploaded_mib": uploaded_mib,
+                    "native_log_sample": "destructor_stats"
+                })
+            } else { Value::Null },
+            "note": "Whitelisted numeric counters from an owned native process. Cache traffic is reported by native shutdown logs and is absent if none were emitted. No raw model paths, prompts, or log lines retained. These are not independent GPU timing or allocation measurements."
         })
     }
 }
@@ -344,10 +493,12 @@ pub async fn managed(
         }
     };
 
-    let ready = tokio::select! {
-        result = wait_ready(&mut child, backend.port, startup_seconds) => result,
-        result = watch_owned_moe_memory(), if memory_profile.native_moe_cache() => result,
-    };
+    let ready = monitored_ready(
+        wait_ready(&mut child, backend.port, startup_seconds),
+        watch_owned_moe_memory(),
+        memory_profile.native_moe_cache(),
+    )
+    .await;
     if let Err(error) = ready {
         let _ = child.start_kill();
         let _ = child.wait().await;
@@ -660,11 +811,28 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     }
 
     let start = Instant::now();
-    if let Err(error) = wait_ready(&mut child, backend.port, startup_seconds).await {
+    let ready = monitored_ready(
+        wait_ready(&mut child, backend.port, startup_seconds),
+        watch_owned_moe_memory(),
+        memory_profile.native_moe_cache(),
+    )
+    .await;
+    if let Err(error) = ready {
         let _ = child.start_kill();
         let _ = child.wait().await;
         drop(containment);
-        return Err(error);
+        // Preserve a bounded, whitelisted failure classification rather than
+        // discarding all evidence or exposing raw native logs/model paths.
+        let mut diagnostic = stdout_capture
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        if let Some(stderr) = stderr_capture.await.ok().and_then(Result::ok) {
+            diagnostic.merge(stderr);
+        }
+        let category = diagnostic.native_failure_class.unwrap_or("unclassified");
+        bail!("owned native startup failed (diagnostic={category}): {error}");
     }
     let load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let pressure_at_ready = crate::memory::observe(200).ok();
@@ -1163,14 +1331,35 @@ mod tests {
     use std::path::Path;
     use tokio::io::AsyncWriteExt;
 
+    #[tokio::test]
+    async fn moe_startup_watchdog_can_abort_while_native_readiness_is_pending() {
+        let pending_model_load = std::future::pending::<Result<()>>();
+        let simulated_pressure = async { anyhow::bail!("low available RAM") };
+        let error = monitored_ready(pending_model_load, simulated_pressure, true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("low available RAM"));
+    }
+
+    #[tokio::test]
+    async fn baseline_startup_does_not_install_optional_moe_watchdog() {
+        let ready = async { Ok(()) };
+        let unused_pressure = async { anyhow::bail!("should not execute") };
+        assert!(monitored_ready(ready, unused_pressure, false).await.is_ok());
+    }
+
     #[test]
     fn owned_moe_watchdog_checks_ram_and_commit_not_pagefile_usage() {
         assert_eq!(
             critical_owned_memory(&json!({
-                "os":"windows", "physical_available_mib":8000, "commit_headroom_mib":9000
+                "os":"windows", "physical_available_mib":8192, "commit_headroom_mib":9000
             })),
             None
         );
+        assert!(critical_owned_memory(&json!({
+            "os":"windows", "physical_available_mib":8191, "commit_headroom_mib":9000
+        }))
+        .is_some());
         assert!(critical_owned_memory(&json!({
             "os":"windows", "physical_available_mib":4000, "commit_headroom_mib":3071
         }))
@@ -1229,6 +1418,47 @@ mod tests {
         other.observe(b"MoE cache size = 1.25 MiB");
         capture.merge(other);
         assert_eq!(capture.receipt()["moe_cache_allocated_mib"], 769.75);
+    }
+
+    #[test]
+    fn native_moe_cache_traffic_is_numeric_and_private_logs_are_discarded() {
+        let mut capture = NativeOffload::default();
+        capture.observe(b"llama_moe_cache: ubatch <= 8: hits = 18, misses = 2, hit rate = 90.00%, uploaded = 3.25 MiB");
+        capture.observe(b"llama_moe_cache: ubatch  > 8: hits = 1, misses = 9, hit rate = 10.00%, uploaded = 19.50 MiB");
+        capture.observe(
+            b"llama_moe_cache: ubatch <= 8: hits = private, misses = 2, uploaded = 99 MiB",
+        );
+        capture.observe(b"private model file C:/secret/weights.gguf");
+        let stats = capture.receipt();
+        assert_eq!(stats["moe_cache_traffic"]["hits"], 19);
+        assert_eq!(stats["moe_cache_traffic"]["misses"], 11);
+        assert_eq!(stats["moe_cache_traffic"]["uploaded_mib"], 22.75);
+        assert_eq!(
+            stats["moe_cache_traffic"]["hit_rate_percent"],
+            100.0 * 19.0 / 30.0
+        );
+        assert!(!stats.to_string().contains("weights.gguf"));
+        assert!(!stats.to_string().contains("private"));
+        let mut later = NativeOffload::default();
+        later.observe(b"llama_moe_cache: ubatch <= 8: hits = 2, misses = 0, hit rate = 100.00%, uploaded = 0.0 MiB");
+        capture.merge(later);
+        assert_eq!(capture.receipt()["moe_cache_traffic"]["hits"], 21);
+    }
+
+    #[test]
+    fn native_startup_classification_cannot_expose_a_model_path() {
+        let mut data = NativeOffload::default();
+        data.observe(b"ggml: failed to allocate device buffer for C:/private/large.gguf");
+        assert_eq!(data.receipt()["native_failure_class"], "allocation_failure");
+        assert!(!data.receipt().to_string().contains("large.gguf"));
+        let mut another = NativeOffload::default();
+        another.observe(b"model: C:/private/large.gguf");
+        assert_eq!(another.receipt()["native_failure_class"], Value::Null);
+        another.observe(b"llama-server: unknown argument --hypothetical");
+        assert_eq!(
+            another.receipt()["native_failure_class"],
+            "unsupported_native_argument"
+        );
     }
 
     #[tokio::test]
