@@ -28,6 +28,13 @@ Report the exact commit SHA and test receipt. Model-free tests must never load w
 
 Keep `README.md` concise, truthful and user-facing. Maintain only essential code, tests, build instructions and the approved files in `assets/brand/`. Keep private engineering reports in the existing Twarok Google Drive Docs folder. Do not change the approved green-and-silver identity without an explicit user request. Keep the repository private until publication is approved.
 
+## Development writing and dev blogs
+
+- At meaningful verified milestones, update `CHANGELOG.md` with concise, user-facing facts, the exact commit reference, test status and the remaining evidence gates. Keep `README.md` status and test counts consistent.
+- Maintain **unpublished Twarok dev-blog drafts** in the existing Twarok Google Drive folder. A draft should tell a practical engineering story: problem, attempted change, what actually happened, evidence, limits and next step. Do not publish a draft without the owner's instruction.
+- The detailed experimental ledger, model/device receipts, failures and internal reports belong in Google Drive, not the GitHub repository. Do not copy personal paths, account details, raw logs or model identifiers into public-facing writing.
+- Never turn a successful preflight, compile or unit test into a claim of hardware acceptance, model quality or performance gain. Say `not measured` when appropriate. Avoid duplicate reports for every minor commit.
+
 ## Shared agent rules (all agents: Claude, GPT/Codex, AGY, Grok, humans)
 
 The owner set these rules once. They apply in every Kalponic repository.
