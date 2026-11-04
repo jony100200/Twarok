@@ -83,6 +83,7 @@ impl ProbeReport {
                 "cache_disk": has_flag(&self.help, "--cache-disk") && has_flag(&self.help, "--cache-disk-limit"),
                 "sleep_idle": has_flag(&self.help, "--sleep-idle-seconds"),
                 "spec_adaptive": has_flag(&self.help, "--spec-adaptive"),
+                "spec_type": has_flag(&self.help, "--spec-type"),
                 "cache_reuse": has_flag(&self.help, "--cache-reuse"),
             },
             "note": "Read-only process probing; no model weights loaded or inference measured."
@@ -383,13 +384,14 @@ mod tests {
     fn ks_serving_flags_are_detected_only_when_advertised() {
         let mut r = report(Vec::new());
         r.help = "--cache-disk PATH --cache-disk-limit N --sleep-idle-seconds SECONDS \
-                  --spec-adaptive --decision-seqs N --cache-reuse N"
+                  --spec-adaptive --spec-type T --decision-seqs N --cache-reuse N"
             .into();
         let capabilities = r.to_json()["capabilities"].clone();
         for key in [
             "cache_disk",
             "sleep_idle",
             "spec_adaptive",
+            "spec_type",
             "decision_seqs",
             "cache_reuse",
         ] {
@@ -401,6 +403,7 @@ mod tests {
             "cache_disk",
             "sleep_idle",
             "spec_adaptive",
+            "spec_type",
             "decision_seqs",
             "cache_reuse",
         ] {

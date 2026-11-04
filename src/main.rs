@@ -200,6 +200,9 @@ enum Command {
         /// Size each speculative draft from measured acceptance (native adaptive mode).
         #[arg(long, default_value_t = false)]
         spec_adaptive: bool,
+        /// Native speculative decoding types, comma-separated (for example draft-mtp).
+        #[arg(long, value_name = "TYPES")]
+        spec_type: Option<String>,
         /// Extra sequences reserved for POST /v1/decision (3 or more).
         #[arg(long, value_name = "N")]
         decision_seqs: Option<u32>,
@@ -445,6 +448,7 @@ async fn main() -> Result<()> {
             cache_disk_limit_gib,
             sleep_idle_seconds,
             spec_adaptive,
+            spec_type,
             decision_seqs,
             cache_reuse,
         } => {
@@ -462,6 +466,7 @@ async fn main() -> Result<()> {
                 cache_disk_limit_gib,
                 sleep_idle_seconds,
                 spec_adaptive,
+                spec_type,
                 decision_seqs,
                 cache_reuse,
             };

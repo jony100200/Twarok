@@ -28,6 +28,8 @@ pub struct ServingOptions {
     pub sleep_idle_seconds: Option<u32>,
     /// Pick the speculative draft size each step from measured acceptance.
     pub spec_adaptive: bool,
+    /// Comma-separated native speculative decoding types, e.g. `draft-mtp` or `ngram-cache`.
+    pub spec_type: Option<String>,
     /// Extra sequences reserved for `POST /v1/decision`.
     pub decision_seqs: Option<u32>,
     /// Minimum chunk size for KV-shift prompt reuse.
@@ -46,6 +48,7 @@ impl ServingOptions {
             || self.cache_disk_limit_gib.is_some()
             || self.sleep_idle_seconds.is_some()
             || self.spec_adaptive
+            || self.spec_type.is_some()
             || self.decision_seqs.is_some()
             || self.cache_reuse.is_some()
     }
@@ -79,6 +82,16 @@ impl ServingOptions {
                 "cache reuse chunk must be at most {MAX_CACHE_REUSE_TOKENS} tokens"
             );
         }
+        if let Some(kinds) = &self.spec_type {
+            ensure!(
+                !kinds.is_empty()
+                    && kinds.len() <= 128
+                    && kinds.split(',').all(|k| !k.is_empty()
+                        && k.chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')),
+                "speculative type must be a comma-separated list of lowercase names"
+            );
+        }
         Ok(())
     }
 
@@ -106,6 +119,9 @@ impl ServingOptions {
         }
         if self.spec_adaptive {
             flags.push(("--spec-adaptive", None, "spec_adaptive"));
+        }
+        if let Some(kinds) = &self.spec_type {
+            flags.push(("--spec-type", Some(kinds.clone().into()), "spec_type"));
         }
         if let Some(seqs) = self.decision_seqs {
             flags.push((
@@ -156,6 +172,7 @@ impl ServingOptions {
                 "cache_disk_limit_gib": self.cache_disk_limit_gib,
                 "sleep_idle_seconds": self.sleep_idle_seconds,
                 "spec_adaptive": self.spec_adaptive,
+                "spec_type": self.spec_type,
                 "decision_seqs": self.decision_seqs,
                 "cache_reuse_tokens": self.cache_reuse,
                 "note": "Flags were verified against the native --help only. Disk-cache hits, sleep transitions, draft acceptance and decision scoring are runtime behaviour of the native engine and are not attested by this preflight."
@@ -180,6 +197,7 @@ mod tests {
             "cache_disk": true,
             "sleep_idle": true,
             "spec_adaptive": true,
+            "spec_type": true,
             "decision_seqs": true,
             "cache_reuse": true
         })
@@ -227,6 +245,32 @@ mod tests {
     }
 
     #[test]
+    fn speculative_type_is_validated_and_gated() {
+        for bad in ["", "Draft-MTP", "draft mtp", "a,,b", "x;rm"] {
+            let options = ServingOptions {
+                spec_type: Some(bad.into()),
+                ..Default::default()
+            };
+            assert!(options.validate().is_err(), "{bad:?}");
+        }
+        let options = ServingOptions {
+            spec_type: Some("draft-mtp,ngram-cache".into()),
+            ..Default::default()
+        };
+        let launch = options.prepare(&all_capabilities()).unwrap();
+        let args: Vec<String> = launch
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["--spec-type", "draft-mtp,ngram-cache"]);
+        assert_eq!(launch.receipt["spec_type"], "draft-mtp,ngram-cache");
+        let mut capabilities = all_capabilities();
+        capabilities["spec_type"] = json!(false);
+        assert!(options.prepare(&capabilities).is_err());
+    }
+
+    #[test]
     fn missing_cache_directory_fails_before_launch() {
         let missing =
             std::env::temp_dir().join(format!("twarok-serving-missing-{}", std::process::id()));
@@ -261,6 +305,7 @@ mod tests {
             cache_disk_limit_gib: Some(8),
             sleep_idle_seconds: Some(600),
             spec_adaptive: true,
+            spec_type: None,
             decision_seqs: Some(8),
             cache_reuse: Some(256),
         };
