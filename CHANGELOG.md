@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### Integrated GPUs no longer outrank the real card; `doctor --device`
+
+- An integrated GPU reports shared system RAM as free VRAM: the desktop's Ryzen iGPU showed 16 GB, a laptop's 7.7 GB. Under automatic selection they outranked the discrete card whenever it was busier, so `doctor` on a laptop planned for the AMD iGPU instead of the RTX 3050, and on the desktop the iGPU would have beaten the 4060 Ti while the Arc was occupied. Devices whose engine name carries no model token (`AMD Radeon(TM) Graphics`, `Intel(R) Arc(TM) Graphics`, Iris, UHD) are now used only when no discrete device exists, and the decision line says so; an explicit `--device` is always honoured. `doctor` takes `--device` so its plan matches `run --device`. Found by the laptop session's dry run; tests use both machines' device lists. 96 library tests, strict Clippy, fmt.
+
 ### Native engine: expert-cache counters live, routing trace, pin moved to KS `ffa301955`
 
 - `engine/native` now mirrors KS `ffa301955` (on the same upstream v0.8.0 base; 3,517 files, no inventory change). The GPU expert cache already counted hits, misses and uploaded bytes but only printed them at shutdown; the engine now exposes them through `llama_get_moe_cache_stats()` and the server reports them on `/metrics` as `llamacpp:moe_cache_{decode,prefill}_{hits,misses,upload_bytes}_total`. `LLAMA_MOE_TRACE=<file>` appends one line per cache lookup, `<layer> <n_ids> <ids...>`, so cache policies can be replayed offline against real routing.

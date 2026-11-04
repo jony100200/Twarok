@@ -64,6 +64,9 @@ enum Command {
         /// Also check that an already-running upstream answers /v1/models.
         #[arg(long)]
         upstream: Option<String>,
+        /// Plan for this device (e.g. Vulkan1) instead of the automatic choice.
+        #[arg(long)]
+        device: Option<String>,
         /// Emit the twarok.doctor.v1 JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -325,6 +328,7 @@ async fn main() -> Result<()> {
             model,
             context_size,
             upstream,
+            device,
             json,
         } => {
             let report = twarok::doctor::run(twarok::doctor::DoctorOptions {
@@ -332,6 +336,7 @@ async fn main() -> Result<()> {
                 model,
                 context: context_size,
                 upstream,
+                device,
             })
             .await?;
             if json {

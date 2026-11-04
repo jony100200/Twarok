@@ -110,6 +110,19 @@ pub fn decide(
                 .collect()
         })
         .unwrap_or_default();
+    // Integrated GPUs advertise shared system RAM as free VRAM (a desktop
+    // Ryzen iGPU reported 16 GB, a laptop one 7.7 GB) and would outrank the
+    // real card; they are chosen only when no discrete device exists.
+    let integrated: std::collections::HashSet<String> = report["devices"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter(|d| is_integrated_gpu(d["name"].as_str().unwrap_or("")))
+                .filter_map(|d| d["id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let discrete = |id: &str| !integrated.contains(id);
 
     if requested == BackendKind::Cpu || devices.is_empty() {
         reasons.push(if requested == BackendKind::Cpu {
@@ -150,11 +163,20 @@ pub fn decide(
             .div_ceil(MIB)
             .saturating_add(DENSE_RESIDENT_RESERVE_MIB);
         let order = [BackendKind::Sycl, BackendKind::Vulkan, BackendKind::Cuda];
-        let resident = order.into_iter().find(|kind| {
-            devices
-                .iter()
-                .any(|(id, free)| device_kind(id) == Some(*kind) && *free >= dense_mib)
-        });
+        let resident = order
+            .into_iter()
+            .find(|kind| {
+                devices.iter().any(|(id, free)| {
+                    device_kind(id) == Some(*kind) && discrete(id) && *free >= dense_mib
+                })
+            })
+            .or_else(|| {
+                order.into_iter().find(|kind| {
+                    devices
+                        .iter()
+                        .any(|(id, free)| device_kind(id) == Some(*kind) && *free >= dense_mib)
+                })
+            });
         match resident {
             Some(kind) => {
                 reasons.push(format!(
@@ -182,12 +204,28 @@ pub fn decide(
             .cloned()
             .with_context(|| format!("requested device {id} was not enumerated"))?
     } else {
-        devices
+        let of_backend = |want_discrete: bool| {
+            devices
+                .iter()
+                .filter(|(id, _)| {
+                    device_kind(id) == Some(backend) && (!want_discrete || discrete(id))
+                })
+                .max_by_key(|(_, free)| *free)
+                .cloned()
+        };
+        let chosen = of_backend(true).or_else(|| of_backend(false));
+        if chosen.as_ref().is_some_and(|(id, _)| !discrete(id)) {
+            reasons.push(
+                "device: only an integrated GPU is available; its free figure is shared system RAM"
+                    .to_string(),
+            );
+        } else if devices
             .iter()
-            .filter(|(id, _)| device_kind(id) == Some(backend))
-            .max_by_key(|(_, free)| *free)
-            .cloned()
-            .with_context(|| format!("no {backend:?} device enumerated"))?
+            .any(|(id, _)| device_kind(id) == Some(backend) && !discrete(id))
+        {
+            reasons.push("device: integrated GPU skipped in favour of a discrete one".to_string());
+        }
+        chosen.with_context(|| format!("no {backend:?} device enumerated"))?
     };
     // An explicit device names its backend: reconcile with Auto, refuse a
     // contradiction with an explicit backend (second finding of the G3 audit).
@@ -254,6 +292,33 @@ pub fn describe(plan: &RunPlan, server: &Path, model: &Path, context: u32) -> St
     out
 }
 
+/// Names the engine gives integrated GPUs. Discrete cards carry a model number
+/// ("Arc(TM) Pro B60", "Arc(TM) A770", "Radeon RX 7900 XT", "GeForce RTX 3050");
+/// integrated parts do not ("AMD Radeon(TM) Graphics", "Intel(R) Arc(TM) Graphics",
+/// "Intel(R) Iris(R) Xe Graphics", "Intel(R) UHD Graphics 770").
+pub fn is_integrated_gpu(name: &str) -> bool {
+    let n = name.trim();
+    let lower = n.to_ascii_lowercase();
+    if lower.contains("iris") || lower.contains("uhd graphics") || lower.contains("hd graphics") {
+        return true;
+    }
+    // "AMD Radeon(TM) Graphics" / "AMD Radeon Graphics": no model token after "Radeon".
+    if let Some(rest) = lower.split("radeon").nth(1) {
+        let rest = rest.replace("(tm)", "").replace("graphics", "");
+        if rest.trim().is_empty() {
+            return true;
+        }
+    }
+    // "Intel(R) Arc(TM) Graphics": no model token after "Arc".
+    if let Some(rest) = lower.split("arc").nth(1) {
+        let rest = rest.replace("(tm)", "").replace("graphics", "");
+        if rest.trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +381,72 @@ mod tests {
         assert_eq!(plan.backend, BackendKind::Cuda);
         assert_eq!(plan.device.as_deref(), Some("CUDA0"));
         assert!(decide(&r, &dense(), 2_500 * MIB, BackendKind::Sycl, Some("CUDA0")).is_err());
+    }
+
+    #[test]
+    fn integrated_gpu_names_are_recognised() {
+        for name in [
+            "AMD Radeon(TM) Graphics",
+            "AMD Radeon Graphics",
+            "Intel(R) Arc(TM) Graphics",
+            "Intel(R) Iris(R) Xe Graphics",
+            "Intel(R) UHD Graphics 770",
+        ] {
+            assert!(is_integrated_gpu(name), "{name}");
+        }
+        for name in [
+            "Intel(R) Arc(TM) Pro B60 Graphics",
+            "Intel(R) Arc(TM) A770 Graphics",
+            "NVIDIA GeForce RTX 3050 Laptop GPU",
+            "AMD Radeon RX 7900 XT",
+            "Intel(R) Arc(TM) B580 Graphics",
+        ] {
+            assert!(!is_integrated_gpu(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn integrated_gpu_is_chosen_only_when_no_discrete_device_exists() {
+        // Laptop: iGPU with 7.7 GB of shared RAM beside a 4 GB RTX 3050.
+        let laptop = report(
+            json!([{"id":"Vulkan0","name":"AMD Radeon(TM) Graphics","free_mb":7700},
+                   {"id":"Vulkan1","name":"NVIDIA GeForce RTX 3050 Laptop GPU","free_mb":3300}]),
+            full_caps(),
+        );
+        let plan = decide(&laptop, &moe(), 13_000 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.device.as_deref(), Some("Vulkan1"));
+        let plan = decide(&laptop, &dense(), 2_500 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.device.as_deref(), Some("Vulkan1"));
+        // Desktop with the Arc busy: the Ryzen iGPU (16 GB shared) must not beat the RTX.
+        let desktop = report(
+            json!([{"id":"Vulkan0","name":"NVIDIA GeForce RTX 4060 Ti","free_mb":15339},
+                   {"id":"Vulkan1","name":"AMD Radeon(TM) Graphics","free_mb":15376},
+                   {"id":"Vulkan2","name":"Intel(R) Arc(TM) Pro B60 Graphics","free_mb":3146}]),
+            full_caps(),
+        );
+        let plan = decide(&desktop, &moe(), 21_000 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.device.as_deref(), Some("Vulkan0"));
+        // Only an integrated GPU: still usable, with the reason stated.
+        let igpu_only = report(
+            json!([{"id":"Vulkan0","name":"AMD Radeon(TM) Graphics","free_mb":7700}]),
+            full_caps(),
+        );
+        let plan = decide(&igpu_only, &dense(), 2_500 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.device.as_deref(), Some("Vulkan0"));
+        assert!(plan
+            .reasons
+            .iter()
+            .any(|r| r.contains("only an integrated GPU")));
+        // An explicit device is always honoured.
+        let plan = decide(
+            &laptop,
+            &dense(),
+            2_500 * MIB,
+            BackendKind::Auto,
+            Some("Vulkan0"),
+        )
+        .unwrap();
+        assert_eq!(plan.device.as_deref(), Some("Vulkan0"));
     }
 
     #[test]
