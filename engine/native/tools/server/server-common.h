@@ -558,6 +558,15 @@ struct server_metrics {
     uint64_t disk_cache_matched_tokens_total   = 0;
     uint64_t disk_cache_rollback_tokens_total  = 0;
 
+    // KS GPU expert cache (--moe-cache-mib); false when the model has no cached experts
+    bool     moe_cache_enabled             = false;
+    uint64_t moe_cache_decode_hits_total   = 0;
+    uint64_t moe_cache_decode_misses_total = 0;
+    uint64_t moe_cache_decode_upload_bytes = 0;
+    uint64_t moe_cache_prefill_hits_total  = 0;
+    uint64_t moe_cache_prefill_misses_total = 0;
+    uint64_t moe_cache_prefill_upload_bytes = 0;
+
     void init() {
         t_start = ggml_time_us();
     }

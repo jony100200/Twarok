@@ -4,6 +4,13 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### Native engine: expert-cache counters live, routing trace, pin moved to KS `ffa301955`
+
+- `engine/native` now mirrors KS `ffa301955` (on the same upstream v0.8.0 base; 3,517 files, no inventory change). The GPU expert cache already counted hits, misses and uploaded bytes but only printed them at shutdown; the engine now exposes them through `llama_get_moe_cache_stats()` and the server reports them on `/metrics` as `llamacpp:moe_cache_{decode,prefill}_{hits,misses,upload_bytes}_total`. `LLAMA_MOE_TRACE=<file>` appends one line per cache lookup, `<layer> <n_ids> <ids...>`, so cache policies can be replayed offline against real routing.
+- Measured on the B60 with the 35B-A3B, 8 expert layers in host RAM and a 3 GiB cache, over the 20-prompt quality set: decode hit rate 98.2 % (226,333 hits, 4,257 misses, 8.45 GB uploaded). The segmented LRU is near its ceiling at 80 % coverage on this traffic; the remaining gap to the all-GPU placement is the CPU compute of the resident layers, not misses.
+- Also measured in the same window: with 32k context and two slots the model still fits the card whole; 83 to 84 tok/s single-stream and 115.8 tok/s across two streams, against 62 to 65 and 95.3 for the eight-layer cache placement. Cache on versus cache off gave the same answers on the quality set (16 of 20 identical hashes; the other four differed only by the server's random tool-call id, which the grader now ignores).
+- Verified: snapshot and parity gates, 55 script tests, 94 library tests, the Vulkan engine rebuilt from the new tree with the new symbol present.
+
 ### `run`: residency before backend order; explicit devices reconciled; bundle bootstrap check
 
 - A dense model under automatic selection goes to the first backend in SYCL > Vulkan > CUDA order that has a device holding the whole model with the 2 GiB reserve; only when no device holds it does the order alone decide and `--fit` place layers. Before, the first backend present won, so with the Arc occupied (3 GB free) and the NVIDIA card empty (14 GB free) a 2.5 GB model was sent to the Arc tiered. Found by an independent read-only review of `run.rs`; regression test with those numbers.
