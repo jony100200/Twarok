@@ -65,16 +65,19 @@ Measured on the hardware below with greedy decoding, real text prompts, 256 gene
 
 Read it honestly. **When the model fits the card, Twarok equals stock llama.cpp**; the planner's value is that it finds that placement from the file alone. **When the model does not fit, the expert cache is worth 20 to 28 %** on the same card with the same answers (63 to 67 against 52.5). That cache runs on Vulkan, so it works on Intel cards, which the ROCm- and CUDA-based engines do not target.
 
-**What a smaller card gets.** Same model, same B60; the placement is forced to emulate the card class. These are not measurements on physical 16, 8 or 4 GB cards, and a real small card also loses VRAM to its own compute buffers, so treat them as the shape of the curve, not as promises.
+**Which file for which card.** Same model, four quantisations, measured where they run. On a card that holds the whole file, the Vulkan kernel's cost per weight decides the speed, not the size; size decides only when the card cannot hold the file.
 
-| card class | placement | decode |
-| --- | --- | ---: |
-| 24 GB | everything on the GPU | 85 tok/s |
-| 16 GB | 16 expert layers on the CPU, 1 GiB cache | 36 tok/s |
-| 8 GB | 30 expert layers on the CPU, 512 MiB cache | 13 tok/s |
-| 4 GB | all experts on the CPU, 512 MiB cache | 8 tok/s (17 to 20 with a 4 GiB cache, which a 4 GB card cannot hold) |
+| card | file (experts / rest) | size | placement | decode | quality (20 prompts) |
+| --- | --- | ---: | --- | ---: | ---: |
+| Arc Pro B60 24 GB | Q4_K_M | 21.7 GB | all on the GPU | **85 tok/s** | 16 |
+| Arc Pro B60 24 GB | IQ4_XS / Q6_K (Ojon) | 19.7 GB | all on the GPU | 73 tok/s | **18** |
+| Arc Pro B60 24 GB | IQ3_XXS / Q6_K (Ojon) | 14.9 GB | all on the GPU, 14.0 GB used | 76 tok/s | 17 |
+| Arc Pro B60 24 GB | IQ2_S / Q6_K (Ojon) | 12.9 GB | all on the GPU, 12.1 GB used | 55 tok/s | 16 |
+| RTX 4060 Ti 16 GB | Q4_K_M | 21.7 GB | 20 expert layers on the CPU, 2 GiB cache | 18 tok/s | 17 |
+| RTX 4060 Ti 16 GB | IQ4_XS / Q6_K (Ojon) | 19.7 GB | same placement | **22 tok/s** | **19** |
+| **RTX 3050 laptop 4 GB, 15.8 GB RAM, SSD** | IQ2_S / Q6_K (Ojon) | 12.9 GB | `--memory-profile ssd-vram-tiered`: dense on the card, experts paged from the SSD | **15 tok/s** warm, 11 cold | pending |
 
-Speed tracks the expert bytes resident in VRAM. The cheap Battlemage cards are the B570 (10 GB) and B580 (12 GB); the 4 and 6 GB parts are the older A310 and A380. A card under 12 GB needs a smaller expert quant to hold a useful cache, which is a separate project, and a physical test on such a card is the next proof to publish.
+The laptop row is a physical measurement on a 4 GB card: first token 1.4 s warm and 20 s on the very first request while pages load, outputs identical across runs, 2.4 GB of VRAM in use. Where the file does not fit, fewer expert bytes win (the RTX rows); where it fits, Q4_K is the fastest kernel and IQ3_XXS the best small file. The emulated card-class rows that stood here before are kept in the engineering record, not in this table.
 
 **Dense 4B control model (Qwopus 3.5-4B Q4_K_S), Intel Arc Pro B60, from the SYCL bundle**
 
@@ -139,7 +142,7 @@ Everything else, every flag and route, is in the [technical reference](docs/REFE
 - No multi-GPU speedup. Splitting one model across two cards is slower on this hardware; the second card is for a second job.
 - The expert cache helps only when the model does not fit the card. When it fits, Twarok equals stock llama.cpp and says so.
 - SYCL on the Arc is faster for dense models and speculation, slower and not bit-stable for this MoE; `run` picks Vulkan for MoE models for that reason.
-- The small-card classes are emulated on the B60 so far; no physical 4 to 12 GB Intel card has been measured yet. Cards under 12 GB will need a smaller expert quant; the engine alone does not get there.
+- The only physical small card measured so far is a 4 GB NVIDIA laptop; no 10 or 12 GB Intel card has been measured yet. Under 12 GB the file must be a smaller expert quant and, on 4 GB, experts page from the SSD.
 - Windows is first. Linux has verified CPU builds and tests; Linux GPU bundles are not published yet.
 
 ## Credits
