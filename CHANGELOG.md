@@ -4,6 +4,16 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### `twarok run MODEL.GGUF`: one command from a file to a served model
+
+- New subcommand. Finds the engine (`--server`, then `TWAROK_SERVER`, then `llama-server` beside the `twarok` executable), probes it, inspects the GGUF headers, and decides backend, device, layer count and memory profile from the measured rules: a sparse MoE goes to Vulkan when one exists (the SYCL MoE path measured 12 % slower and nondeterministic on 2026-11-04) with the `gpu-moe-hot` plan; a dense model that fits with 2 GiB to spare is fully resident on the preferred backend (SYCL > Vulkan > CUDA), otherwise the native `--fit` tiered profile places it; no GPU means CPU. Context defaults to 8192. The decisions are printed as one line each before anything loads; `--plan-only` stops there. Serving then goes through the existing `managed` path with its preflight, receipts and watchdog.
+- Verified: 5 decision tests; plan-only runs on the real 35B-A3B (Vulkan2, gpu-moe-hot) and the 4B control (all layers resident) against the live engine; 88 library tests, formatting and strict Clippy pass. No model was loaded by this change.
+- Known limit found while testing: on this Intel Vulkan driver the engine's `--list-devices` free-VRAM figure did not drop while another process held 20 GB of the card, so a plan can be computed against stale free memory; the launch preflight and the native allocation remain the safety net. Cross-checking against OS-level GPU memory counters is on the release list.
+
+### Planner rule corrected from measurements
+
+- `gpu-moe-hot` now keeps the fewest host layers that fit and gives the cache every spare MiB (capped at 80 % of the host-resident expert bytes), because decode speed tracked the expert bytes resident in VRAM in the B60 rows (6 layers + 1 GiB cache: 57 tok/s; 8 layers + 3 GiB: 67; 3.5 GiB no better). The all-GPU case was confirmed on the B60 at 85 tok/s, equal to stock llama.cpp's `--fit` on the same card. `docs/HOT_EXPERTS.md` explains the planner with the real numbers.
+
 ### `gpu-moe-hot`: Twarok plans expert placement for a sparse MoE on one GPU
 
 - New opt-in memory profile. From GGUF tensor headers alone, `gguf::inspect` now reports total weight bytes, routed-expert bytes (`blk.N.ffn_{up,down,gate}_exps`) and the number of expert layers, using the ggml block/type size table (unknown types make the totals `null`, never wrong). The profile estimates the f16 KV cache from the attention geometry and the requested context, then chooses the fewest leading expert layers to keep in host RAM so that the rest of the weights, a GPU expert cache for those layers (80 % of their bytes, 256 MiB steps), the KV estimate and a 2 GiB reserve fit the selected GPU's reported free VRAM. Launch adds `--n-cpu-moe N --moe-cache-mib C --flash-attn on --batch-size 2048 --ubatch-size 2048 --load-mode dio`; a plan with zero host layers adds no cache flags. Fails closed on missing `--n-cpu-moe`/`--moe-cache-mib`/batch flags, non-positive `--gpu-layers`, incomplete tensor sizes, missing GPU inventory, a plan that cannot fit, or insufficient host RAM for the resident experts.

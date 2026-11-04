@@ -78,6 +78,25 @@ See [engine migration status](engine/README.md).
 
 **Requirements:** Rust and Cargo (edition 2021). A compatible native inference server is required only for commands that connect to or launch a real model.
 
+### One command: run a model
+
+```sh
+twarok run path/to/model.gguf --server path/to/llama-server
+```
+
+`run` probes the engine, reads the GGUF headers, and decides the backend,
+device, layer count and memory profile from measured rules (a sparse MoE goes
+to Vulkan with the `gpu-moe-hot` plan; a dense model that fits is fully
+resident; otherwise the native `--fit` tiered profile places it; no GPU means
+CPU). It prints one line per decision before loading anything, then serves on
+`127.0.0.1:8098` through the same preflight, receipts and watchdog as
+`managed`. Add `--plan-only` to see the decisions without loading, `--backend`
+or `--device` to override one, `--context-size` to change the 8192 default.
+If `--server` is omitted it uses `TWAROK_SERVER` or a `llama-server` beside the
+`twarok` executable (the bundle layout). Limit: the free-VRAM figure comes from
+the engine's device listing, which on some drivers does not reflect memory held
+by other processes; the native allocation is the final check.
+
 Build from the repository root:
 
 ```sh

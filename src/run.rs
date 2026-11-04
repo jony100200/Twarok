@@ -1,0 +1,308 @@
+//! `twarok run`: one model path in, a served model out, with the placement
+//! decided from measured rules and printed before anything loads.
+//!
+//! The decisions here are the ones the benchmark rows support (Drive doc 18,
+//! 2026-11-04): a sparse MoE goes to Vulkan when a Vulkan device exists (the
+//! SYCL MoE path was slower and nondeterministic), gets the `gpu-moe-hot`
+//! plan with an explicit layer count, and runs at 8k context; a dense model
+//! that fits with 2 GiB to spare is fully resident, otherwise the native
+//! `--fit` tiered profile places it. Nothing here allocates GPU memory.
+use crate::{memory_profile::MemoryProfile, probe::BackendKind};
+use anyhow::{bail, Context, Result};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+const MIB: u64 = 1024 * 1024;
+/// VRAM kept free beyond the weights for a fully resident dense model.
+const DENSE_RESIDENT_RESERVE_MIB: u64 = 2048;
+pub const DEFAULT_CONTEXT: u32 = 8192;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPlan {
+    pub backend: BackendKind,
+    pub device: Option<String>,
+    pub gpu_layers: u32,
+    pub profile: MemoryProfile,
+    /// One line per decision, in the order they were taken.
+    pub reasons: Vec<String>,
+}
+
+/// The engine binary: an explicit path, then `TWAROK_SERVER`, then
+/// `llama-server[.exe]` beside the running `twarok` executable (the bundle layout).
+pub fn locate_server(explicit: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        return Ok(path);
+    }
+    if let Some(env) = std::env::var_os("TWAROK_SERVER") {
+        let path = PathBuf::from(env);
+        if path.is_file() {
+            return Ok(path);
+        }
+        bail!("TWAROK_SERVER does not point at a file");
+    }
+    let exe = std::env::current_exe().context("cannot locate the twarok executable")?;
+    let dir = exe.parent().context("twarok executable has no directory")?;
+    for name in ["llama-server.exe", "llama-server"] {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    bail!(
+        "no engine found: pass --server PATH, set TWAROK_SERVER, or place llama-server beside twarok in {}",
+        dir.display()
+    )
+}
+
+fn device_kind(id: &str) -> Option<BackendKind> {
+    let lower = id.to_ascii_lowercase();
+    if lower.starts_with("vulkan") {
+        Some(BackendKind::Vulkan)
+    } else if lower.starts_with("sycl") {
+        Some(BackendKind::Sycl)
+    } else if lower.starts_with("cuda") {
+        Some(BackendKind::Cuda)
+    } else {
+        None
+    }
+}
+
+fn is_sparse_moe(model: &Value) -> bool {
+    model["metadata"]
+        .as_object()
+        .and_then(|meta| {
+            meta.iter()
+                .find(|(key, _)| key.ends_with(".expert_count"))
+                .and_then(|(_, value)| value.as_u64())
+        })
+        .is_some_and(|experts| experts > 1)
+}
+
+/// Decide backend, device, layer count and profile from the probe report
+/// (`ProbeReport::to_json`), the GGUF inspection and the model size.
+pub fn decide(
+    report: &Value,
+    model: &Value,
+    model_bytes: u64,
+    requested: BackendKind,
+    requested_device: Option<&str>,
+) -> Result<RunPlan> {
+    let mut reasons = Vec::new();
+    let caps = &report["capabilities"];
+    let has = |name: &str| caps[name] == true;
+    let moe = is_sparse_moe(model);
+    reasons.push(if moe {
+        "model: sparse mixture-of-experts (expert_count > 1)".to_string()
+    } else {
+        "model: dense".to_string()
+    });
+
+    let devices: Vec<(String, u64)> = report["devices"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|d| {
+                    Some((
+                        d["id"].as_str()?.to_string(),
+                        d["free_mb"].as_u64().unwrap_or(0),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if requested == BackendKind::Cpu || devices.is_empty() {
+        reasons.push(if requested == BackendKind::Cpu {
+            "backend: CPU (requested)".to_string()
+        } else {
+            "backend: CPU (the engine enumerated no GPU)".to_string()
+        });
+        return Ok(RunPlan {
+            backend: BackendKind::Cpu,
+            device: None,
+            gpu_layers: 0,
+            profile: MemoryProfile::Standard,
+            reasons,
+        });
+    }
+
+    // Backend: an explicit request wins; a sparse MoE prefers Vulkan (measured
+    // 2026-11-04: SYCL was 12 % slower and nondeterministic on the MoE path);
+    // otherwise SYCL > Vulkan > CUDA, the probe's own order (SYCL won the 4B rows).
+    let kinds: Vec<BackendKind> = devices
+        .iter()
+        .filter_map(|(id, _)| device_kind(id))
+        .collect();
+    let backend = if requested != BackendKind::Auto {
+        requested
+    } else if moe && kinds.contains(&BackendKind::Vulkan) {
+        reasons.push(
+            "backend: Vulkan for a MoE (SYCL MoE path measured slower and nondeterministic)"
+                .to_string(),
+        );
+        BackendKind::Vulkan
+    } else {
+        let kind = [BackendKind::Sycl, BackendKind::Vulkan, BackendKind::Cuda]
+            .into_iter()
+            .find(|kind| kinds.contains(kind))
+            .context("no Vulkan, SYCL or CUDA device enumerated")?;
+        reasons.push(format!(
+            "backend: {kind:?} (preference SYCL > Vulkan > CUDA for dense models; SYCL won the dense control rows)"
+        ));
+        kind
+    };
+
+    let (device, free_mb) = if let Some(id) = requested_device {
+        devices
+            .iter()
+            .find(|(d, _)| d.eq_ignore_ascii_case(id))
+            .cloned()
+            .with_context(|| format!("requested device {id} was not enumerated"))?
+    } else {
+        devices
+            .iter()
+            .filter(|(id, _)| device_kind(id) == Some(backend))
+            .max_by_key(|(_, free)| *free)
+            .cloned()
+            .with_context(|| format!("no {backend:?} device enumerated"))?
+    };
+    reasons.push(format!(
+        "device: {device} ({free_mb} MiB free, largest of its backend)"
+    ));
+
+    let model_mib = model_bytes.div_ceil(MIB);
+    let (gpu_layers, profile) = if moe {
+        if has("n_cpu_moe") && has("moe_cache_mib") {
+            reasons.push("profile: gpu-moe-hot (plans host expert layers and a GPU expert cache from the headers)".to_string());
+            (99, MemoryProfile::GpuMoeHot)
+        } else if has("native_fit") {
+            reasons.push("profile: ssd-vram-tiered (engine lacks --n-cpu-moe/--moe-cache-mib; native --fit places layers)".to_string());
+            (0, MemoryProfile::SsdVramTiered)
+        } else {
+            bail!("engine advertises neither the MoE cache flags nor --fit; cannot place a MoE automatically")
+        }
+    } else if model_mib.saturating_add(DENSE_RESIDENT_RESERVE_MIB) <= free_mb {
+        reasons.push(format!(
+            "profile: standard, all layers on the GPU ({model_mib} MiB weights + {DENSE_RESIDENT_RESERVE_MIB} MiB reserve <= {free_mb} MiB free)"
+        ));
+        (99, MemoryProfile::Standard)
+    } else if has("native_fit") {
+        reasons.push(format!(
+            "profile: ssd-vram-tiered ({model_mib} MiB weights do not fit {free_mb} MiB free with reserve; native --fit places layers)"
+        ));
+        (0, MemoryProfile::SsdVramTiered)
+    } else {
+        bail!("model does not fit the GPU and the engine lacks --fit")
+    };
+
+    Ok(RunPlan {
+        backend,
+        device: Some(device),
+        gpu_layers,
+        profile,
+        reasons,
+    })
+}
+
+pub fn describe(plan: &RunPlan, server: &Path, model: &Path, context: u32) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("engine : {}\n", server.display()));
+    out.push_str(&format!("model  : {}\n", model.display()));
+    out.push_str(&format!("context: {context}\n"));
+    for reason in &plan.reasons {
+        out.push_str(&format!("  - {reason}\n"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn report(devices: Value, caps: Value) -> Value {
+        json!({"devices": devices, "capabilities": caps})
+    }
+    fn full_caps() -> Value {
+        json!({"n_cpu_moe": true, "moe_cache_mib": true, "native_fit": true, "device": true})
+    }
+    fn moe() -> Value {
+        json!({"metadata": {"qwen35moe.expert_count": 256, "qwen35moe.expert_used_count": 8}})
+    }
+    fn dense() -> Value {
+        json!({"metadata": {"general.architecture": "qwen3"}})
+    }
+
+    #[test]
+    fn moe_prefers_vulkan_largest_free_device_and_hot_profile() {
+        let r = report(
+            json!([{"id":"SYCL0","free_mb":23000},{"id":"Vulkan0","free_mb":15000},{"id":"Vulkan2","free_mb":23600}]),
+            full_caps(),
+        );
+        let plan = decide(&r, &moe(), 21_000 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.backend, BackendKind::Vulkan);
+        assert_eq!(plan.device.as_deref(), Some("Vulkan2"));
+        assert_eq!(plan.gpu_layers, 99);
+        assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
+    }
+
+    #[test]
+    fn dense_fits_resident_otherwise_tiered() {
+        let r = report(json!([{"id":"SYCL0","free_mb":23600}]), full_caps());
+        let small = decide(&r, &dense(), 2_600 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(small.backend, BackendKind::Sycl);
+        assert_eq!(
+            (small.gpu_layers, small.profile),
+            (99, MemoryProfile::Standard)
+        );
+        let big = decide(&r, &dense(), 30_000 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(
+            (big.gpu_layers, big.profile),
+            (0, MemoryProfile::SsdVramTiered)
+        );
+    }
+
+    #[test]
+    fn cpu_when_requested_or_no_gpu() {
+        let r = report(json!([]), full_caps());
+        let plan = decide(&r, &dense(), 2_600 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(
+            (plan.backend, plan.gpu_layers, plan.device),
+            (BackendKind::Cpu, 0, None)
+        );
+        let r = report(json!([{"id":"Vulkan0","free_mb":16000}]), full_caps());
+        let plan = decide(&r, &moe(), 21_000 * MIB, BackendKind::Cpu, None).unwrap();
+        assert_eq!(plan.profile, MemoryProfile::Standard);
+        assert_eq!(plan.gpu_layers, 0);
+    }
+
+    #[test]
+    fn explicit_backend_and_device_are_honoured_and_moe_falls_back_to_fit() {
+        let r = report(
+            json!([{"id":"SYCL0","free_mb":23000},{"id":"Vulkan2","free_mb":23600}]),
+            json!({"native_fit": true, "device": true}),
+        );
+        let plan = decide(&r, &moe(), 21_000 * MIB, BackendKind::Sycl, Some("SYCL0")).unwrap();
+        assert_eq!(plan.backend, BackendKind::Sycl);
+        assert_eq!(plan.device.as_deref(), Some("SYCL0"));
+        assert_eq!(
+            (plan.gpu_layers, plan.profile),
+            (0, MemoryProfile::SsdVramTiered)
+        );
+        assert!(decide(&r, &moe(), 21_000 * MIB, BackendKind::Auto, Some("CUDA0")).is_err());
+        let none = report(
+            json!([{"id":"Vulkan2","free_mb":23600}]),
+            json!({"device": true}),
+        );
+        assert!(decide(&none, &moe(), 21_000 * MIB, BackendKind::Auto, None).is_err());
+    }
+
+    #[test]
+    fn locate_server_refuses_a_bad_env_path() {
+        std::env::set_var("TWAROK_SERVER", "Z:\\definitely\\missing\\llama-server.exe");
+        assert!(locate_server(None).is_err());
+        std::env::remove_var("TWAROK_SERVER");
+        let explicit = locate_server(Some(PathBuf::from("x"))).unwrap();
+        assert_eq!(explicit, PathBuf::from("x"));
+    }
+}

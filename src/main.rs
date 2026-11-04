@@ -166,6 +166,30 @@ enum Command {
         #[arg(long, default_value_t = false)]
         for_smoke: bool,
     },
+    /// Serve one GGUF with the backend, device, placement and profile chosen
+    /// from the engine probe and the model headers; prints the decisions first.
+    Run {
+        #[arg(value_name = "MODEL.GGUF")]
+        model: PathBuf,
+        /// Engine binary; default: $TWAROK_SERVER, then llama-server beside twarok.
+        #[arg(long, value_name = "PATH")]
+        server: Option<PathBuf>,
+        #[arg(long, default_value = "127.0.0.1:8098")]
+        listen: SocketAddr,
+        #[arg(long, default_value_t = 8099)]
+        backend_port: u16,
+        #[arg(long, default_value_t = twarok::run::DEFAULT_CONTEXT)]
+        context_size: u32,
+        #[arg(long, value_enum, default_value_t = BackendKind::Auto)]
+        backend: BackendKind,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long, default_value_t = 300)]
+        startup_seconds: u64,
+        /// Print the decisions and exit without loading the model.
+        #[arg(long, default_value_t = false)]
+        plan_only: bool,
+    },
     Managed {
         #[arg(long, value_name = "PATH")]
         server: PathBuf,
@@ -432,6 +456,55 @@ async fn main() -> Result<()> {
             } else {
                 println!("{}", serde_json::to_string_pretty(&evidence)?);
             }
+        }
+        Command::Run {
+            model,
+            server,
+            listen,
+            backend_port,
+            context_size,
+            backend: kind,
+            device,
+            startup_seconds,
+            plan_only,
+        } => {
+            let server = twarok::run::locate_server(server)?;
+            let report = probe::probe_server_binary(&server).await?;
+            let inspected = twarok::gguf::inspect(&model)?;
+            let model_bytes = std::fs::metadata(&model)?.len();
+            let plan = twarok::run::decide(
+                &report.to_json(),
+                &inspected,
+                model_bytes,
+                kind,
+                device.as_deref(),
+            )?;
+            print!(
+                "{}",
+                twarok::run::describe(&plan, &server, &model, context_size)
+            );
+            if plan_only {
+                return Ok(());
+            }
+            let selected = backend(
+                server,
+                model,
+                backend_port,
+                context_size,
+                plan.gpu_layers,
+                plan.device.clone(),
+                plan.backend,
+            );
+            let serving = ServingOptions {
+                cache_disk: None,
+                cache_disk_limit_gib: None,
+                sleep_idle_seconds: None,
+                spec_adaptive: false,
+                spec_type: None,
+                decision_seqs: None,
+                cache_reuse: None,
+            };
+            backend::managed(listen, selected, startup_seconds, plan.profile, serving).await?;
         }
         Command::Managed {
             server,
