@@ -514,6 +514,18 @@ async fn main() -> Result<()> {
                 kind,
                 device.as_deref(),
             )?;
+            // The hot plan is checked against the card and the host before anything
+            // loads; when it cannot fit, the tiered profile serves the model instead.
+            let host_available_mib = twarok::memory::observe(200)
+                .ok()
+                .and_then(|m| m["physical_available_mib"].as_u64());
+            twarok::run::fallback_if_hot_plan_cannot_fit(
+                &mut plan,
+                &report.to_json(),
+                &inspected,
+                context_size,
+                host_available_mib,
+            );
             if let Some(profile) = memory_profile {
                 // The operator knows something the headers do not (host RAM too
                 // small for the hot plan, an SSD worth paging from): honour it.

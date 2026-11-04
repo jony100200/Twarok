@@ -292,6 +292,69 @@ pub fn describe(plan: &RunPlan, server: &Path, model: &Path, context: u32) -> St
     out
 }
 
+/// After `decide` chose `gpu-moe-hot`, check the plan against the selected
+/// device and the host, and fall back to the tiered profile when it cannot fit.
+/// The tiered profile memory-maps the file and lets the engine's `--fit` place
+/// layers, so a card or a host that cannot hold the hot plan still serves the
+/// model (measured 2026-11-04: a 4 GB laptop at 15 tok/s). Returns the reason
+/// when a fallback happened; the plan is left alone otherwise.
+pub fn fallback_if_hot_plan_cannot_fit(
+    plan: &mut RunPlan,
+    report: &Value,
+    model: &Value,
+    context: u32,
+    host_available_mib: Option<u64>,
+) -> Option<String> {
+    if plan.profile != MemoryProfile::GpuMoeHot {
+        return None;
+    }
+    let tensors = &model["tensors"];
+    let free = report["devices"]
+        .as_array()
+        .and_then(|list| {
+            list.iter()
+                .find(|d| d["id"].as_str() == plan.device.as_deref())
+                .and_then(|d| d["free_mb"].as_u64())
+        })
+        .unwrap_or(0);
+    let weight_mib = tensors["weight_bytes"].as_u64().unwrap_or(0).div_ceil(MIB);
+    let expert_mib = tensors["expert_bytes"].as_u64().unwrap_or(0).div_ceil(MIB);
+    let layers = tensors["expert_layers"].as_u64().unwrap_or(0);
+    let (kv_mib, _) = MemoryProfile::kv_estimate_mib(&model["metadata"], u64::from(context));
+    let reason = if tensors["sizes_complete"] != true {
+        "hot plan needs complete tensor sizes and this file has an unknown tensor type".to_string()
+    } else {
+        match MemoryProfile::plan_hot_experts(weight_mib, expert_mib, layers, kv_mib, free) {
+            None => format!(
+                "even with all {layers} expert layers in host RAM the dense weights, KV ({kv_mib} MiB at {context} ctx) and reserve exceed {free} MiB free on {}",
+                plan.device.as_deref().unwrap_or("the device")
+            ),
+            Some(hot) => {
+                let needed = crate::memory_profile::ram_floor_mib()
+                    .saturating_add(hot.cpu_expert_layers.saturating_mul(hot.expert_layer_mib));
+                match host_available_mib {
+                    Some(available) if available < needed => format!(
+                        "hot plan needs {needed} MiB of host RAM for {} expert layers and {available} MiB is available",
+                        hot.cpu_expert_layers
+                    ),
+                    _ => return None,
+                }
+            }
+        }
+    };
+    if report["capabilities"]["native_fit"] != true {
+        plan.reasons.push(format!("profile: gpu-moe-hot cannot fit ({reason}) and the engine lacks --fit; the launch will refuse"));
+        return None;
+    }
+    plan.profile = MemoryProfile::SsdVramTiered;
+    plan.gpu_layers = 0;
+    let line = format!(
+        "profile: ssd-vram-tiered instead of gpu-moe-hot ({reason}); the file is memory-mapped and the engine's --fit places layers, experts page in from disk"
+    );
+    plan.reasons.push(line.clone());
+    Some(line)
+}
+
 /// Names the engine gives integrated GPUs. Discrete cards carry a model number
 /// ("Arc(TM) Pro B60", "Arc(TM) A770", "Radeon RX 7900 XT", "GeForce RTX 3050");
 /// integrated parts do not ("AMD Radeon(TM) Graphics", "Intel(R) Arc(TM) Graphics",
@@ -447,6 +510,73 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.device.as_deref(), Some("Vulkan0"));
+    }
+
+    fn small_moe() -> Value {
+        // IQ2_S cut shape: 12,700 MiB total, 10,400 MiB of experts over 41 layers.
+        json!({"metadata": {"qwen35moe.expert_count": 256, "qwen35moe.expert_used_count": 8},
+               "tensors": {"sizes_complete": true, "weight_bytes": 12_700 * MIB,
+                           "expert_bytes": 10_400 * MIB, "expert_layers": 41}})
+    }
+
+    #[test]
+    fn hot_plan_falls_back_to_tiered_when_the_card_or_the_host_cannot_hold_it() {
+        // The fixture has no attention geometry, so the KV estimate is the 2 GiB
+        // fallback; 6,000 MiB free holds the dense part plus KV plus reserve.
+        let r = report(
+            json!([{"id":"Vulkan1","name":"NVIDIA GeForce RTX 3050 Laptop GPU","free_mb":6000}]),
+            full_caps(),
+        );
+        // Host too small for ~40 expert layers (needs ~12 GB): fall back.
+        let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
+        let why = fallback_if_hot_plan_cannot_fit(&mut plan, &r, &small_moe(), 2048, Some(8_300));
+        assert!(why.is_some(), "expected a fallback");
+        assert_eq!(plan.profile, MemoryProfile::SsdVramTiered);
+        assert_eq!(plan.gpu_layers, 0);
+        assert!(plan
+            .reasons
+            .last()
+            .unwrap()
+            .contains("ssd-vram-tiered instead of gpu-moe-hot"));
+        // Card too small even for the dense part: fall back too.
+        let tiny = report(
+            json!([{"id":"Vulkan1","name":"NVIDIA GeForce RTX 3050 Laptop GPU","free_mb":2000}]),
+            full_caps(),
+        );
+        let mut plan = decide(&tiny, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        assert!(fallback_if_hot_plan_cannot_fit(
+            &mut plan,
+            &tiny,
+            &small_moe(),
+            2048,
+            Some(30_000)
+        )
+        .is_some());
+        // Enough host RAM: the hot plan stays.
+        let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        assert!(
+            fallback_if_hot_plan_cannot_fit(&mut plan, &r, &small_moe(), 2048, Some(16_000))
+                .is_none()
+        );
+        assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
+        // Without --fit the plan is left for the launch to refuse, with the reason recorded.
+        let no_fit = report(
+            json!([{"id":"Vulkan1","name":"NVIDIA GeForce RTX 3050 Laptop GPU","free_mb":6000}]),
+            json!({"n_cpu_moe": true, "moe_cache_mib": true, "native_fit": false, "device": true}),
+        );
+        let mut plan =
+            decide(&no_fit, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        assert!(fallback_if_hot_plan_cannot_fit(
+            &mut plan,
+            &no_fit,
+            &small_moe(),
+            2048,
+            Some(8_300)
+        )
+        .is_none());
+        assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
+        assert!(plan.reasons.last().unwrap().contains("lacks --fit"));
     }
 
     #[test]
