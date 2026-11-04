@@ -576,6 +576,21 @@ extern "C" {
     //       In some cases the requested values via llama_context_params may differ from the actual values used by the context
     //       ref: https://github.com/ggml-org/llama.cpp/pull/17046#discussion_r2503085732
     LLAMA_API uint32_t llama_n_ctx      (const struct llama_context * ctx);
+
+    // KS: cumulative counters of the GPU expert cache (--moe-cache-mib).
+    // "small" = ubatches of up to 8 tokens per used expert (decode), "large" = prefill.
+    // Returns false when the context has no expert cache.
+    struct llama_moe_cache_stats {
+        uint64_t small_hits;
+        uint64_t small_misses;
+        uint64_t small_upload_bytes;
+        uint64_t large_hits;
+        uint64_t large_misses;
+        uint64_t large_upload_bytes;
+        uint64_t copy_experts;      // experts copied out of the cache for large batches
+        uint64_t copy_bytes;
+    };
+    LLAMA_API bool llama_get_moe_cache_stats(const struct llama_context * ctx, struct llama_moe_cache_stats * out);
     LLAMA_API uint32_t llama_n_ctx_seq  (const struct llama_context * ctx);
     LLAMA_API uint32_t llama_n_batch    (const struct llama_context * ctx);
     LLAMA_API uint32_t llama_n_ubatch   (const struct llama_context * ctx);

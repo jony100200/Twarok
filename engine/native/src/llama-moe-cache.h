@@ -34,6 +34,9 @@ public:
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
 
+    // KS: cumulative hit/miss/upload counters, readable while serving
+    void get_stats(struct llama_moe_cache_stats & out) const;
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

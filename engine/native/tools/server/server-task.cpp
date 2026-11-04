@@ -1608,6 +1608,30 @@ std::string server_task_result_metrics::to_metrics() {
             "Speculative: Total speculative decoding verification steps",
             (double) metrics.n_draft_verif_steps
         }, {
+            "moe_cache_decode_hits_total",
+            "KS GPU expert cache: expert lookups served from the cache during decode",
+            (double) metrics.moe_cache_decode_hits_total
+        }, {
+            "moe_cache_decode_misses_total",
+            "KS GPU expert cache: expert lookups uploaded from host memory during decode",
+            (double) metrics.moe_cache_decode_misses_total
+        }, {
+            "moe_cache_decode_upload_bytes_total",
+            "KS GPU expert cache: bytes uploaded for decode misses",
+            (double) metrics.moe_cache_decode_upload_bytes
+        }, {
+            "moe_cache_prefill_hits_total",
+            "KS GPU expert cache: expert lookups served from the cache during prefill",
+            (double) metrics.moe_cache_prefill_hits_total
+        }, {
+            "moe_cache_prefill_misses_total",
+            "KS GPU expert cache: expert lookups uploaded from host memory during prefill",
+            (double) metrics.moe_cache_prefill_misses_total
+        }, {
+            "moe_cache_prefill_upload_bytes_total",
+            "KS GPU expert cache: bytes uploaded for prefill misses",
+            (double) metrics.moe_cache_prefill_upload_bytes
+        }, {
             "disk_cache_hits_total",
             "KS L2 disk prompt cache: cache hits",
             (double) metrics.disk_cache_hits_total

@@ -1116,6 +1116,17 @@ public:
             snapshot.disk_cache_matched_tokens_total = disk_cache->stats.matched_tokens;
             snapshot.disk_cache_rollback_tokens_total = disk_cache->stats.rollback_tokens;
         }
+        // KS: expert-cache counters straight from the context; cheap, no lock in the engine.
+        llama_moe_cache_stats moe = {};
+        if (ctx_tgt && llama_get_moe_cache_stats(ctx_tgt, &moe)) {
+            snapshot.moe_cache_enabled              = true;
+            snapshot.moe_cache_decode_hits_total    = moe.small_hits;
+            snapshot.moe_cache_decode_misses_total  = moe.small_misses;
+            snapshot.moe_cache_decode_upload_bytes  = moe.small_upload_bytes;
+            snapshot.moe_cache_prefill_hits_total   = moe.large_hits;
+            snapshot.moe_cache_prefill_misses_total = moe.large_misses;
+            snapshot.moe_cache_prefill_upload_bytes = moe.large_upload_bytes;
+        }
 
         return snapshot;
     }

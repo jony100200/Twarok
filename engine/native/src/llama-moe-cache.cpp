@@ -8,6 +8,9 @@
 #include "ggml-cpp.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -595,6 +598,7 @@ struct llama_moe_cache::impl {
         if (!g.slru.plan(il, ids.data(), ids.size(), fills, n_hit)) {
             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
         }
+        trace_routing(il, ids);
 
         // KS: fault the missing experts in with ONE batched prefetch before the uploads.
         // With host-resident experts that live in a memory-mapped GGUF, each
@@ -652,6 +656,46 @@ struct llama_moe_cache::impl {
         return true;
     }
 
+    // KS: LLAMA_MOE_TRACE=<path> appends one line per cache lookup:
+    // "<layer> <n_ids> <id> <id> ..." in routing order (n_expert_used ids per token).
+    // Enough to replay any cache policy offline against the real traffic.
+    void trace_routing(int32_t il, const std::vector<int32_t> & ids) {
+        static FILE * trace = [] () -> FILE * {
+            const char * path = std::getenv("LLAMA_MOE_TRACE");
+            if (path == nullptr || path[0] == '\0') {
+                return nullptr;
+            }
+            FILE * f = std::fopen(path, "a");
+            if (f == nullptr) {
+                LLAMA_LOG_WARN("llama_moe_cache: cannot open LLAMA_MOE_TRACE file %s\n", path);
+            } else {
+                LLAMA_LOG_INFO("llama_moe_cache: routing trace -> %s\n", path);
+            }
+            return f;
+        }();
+        if (trace == nullptr) {
+            return;
+        }
+        static std::mutex mtx;
+        std::lock_guard<std::mutex> lock(mtx);
+        std::fprintf(trace, "%d %zu", il, ids.size());
+        for (int32_t id : ids) {
+            std::fprintf(trace, " %d", id);
+        }
+        std::fputc('\n', trace);
+    }
+
+    void get_stats(llama_moe_cache_stats & out) const {
+        out.small_hits         = stats_small.hits;
+        out.small_misses       = stats_small.misses;
+        out.small_upload_bytes = stats_small.bytes;
+        out.large_hits         = stats_large.hits;
+        out.large_misses       = stats_large.misses;
+        out.large_upload_bytes = stats_large.bytes;
+        out.copy_experts       = stats_copy.hits;
+        out.copy_bytes         = stats_copy.bytes;
+    }
+
     void log_stats() const {
         auto log = [](const char * name, const stats & st) {
             const size_t n = st.hits + st.misses;
@@ -693,6 +737,10 @@ bool llama_moe_cache::copy(ggml_backend_t backend, const ggml_tensor * src, ggml
 
 int64_t llama_moe_cache::copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
     return pimpl->copy_experts(backend, w, dst, e, last);
+}
+
+void llama_moe_cache::get_stats(llama_moe_cache_stats & out) const {
+    pimpl->get_stats(out);
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown() const {
