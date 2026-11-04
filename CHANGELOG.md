@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### Code: `backend.rs` split into a module by concern
+
+- The 1,805-line `src/backend.rs` is now `src/backend/`: `native_log` (what the engine prints: expert-cache traffic counters, failure classes, bounded output capture), `watchdog` (the owned-process RAM and commit floors, child memory statistics), `managed` (`twarok managed`), `smoke` (`twarok smoke`), `process` (job objects, port ownership, listener lookups) and `mod.rs` (the `Backend` launch type, preflight, the tests). A pure move: no logic changed, the public API is unchanged (`backend::managed`, `backend::smoke`, `SmokeOptions`, `plain_absolute`), and the full suite (96 library, 4 grant, 9 proxy tests), strict Clippy and fmt pass. Measured beforehand: no `unwrap`, `expect` or `panic!` outside tests anywhere in the crate, no TODO markers; 125 public items still lack doc comments, which is the next quality item for a public crate.
+
 ### Integrated GPUs no longer outrank the real card; `doctor --device`
 
 - An integrated GPU reports shared system RAM as free VRAM: the desktop's Ryzen iGPU showed 16 GB, a laptop's 7.7 GB. Under automatic selection they outranked the discrete card whenever it was busier, so `doctor` on a laptop planned for the AMD iGPU instead of the RTX 3050, and on the desktop the iGPU would have beaten the 4060 Ti while the Arc was occupied. Devices whose engine name carries no model token (`AMD Radeon(TM) Graphics`, `Intel(R) Arc(TM) Graphics`, Iris, UHD) are now used only when no discrete device exists, and the decision line says so; an explicit `--device` is always honoured. `doctor` takes `--device` so its plan matches `run --device`. Found by the laptop session's dry run; tests use both machines' device lists. 96 library tests, strict Clippy, fmt.
