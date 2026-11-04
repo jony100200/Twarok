@@ -125,8 +125,11 @@ fn critical_owned_memory(reading: &Value) -> Option<&'static str> {
     let Some(ram) = reading["physical_available_mib"].as_u64() else {
         return Some("physical RAM availability cannot be measured");
     };
-    if ram < 8192 {
-        return Some("physical RAM fell below the 8 GiB MoE smoke safety floor");
+    // Owner decision 2026-11-04: a 2 GiB floor keeps the desktop responsive;
+    // everything above it belongs to the models. The commit floor below is
+    // what prevents a crash. Same figure as memory_profile::RAM_RESERVE_MIB.
+    if ram < 2048 {
+        return Some("physical RAM fell below the 2 GiB owned-process floor");
     }
     if reading["os"] == "windows" {
         let Some(headroom) = reading["commit_headroom_mib"].as_u64() else {
@@ -1368,22 +1371,25 @@ mod tests {
     fn owned_moe_watchdog_checks_ram_and_commit_not_pagefile_usage() {
         assert_eq!(
             critical_owned_memory(&json!({
-                "os":"windows", "physical_available_mib":8192, "commit_headroom_mib":9000
+                "os":"windows", "physical_available_mib":2048, "commit_headroom_mib":9000
             })),
             None
         );
         assert!(critical_owned_memory(&json!({
-            "os":"windows", "physical_available_mib":8191, "commit_headroom_mib":9000
+            "os":"windows", "physical_available_mib":2047, "commit_headroom_mib":9000
         }))
         .is_some());
         assert!(critical_owned_memory(&json!({
             "os":"windows", "physical_available_mib":4000, "commit_headroom_mib":3071
         }))
         .is_some());
-        assert!(critical_owned_memory(&json!({
-            "os":"windows", "physical_available_mib":4095, "commit_headroom_mib":10000
-        }))
-        .is_some());
+        // 4 GiB free with healthy commit is fine now: the floor is 2 GiB.
+        assert_eq!(
+            critical_owned_memory(&json!({
+                "os":"windows", "physical_available_mib":4095, "commit_headroom_mib":10000
+            })),
+            None
+        );
         assert!(critical_owned_memory(&json!({
             "os":"windows", "physical_available_mib":12000
         }))

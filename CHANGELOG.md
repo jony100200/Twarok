@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### Host RAM: a 2 GiB floor instead of an 8 GiB rule
+
+- Three places used to demand 8 GiB of available RAM: the launch preflight (4 GiB reserve plus a 4 GiB page-cache staging allowance), the owned-process watchdog (which stopped its own model server when available RAM fell under 8 GiB, also during generation), and `doctor`'s host line. On a 32 GB desktop that is a quarter of the machine held back from the models. All three now use a 2 GiB floor, the amount that keeps the desktop responsive; mapped loads add a 2 GiB staging allowance, direct-I/O profiles add nothing (the all-GPU 35B-A3B measured a 990 MiB working set). The Windows commit-headroom rule, which is what actually prevents a crash, is unchanged at model size plus 3 GiB. Tests updated with the real box numbers; 92 library tests, strict Clippy and fmt pass.
+
 ### G1 gate: the planner's placement runs from the bundle at the measured speed; `run` preflight corrected
 
 - `twarok run` on the 35B-A3B from the Vulkan bundle decided Vulkan2, `gpu-moe-hot`, all weights on the GPU, then refused to launch: with 7,289 MiB of host RAM available the generic preflight demanded the 4 GiB reserve plus a 4 GiB staging buffer, while `doctor` had reported "host RAM needed 4096 MiB" and OK for the same plan. The two commands applied different rules. `validate_pressure_for_profile` now charges only the reserve for `gpu-moe-hot` (its host-resident experts are checked by the plan-aware rule, the figure `doctor` prints), and the hot launch passes its own profile instead of the tiered one. The Windows commit rule still charges the whole file: a direct-I/O load of this model committed 23.2 GB. Regression test with the exact box numbers; 92 library tests, strict Clippy and fmt pass.
