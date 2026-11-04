@@ -2,6 +2,7 @@
 name = "twarok"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 publish = false
 description = "Standalone Rust inference transport for local llama.cpp servers"
 
