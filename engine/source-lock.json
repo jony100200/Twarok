@@ -1,12 +1,12 @@
 {
   "schema": "twarok.native_source_lock.v1",
   "source_repository": "jony100200/KS_llama.cpp",
-  "source_commit": "d88bdcf7cdfd2db2eefa4706191f9b4016866473",
-  "source_tree_sha": "7f12ca0fa31c70379a6f17a0025738d497bd78f6",
+  "source_commit": "ffa301955ea07820b6bb238b04ebe8b25f21d877",
+  "source_tree_sha": "6fc89d07b39b5a2494c80be3b3f509f96cf7bcb0",
   "source_total_blobs": 3985,
   "policy": "Native source and build inputs only; exclude devops, manuals, models, binaries, media and local configs. Binary wrapper, audio fixtures and icon files are excluded from the native inference build. Includes two required, pinned CMake scripts for a standalone llama-server build.",
   "source_files_count": 3517,
-  "source_files_bytes": 53319455,
+  "source_files_bytes": 53324878,
   "excluded_blobs_by_reason": {
     "outside native build source": 444,
     "non-source binary or media": 23,
@@ -11839,8 +11839,8 @@
     ],
     [
       "include/llama.h",
-      "ae54e661bea6b305c0d3684670bc444c53d795bd",
-      90962,
+      "bbfd78eb353b90574b6402fda18080c7c2ef4a92",
+      91655,
       "100644"
     ],
     [
@@ -11947,14 +11947,14 @@
     ],
     [
       "src/llama-context.cpp",
-      "6b091d6326ce0594e768cea30306702de243a9ae",
-      170487,
+      "68438de5aa1a6db29ccb0d80a2ff46f9af84b62d",
+      170766,
       "100644"
     ],
     [
       "src/llama-context.h",
-      "6938fb103cdefc5f742c5672bb2627e48fd11740",
-      15179,
+      "7ace414f39d517705f88b9d7d69b9c41ee60952a",
+      15323,
       "100644"
     ],
     [
@@ -12223,14 +12223,14 @@
     ],
     [
       "src/llama-moe-cache.cpp",
-      "a640ddf5427aadf34822d90f70a974dfa5a5f58b",
-      28772,
+      "fa8bb460eb6dc5b6039de8136d1c499c29d78ce2",
+      30593,
       "100644"
     ],
     [
       "src/llama-moe-cache.h",
-      "6c8e36582a42da0b2d23c96517c50c61a8e44786",
-      1842,
+      "d570cc1856c7bf8365c2f05b32ac096e15556b33",
+      1976,
       "100644"
     ],
     [
@@ -15025,8 +15025,8 @@
     ],
     [
       "tools/server/server-common.h",
-      "5cb1b801752d9d1226504ee2c9886fbc99533016",
-      32041,
+      "8cd8d9cfebcef0d25e87a65780d78d9b67283585",
+      32473,
       "100644"
     ],
     [
@@ -15043,8 +15043,8 @@
     ],
     [
       "tools/server/server-context.cpp",
-      "f38508976ab1f9479c74ead39f9afa9f68129785",
-      343223,
+      "7712fb5c94ca1c60f82610a28c08f68911721c16",
+      343934,
       "100644"
     ],
     [
@@ -15181,8 +15181,8 @@
     ],
     [
       "tools/server/server-task.cpp",
-      "4d00463c5567a255078318ab4b80dfc0ee603fdd",
-      72924,
+      "70217c364d1f5d87e64d08004102cea8909b3390",
+      74133,
       "100644"
     ],
     [
