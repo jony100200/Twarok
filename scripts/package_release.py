@@ -1,7 +1,8 @@
 """Deterministic, offline Twarok CPU release-bundle builder and verifier.
 
 No compilation, model loading, services, downloads or credentials. Bundle only
-explicitly supplied host/native executables and native inference libraries.
+explicitly supplied host/native executables and native inference libraries, plus
+explicitly requested vendor runtime DLLs for GPU builds.
 A passing bundle check attests file integrity, not runtime compatibility.
 """
 from __future__ import annotations
@@ -25,6 +26,13 @@ LIBRARY_NAME = re.compile(
     r"^(?:lib)?(?:ggml|llama|mtmd)(?:[-_][a-z0-9_-]+)?(?:\.so(?:\.\d+)*|\.dll|\.dylib)$",
     re.IGNORECASE,
 )
+# Vendor runtime DLLs a SYCL/CUDA engine build needs beside llama-server. Only
+# these names may be bundled, and only when the operator requests them.
+RUNTIME_LIBRARY_NAME = re.compile(
+    r"^(?:sycl\d+|mkl_[a-z0-9_]+(?:\.\d+)?|dnnl|tbb\d*|svml_dispmd|libmmd|libiomp5md"
+    r"|ur_[a-z0-9_]+|pi_[a-z0-9_]+)\.dll$",
+    re.IGNORECASE,
+)
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -45,7 +53,39 @@ def read_component(path: Path, root: Path | None = None) -> bytes:
     return path.read_bytes()
 
 
-def inventory(host: Path, native_dir: Path, platform: str, revision: str, version: str) -> dict[str, bytes]:
+def collect_runtime_libraries(runtime_dirs: list[Path], runtime_libs: list[str]) -> dict[str, bytes]:
+    """Resolve each requested vendor DLL to exactly one supplied runtime directory."""
+    if len({name.casefold() for name in runtime_libs}) != len(runtime_libs):
+        raise ValueError("Duplicate vendor runtime library request")
+    directories = []
+    for directory in runtime_dirs:
+        if not directory.is_dir():
+            raise ValueError(f"Missing vendor runtime directory: {directory.name}")
+        directories.append(directory)
+    resolved: dict[str, bytes] = {}
+    for name in runtime_libs:
+        if not RUNTIME_LIBRARY_NAME.fullmatch(name):
+            raise ValueError(f"Unapproved vendor runtime library name: {name}")
+        found = [
+            path
+            for directory in directories
+            for path in sorted(directory.iterdir(), key=lambda item: item.name.lower())
+            if path.name.casefold() == name.casefold() and path.is_file()
+        ]
+        if not found:
+            raise ValueError(f"Vendor runtime library not found in any runtime directory: {name}")
+        if len(found) > 1:
+            raise ValueError(f"Vendor runtime library found in multiple runtime directories: {name}")
+        path = found[0]
+        resolved[path.name] = read_component(path, path.parent)
+    if len({name.casefold() for name in resolved}) != len(resolved):
+        raise ValueError("Conflicting vendor runtime library filenames")
+    return resolved
+
+
+def inventory(host: Path, native_dir: Path, platform: str, revision: str, version: str,
+              runtime_dirs: list[Path] | tuple[Path, ...] = (),
+              runtime_libs: list[str] | tuple[str, ...] = ()) -> dict[str, bytes]:
     if platform not in PLATFORMS:
         raise ValueError("Unsupported platform; add a verified platform profile first")
     if not COMMIT.fullmatch(revision):
@@ -63,8 +103,14 @@ def inventory(host: Path, native_dir: Path, platform: str, revision: str, versio
     for path in sorted(native_dir.iterdir(), key=lambda p: p.name.lower()):
         if LIBRARY_NAME.fullmatch(path.name):
             items["bin/" + path.name] = read_component(path, native_dir)
+    for name, data in sorted(collect_runtime_libraries(list(runtime_dirs), list(runtime_libs)).items()):
+        items["bin/" + name] = data
     if len({name.casefold() for name in items}) != len(items):
         raise ValueError("Conflicting release filenames")
+    runtime_names = sorted(
+        name[4:] for name in items
+        if name.startswith("bin/") and RUNTIME_LIBRARY_NAME.fullmatch(name[4:])
+    )
     notes = (
         f"Twarok {version} ({platform})\n"
         "LOCAL inference server / transport release candidate.\n"
@@ -73,6 +119,7 @@ def inventory(host: Path, native_dir: Path, platform: str, revision: str, versio
         "twarok and llama-server are separate executables.\n"
         "Starting llama-server with a model explicitly loads that model.\n"
         "Do not expose inference endpoints outside your trusted environment.\n"
+        f"Vendor runtime libraries included: {', '.join(runtime_names) or 'none'}\n"
         "File hashes are checked; runtime dependencies, model answers, and GPU parity\n"
         "require separate acceptance on the target operating system.\n"
     )
@@ -82,8 +129,12 @@ def inventory(host: Path, native_dir: Path, platform: str, revision: str, versio
         "version": version,
         "platform": platform,
         "source_revision": revision,
-        "scope": "cpu-binaries-and-native-libraries-only",
+        "scope": "native-binaries-and-libraries-plus-requested-vendor-runtime-only" if runtime_names else "cpu-binaries-and-native-libraries-only",
         "binary_build_provenance": "not_attested_by_packager",
+        "runtime_libraries": [
+            {"name": name, "sha256": digest(items["bin/" + name]), "bytes": len(items["bin/" + name])}
+            for name in runtime_names
+        ],
         "files": [
             {"path": name, "bytes": len(data), "sha256": digest(data)}
             for name, data in sorted(items.items())
@@ -146,6 +197,24 @@ def verify_bundle(archive: Path) -> dict:
             raise ValueError("Invalid release platform or revision")
         suffix = PLATFORMS[platform]
         required = {"bin/twarok" + suffix, "bin/llama-server" + suffix, "README.txt"}
+        runtime_entries = manifest.get("runtime_libraries", [])
+        if not isinstance(runtime_entries, list) or not all(isinstance(e, dict) for e in runtime_entries):
+            raise ValueError("Malformed runtime library inventory")
+        runtime_records: dict[str, dict] = {}
+        for entry in runtime_entries:
+            name = entry.get("name")
+            if not isinstance(name, str) or not RUNTIME_LIBRARY_NAME.fullmatch(name):
+                raise ValueError(f"Unapproved vendor runtime library name: {name}")
+            if (not isinstance(entry.get("bytes"), int) or entry["bytes"] <= 0
+                    or not isinstance(entry.get("sha256"), str)):
+                raise ValueError(f"Malformed runtime library record: {name}")
+            if name.casefold() in {key.casefold() for key in runtime_records}:
+                raise ValueError(f"Duplicate vendor runtime library record: {name}")
+            runtime_records[name] = entry
+        for name in names:
+            if (name.startswith("bin/") and RUNTIME_LIBRARY_NAME.fullmatch(name[4:])
+                    and name[4:] not in runtime_records):
+                raise ValueError(f"Vendor runtime library is not recorded in the manifest: {name}")
         entries = manifest.get("files")
         if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
             raise ValueError("Malformed release file inventory")
@@ -161,8 +230,21 @@ def verify_bundle(archive: Path) -> dict:
                 raise ValueError(f"Length mismatch for {name}")
             if entry.get("sha256") != digest(data):
                 raise ValueError(f"Digest mismatch for {name}")
-            if name.startswith("bin/") and name not in required and not LIBRARY_NAME.fullmatch(name[4:]):
+            if name.startswith("bin/") and name not in required:
+                if LIBRARY_NAME.fullmatch(name[4:]):
+                    continue
+                if name[4:] in runtime_records:
+                    continue
                 raise ValueError(f"Unapproved native release component: {name}")
+        for name, entry in runtime_records.items():
+            member = "bin/" + name
+            if member not in names:
+                raise ValueError(f"Manifest runtime library is missing from the release: {name}")
+            data = z.read(member)
+            if entry["bytes"] != len(data) or entry["sha256"] != digest(data):
+                raise ValueError(f"Runtime library digest mismatch for {name}")
+            if member not in expected:
+                raise ValueError(f"Runtime library is not in the release file inventory: {name}")
         return manifest
 
 
@@ -185,6 +267,10 @@ def main() -> int:
     build.add_argument("--native-dir", type=Path, required=True)
     build.add_argument("--output-dir", type=Path, required=True)
     build.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
+    build.add_argument("--runtime-dir", type=Path, action="append", default=[], metavar="PATH",
+                       help="Directory searched for explicitly requested vendor runtime DLLs (repeatable)")
+    build.add_argument("--runtime-lib", action="append", default=[], metavar="NAME",
+                       help="Vendor runtime DLL name to bundle under bin/ (repeatable)")
     check = sub.add_parser("verify", help="Verify an offline release zip without running it")
     check.add_argument("archive", type=Path)
     args = parser.parse_args()
@@ -197,7 +283,8 @@ def main() -> int:
         with (repo / "Cargo.toml").open("rb") as file:
             version = tomllib.load(file)["package"]["version"]
         revision = checked_revision(repo)
-        items = inventory(args.host, args.native_dir, args.platform, revision, version)
+        items = inventory(args.host, args.native_dir, args.platform, revision, version,
+                          runtime_dirs=args.runtime_dir, runtime_libs=args.runtime_lib)
         dest = args.output_dir / f"twarok-{version}-{args.platform}.zip"
         archive_hash = write_bundle(items, dest)
         print(json.dumps({"status": "PASS", "archive": str(dest), "sha256": archive_hash,
