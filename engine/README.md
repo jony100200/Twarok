@@ -118,5 +118,16 @@ The completed distribution will be built from version-pinned, platform-specific
 source and packaged with checksums. Neither the source tree nor build scripts will
 refer to a developer's drive letter or a fixed local model installation.
 
+A SYCL or CUDA engine build additionally needs vendor runtime DLLs that are not
+ggml/llama/mtmd names, so a bundle built without them exits with
+`STATUS_DLL_NOT_FOUND`. `scripts/package_release.py build` accepts repeatable
+`--runtime-dir PATH` and `--runtime-lib NAME` options; each requested name must
+match the strict vendor allowlist, exist in exactly one supplied directory, and is
+then recorded under `runtime_libraries` in `MANIFEST.json` and named in the bundle's
+`README.txt`. Unlisted or oversized vendor libraries fail the build, and `verify`
+rejects any `bin/` runtime library that the manifest does not record with a matching
+SHA-256. Bundling a file attests its bytes only, not that the DLL set is complete
+or that the GPU path runs on the target machine.
+
 Twarok is one product: the Rust service plus its maintained native inference engine.
 Ongon remains the authoritative owner of model placement and leases.
