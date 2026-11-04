@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### Planner: the GPU reserve scales with the card
+
+- `gpu-moe-hot` kept a fixed 2 GiB of VRAM free for compute buffers and the driver, a figure measured on a 24 GB card. On a laptop RTX 3050 with 3,367 MiB free that reserve refused the 12.9 GB IQ2_S cut outright, although its dense part fits. The reserve is now one twelfth of the free memory, clamped between 512 MiB and the measured 2 GiB: 512 MiB on the 4 GB card, 1,991 MiB on the B60. Test with the laptop's numbers. First physical small-card result, reported by the laptop session; the rerun with this build is next.
+
 ### Code: `backend.rs` split into a module by concern
 
 - The 1,805-line `src/backend.rs` is now `src/backend/`: `native_log` (what the engine prints: expert-cache traffic counters, failure classes, bounded output capture), `watchdog` (the owned-process RAM and commit floors, child memory statistics), `managed` (`twarok managed`), `smoke` (`twarok smoke`), `process` (job objects, port ownership, listener lookups) and `mod.rs` (the `Backend` launch type, preflight, the tests). A pure move: no logic changed, the public API is unchanged (`backend::managed`, `backend::smoke`, `SmokeOptions`, `plain_absolute`), and the full suite (96 library, 4 grant, 9 proxy tests), strict Clippy and fmt pass. Measured beforehand: no `unwrap`, `expect` or `panic!` outside tests anywhere in the crate, no TODO markers; 125 public items still lack doc comments, which is the next quality item for a public crate.

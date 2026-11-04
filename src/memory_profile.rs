@@ -42,6 +42,16 @@ const MOE_CACHE_MAX_MIB: u64 = 2048;
 // buffers, the driver and allocator fragmentation (measured: a 35B-A3B at 8k
 // context used ~450 MiB of compute buffers on Vulkan; 2 GiB leaves margin).
 const HOT_GPU_RESERVE_MIB: u64 = 2048;
+// A 4 GB card cannot give up 2 GiB: the laptop RTX 3050 (3,367 MiB free) was
+// refused outright on 2026-11-04. Compute buffers measured ~450 MiB at 8k on
+// the B60, so the reserve scales with the card: one twelfth of the free
+// memory, never below 512 MiB, never above the 2 GiB measured on 24 GB.
+const HOT_GPU_RESERVE_MIN_MIB: u64 = 512;
+
+/// GPU memory the hot-expert plan keeps free beyond weights, cache and KV.
+pub fn hot_gpu_reserve_mib(free_mib: u64) -> u64 {
+    (free_mib / 12).clamp(HOT_GPU_RESERVE_MIN_MIB, HOT_GPU_RESERVE_MIB)
+}
 // Cache for CPU-resident experts as a share of their bytes. 80 % was the
 // measured sweet spot on the B60 (3 GiB for 3.85 GiB of host experts).
 const HOT_CACHE_FRACTION_PERCENT: u64 = 80;
@@ -129,7 +139,7 @@ impl MemoryProfile {
         if expert_layers == 0 || expert_mib == 0 || weight_mib < expert_mib {
             return None;
         }
-        let reserve_mib = kv_estimate_mib.saturating_add(HOT_GPU_RESERVE_MIB);
+        let reserve_mib = kv_estimate_mib.saturating_add(hot_gpu_reserve_mib(free_mib));
         let budget = free_mib.checked_sub(reserve_mib)?;
         let expert_layer_mib = expert_mib.div_ceil(expert_layers);
         if weight_mib <= budget {
@@ -523,7 +533,7 @@ impl MemoryProfile {
                 "context_size": context,
                 "kv_estimate_mib": plan.kv_estimate_mib,
                 "kv_estimate_source": kv_source,
-                "gpu_reserve_mib": HOT_GPU_RESERVE_MIB,
+                "gpu_reserve_mib": hot_gpu_reserve_mib(free),
                 "planned_cpu_expert_layers": plan.cpu_expert_layers,
                 "planned_host_expert_mib": host_expert_mib,
                 "native_moe_cache_requested": plan.cache_mib > 0,
@@ -821,6 +831,20 @@ mod tests {
     const ORNITH_EXPERT_LAYERS: u64 = 41;
 
     #[test]
+    fn hot_plan_fits_a_four_gb_card_with_a_scaled_reserve() {
+        // Laptop RTX 3050, 3,367 MiB free, IQ2_S cut: ~2,300 MiB dense, ~10,400 MiB
+        // experts over 41 layers, KV 164 MiB at 2k. The fixed 2 GiB reserve refused
+        // this outright; the scaled reserve (512 MiB) leaves room for the dense part.
+        assert_eq!(hot_gpu_reserve_mib(3_367), 512);
+        let plan = MemoryProfile::plan_hot_experts(12_700, 10_400, 41, 164, 3_367).unwrap();
+        assert_eq!(plan.reserve_mib, 164 + 512);
+        assert!(plan.cpu_expert_layers >= 38 && plan.cpu_expert_layers <= 41);
+        assert!(plan.gpu_weight_mib + plan.cache_mib + plan.reserve_mib <= 3_367);
+        // Still refused when even the dense part does not fit.
+        assert!(MemoryProfile::plan_hot_experts(12_700, 10_400, 41, 164, 2_600).is_none());
+    }
+
+    #[test]
     fn hot_plan_keeps_everything_on_the_gpu_when_it_fits() {
         let plan = MemoryProfile::plan_hot_experts(
             ORNITH_WEIGHT_MIB,
@@ -833,7 +857,8 @@ mod tests {
         assert_eq!(plan.cpu_expert_layers, 0);
         assert_eq!(plan.cache_mib, 0);
         assert_eq!(plan.gpu_weight_mib, ORNITH_WEIGHT_MIB);
-        assert_eq!(plan.reserve_mib, 688 + HOT_GPU_RESERVE_MIB);
+        assert_eq!(plan.reserve_mib, 688 + hot_gpu_reserve_mib(23_894));
+        assert_eq!(hot_gpu_reserve_mib(23_894), 1991);
         assert_eq!(plan.expert_layer_mib, 466);
     }
 
@@ -876,7 +901,7 @@ mod tests {
             ORNITH_EXPERT_MIB,
             ORNITH_EXPERT_LAYERS,
             688,
-            4_000
+            2_000 // dense 1,599 MiB + KV 688 + 512 reserve > 2,000
         )
         .is_none());
         assert!(MemoryProfile::plan_hot_experts(100, 0, 0, 0, 100_000).is_none());
