@@ -34,7 +34,7 @@ Twarok is the serving runtime of the Kalponic Studio suite: a Rust host around a
 
 ## Quick start
 
-Download the bundle for your GPU from Releases, unzip it, download a GGUF (the model is a separate download; the 35B below is 20.7 GB), and run:
+Download the bundle for your GPU from Releases, unzip it, download a GGUF (the model is a separate download; the 35B below is 21.7 GB), and run:
 
 ```powershell
 twarok doctor --model path\to\model.gguf       # what this machine can run, one verdict per line, loads nothing
@@ -54,7 +54,7 @@ Both bundles were extracted to an empty folder and run with nothing but `System3
 
 Measured on the hardware below with greedy decoding, real text prompts, 256 generated tokens, three runs each. Receipts are kept per run. The planner's choice was run from the release bundle, not from a developer build.
 
-**Ornith-1.5-35B-A3B Q4_K_M (20.7 GB, 20,697 MiB on disk), Intel Arc Pro B60 24 GB, Vulkan**
+**Ornith-1.5-35B-A3B Q4_K_M (21.7 GB, 20,697 MiB on disk), Intel Arc Pro B60 24 GB, Vulkan**
 
 | placement | who chose it | decode | first token | identical output across runs |
 | --- | --- | ---: | ---: | --- |
@@ -75,7 +75,7 @@ Read it honestly. **When the model fits the card, Twarok equals stock llama.cpp*
 | Arc Pro B60 24 GB | IQ2_S / Q6_K (Ojon) | 12.9 GB | all on the GPU, 12.1 GB used | 55 tok/s | 16 |
 | RTX 4060 Ti 16 GB | Q4_K_M | 21.7 GB | 20 expert layers on the CPU, 2 GiB cache | 18 tok/s | 17 |
 | RTX 4060 Ti 16 GB | IQ4_XS / Q6_K (Ojon) | 19.7 GB | same placement | **22 tok/s** | **19** |
-| **RTX 3050 laptop 4 GB, 15.8 GB RAM, SSD** | IQ2_S / Q6_K (Ojon) | 12.9 GB | `--memory-profile ssd-vram-tiered`: dense on the card, experts paged from the SSD | **15 tok/s** warm, 11 cold | pending |
+| **RTX 3050 laptop 4 GB, 15.8 GB RAM, SSD** | IQ2_S / Q6_K (Ojon) | 12.9 GB | `--memory-profile ssd-vram-tiered`: memory-mapped, dense on the card, the OS pages experts in from the SSD (disk reads not measured) | **15 tok/s** warm, 11 cold | pending |
 
 The laptop row is a physical measurement on a 4 GB card: first token 1.4 s warm and 20 s on the very first request while pages load, outputs identical across runs, 2.4 GB of VRAM in use. Where the file does not fit, fewer expert bytes win (the RTX rows); where it fits, Q4_K is the fastest kernel and IQ3_XXS the best small file. The emulated card-class rows that stood here before are kept in the engineering record, not in this table.
 
@@ -98,14 +98,14 @@ Speculation on this card is a speed story, not a parity story: one run in three 
 | Machine check before loading | **`twarok doctor`: engine, each GPU with an OS cross-check, RAM, the plan** | | | |
 | First-class OS | **Windows**; Linux CPU verified | Linux | Linux, desktop app | Linux; Windows experimental |
 | Headline model class | 35B-A3B on one 24 GB card | 125B MoE on one 20 GB card + 64 GB RAM | 125B class | 321B to 748B |
-| Claims | measured on one box, receipts published, stock A/B on the same card | measured by its author, plus a user-reported table | measured by its author | user-reported table |
+| Claims | measured on three cards we own, receipts in the repo, stock A/B on the same card | measured by its author, plus a user-reported table | measured by its author | user-reported table |
 
 Avalon, Strata and Maya are excellent at what they target: the biggest models on NVIDIA and AMD. Twarok exists for the box they do not serve: an Intel Arc card, a Windows desktop, 32 GB of RAM, and a model that should just run. If you have a 4090 and 128 GB, use them. If you have a B570, a B580 or a B60, this is the engine written for you.
 
 **Two things Twarok does that the others do not**
 
 1. **It tells you the truth about your GPU before it loads.** The Intel Vulkan driver reports the same free VRAM whether or not another process holds the card (23.6 GB free while 20.9 GB were in use, measured). `doctor` prints the engine's figure next to the operating system's counter and warns when they disagree, so a plan is never computed against memory that is not there.
-2. **It refuses to claim speed it did not measure.** Every number in this file has a receipt row with the flags, the output hashes and the memory used. Where Twarok equals stock, the README says so.
+2. **It refuses to claim speed it did not measure.** Every number in this file has a receipt row with the flags, the output hashes and the memory used, published under [`receipts/`](receipts/2026-11-04/). Where Twarok equals stock, the README says so.
 
 ## Hardware
 
@@ -138,7 +138,7 @@ Everything else, every flag and route, is in the [technical reference](docs/REFE
 
 ## Limits
 
-- One box measured. The Arc Pro B60 and the RTX 4060 Ti above are the only cards these numbers come from. Reports from other cards are welcome and will be listed as reported, not verified.
+- Three cards measured, all ours: the Arc Pro B60, the RTX 4060 Ti, and a 4 GB RTX 3050 laptop. Reports from other cards are welcome and will be listed as reported, not verified.
 - No multi-GPU speedup. Splitting one model across two cards is slower on this hardware; the second card is for a second job.
 - The expert cache helps only when the model does not fit the card. When it fits, Twarok equals stock llama.cpp and says so.
 - SYCL on the Arc is faster for dense models and speculation, slower and not bit-stable for this MoE; `run` picks Vulkan for MoE models for that reason.
