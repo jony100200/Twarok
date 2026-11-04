@@ -34,6 +34,8 @@ pub struct DoctorOptions {
     pub model: Option<PathBuf>,
     pub context: u32,
     pub upstream: Option<String>,
+    /// Plan for this device instead of the automatic choice (same as `run --device`).
+    pub device: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -297,6 +299,7 @@ pub async fn run(options: DoctorOptions) -> Result<Report> {
             model,
             options.context,
             host_available_mib,
+            options.device.as_deref(),
         );
     }
 
@@ -314,6 +317,7 @@ fn model_section(
     model: &Path,
     context: u32,
     host_available_mib: Option<u64>,
+    device: Option<&str>,
 ) {
     let inspected = match gguf::inspect(model) {
         Ok(value) => value,
@@ -358,7 +362,13 @@ fn model_section(
         report.sections.insert("model".into(), section);
         return;
     };
-    match run::decide(probe_json, &inspected, model_bytes, BackendKind::Auto, None) {
+    match run::decide(
+        probe_json,
+        &inspected,
+        model_bytes,
+        BackendKind::Auto,
+        device,
+    ) {
         Err(error) => {
             report.say(Verdict::Fail, "plan", format!("{error:#}"));
             section["plan_error"] = json!(format!("{error:#}"));
