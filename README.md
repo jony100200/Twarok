@@ -309,7 +309,7 @@ an offered budget without a usable cache does not pass. Cache size is chosen
 at startup, while native SLRU adapts which experts occupy the slots during
 generation. During native **startup and inference** of an owned MoE-cache
 process, a roughly one-second watchdog stops that child if physical RAM
-falls below 2 GiB or Windows commit headroom below 3 GiB; it never
+falls below 2 GiB (`TWAROK_RAM_FLOOR_MIB` overrides the floor) or Windows commit headroom below 3 GiB; it never
 interferes with other applications. Completed owned tests record native
 cache hits, misses, calculated hit rate and uploaded MiB where the backend
 emits its destructor counters. Startup failures report only an allowlisted

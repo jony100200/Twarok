@@ -10,6 +10,17 @@ const MIB: u64 = 1024 * 1024;
 // 2026-11-04: a small floor, not a budget; everything above it is for models.
 // Commit headroom, below, is the rule that actually prevents a crash.
 const RAM_RESERVE_MIB: u64 = 2048;
+/// Environment override for the floor, in MiB (`TWAROK_RAM_FLOOR_MIB=0` lets the
+/// owner give the whole machine to a model; unset or unparsable means the default).
+pub const RAM_FLOOR_ENV: &str = "TWAROK_RAM_FLOOR_MIB";
+
+/// The host RAM floor in effect: the owner's override when set, else 2 GiB.
+pub fn ram_floor_mib() -> u64 {
+    std::env::var(RAM_FLOOR_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(RAM_RESERVE_MIB)
+}
 // Page-cache staging allowed for an mmap load on top of the floor. Direct-I/O
 // profiles stream the file to the GPU and need none (all-GPU 35B-A3B: 990 MiB
 // working set measured on the B60).
@@ -407,7 +418,7 @@ impl MemoryProfile {
                 "moe_experts_per_token": moe_active,
                 "physical_available_mib_before_launch": pressure["physical_available_mib"],
                 "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
-                "ram_reserve_mib": RAM_RESERVE_MIB,
+                "ram_reserve_mib": ram_floor_mib(),
                 "minimum_available_ram_mib": Self::physical_floor_mib(self, model_mib),
                 "commit_reserve_mib": COMMIT_RESERVE_MIB,
                 "model_bytes": model_bytes,
@@ -485,7 +496,7 @@ impl MemoryProfile {
             .as_u64()
             .context("available RAM measurement unavailable")?;
         ensure!(
-            available >= RAM_RESERVE_MIB.saturating_add(host_expert_mib),
+            available >= ram_floor_mib().saturating_add(host_expert_mib),
             "gpu-moe-hot refused: insufficient physical RAM for the planned host-resident experts plus the 2 GiB floor"
         );
         let args = self.launch_args_with_plan(None, Some(plan));
@@ -537,7 +548,7 @@ impl MemoryProfile {
         } else {
             model_mib.min(MAX_STAGING_MIB)
         };
-        RAM_RESERVE_MIB.saturating_add(staging)
+        ram_floor_mib().saturating_add(staging)
     }
 
     fn validate_pressure_for_profile(reading: &Value, model_mib: u64, profile: Self) -> Result<()> {

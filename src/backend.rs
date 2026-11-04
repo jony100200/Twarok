@@ -128,8 +128,10 @@ fn critical_owned_memory(reading: &Value) -> Option<&'static str> {
     // Owner decision 2026-11-04: a 2 GiB floor keeps the desktop responsive;
     // everything above it belongs to the models. The commit floor below is
     // what prevents a crash. Same figure as memory_profile::RAM_RESERVE_MIB.
-    if ram < 2048 {
-        return Some("physical RAM fell below the 2 GiB owned-process floor");
+    if ram < crate::memory_profile::ram_floor_mib() {
+        return Some(
+            "physical RAM fell below the owned-process floor (2 GiB unless TWAROK_RAM_FLOOR_MIB)",
+        );
     }
     if reading["os"] == "windows" {
         let Some(headroom) = reading["commit_headroom_mib"].as_u64() else {
