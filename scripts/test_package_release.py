@@ -139,6 +139,40 @@ class BundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-regular"):
             verify_bundle(wrong)
 
+    def test_variant_recorded_and_verified(self):
+        items = inventory(self.host, self.native, "windows-x86_64", self.rev, "0.1.0",
+                          variant="vulkan")
+        self.assertIn("(windows-x86_64, vulkan engine)", items["README.txt"].decode("utf-8"))
+        archive = self.root / "vulkan.zip"
+        write_bundle(items, archive)
+        self.assertEqual(verify_bundle(archive)["variant"], "vulkan")
+        # Default stays cpu; a manifest without the field verifies as cpu.
+        self.assertEqual(json.loads(self.items()["MANIFEST.json"])["variant"], "cpu")
+        with self.assertRaises(ValueError):
+            inventory(self.host, self.native, "windows-x86_64", self.rev, "0.1.0", variant="metal")
+
+    def test_tampered_variant_refused(self):
+        items = inventory(self.host, self.native, "windows-x86_64", self.rev, "0.1.0",
+                          variant="sycl")
+        manifest = json.loads(items["MANIFEST.json"])
+        manifest["variant"] = "rocm"
+        items["MANIFEST.json"] = json.dumps(manifest).encode("utf-8")
+        archive = self.root / "tampered-variant.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            for name, data in items.items():
+                z.writestr(name, data)
+        with self.assertRaises(ValueError):
+            verify_bundle(archive)
+
+    def test_level_zero_adapter_dependencies_are_approved_runtime_names(self):
+        (self.runtime / "umf.dll").write_bytes(b"MZ-UMF")
+        (self.runtime / "libhwloc-15.dll").write_bytes(b"MZ-HWLOC")
+        items = self.runtime_items("umf.dll", "libhwloc-15.dll")
+        self.assertIn("bin/umf.dll", items)
+        self.assertIn("bin/libhwloc-15.dll", items)
+        with self.assertRaises(ValueError):
+            self.runtime_items("hwloc.dll")
+
     def test_runtime_libraries_bundled_and_verified(self):
         items = self.runtime_items("sycl9.dll", "dnnl.dll", "mkl_sycl_blas.6.dll")
         self.assertIn("bin/sycl9.dll", items)
