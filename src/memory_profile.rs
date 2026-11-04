@@ -18,6 +18,17 @@ const MIN_GPU_WORK_MIB: u64 = 512;
 const MOE_CACHE_GPU_FLOOR_MIB: u64 = 6144;
 const MOE_CACHE_MIN_MIB: u64 = 256;
 const MOE_CACHE_MAX_MIB: u64 = 2048;
+// Hot-expert plan: GPU memory kept free beyond weights, KV and cache for compute
+// buffers, the driver and allocator fragmentation (measured: a 35B-A3B at 8k
+// context used ~450 MiB of compute buffers on Vulkan; 2 GiB leaves margin).
+const HOT_GPU_RESERVE_MIB: u64 = 2048;
+// Cache for CPU-resident experts as a share of their bytes. 80 % was the
+// measured sweet spot on the B60 (3 GiB for 3.85 GiB of host experts).
+const HOT_CACHE_FRACTION_PERCENT: u64 = 80;
+const HOT_CACHE_MIN_MIB: u64 = 256;
+const HOT_CACHE_STEP_MIB: u64 = 256;
+// Fallback KV estimate when the GGUF lacks attention geometry.
+const HOT_KV_FALLBACK_MIB: u64 = 2048;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum MemoryProfile {
@@ -31,6 +42,29 @@ pub enum MemoryProfile {
     SsdVramTiered,
     /// CPU-backed MoE experts with a bounded, native adaptive GPU hot-expert cache.
     SsdVramMoeCache,
+    /// Sparse MoE on one GPU: Twarok plans the fewest expert layers that must
+    /// live in host RAM from the GGUF tensor sizes and free VRAM, gives those
+    /// layers a native GPU expert cache, and turns on flash attention, large
+    /// batches and direct-I/O loading.
+    GpuMoeHot,
+}
+
+/// What `gpu-moe-hot` decided for one model on one GPU. Pure arithmetic on
+/// header-derived sizes; nothing here is attested by a native run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotExpertPlan {
+    /// Leading layers whose routed experts stay in host RAM (`--n-cpu-moe`).
+    pub cpu_expert_layers: u64,
+    /// Native GPU expert cache for those layers (`--moe-cache-mib`), 0 if none.
+    pub cache_mib: u64,
+    /// Weights left resident on the GPU.
+    pub gpu_weight_mib: u64,
+    /// Expert bytes per layer used by the plan.
+    pub expert_layer_mib: u64,
+    /// KV cache estimate for the requested context.
+    pub kv_estimate_mib: u64,
+    /// Everything reserved beyond weights and cache.
+    pub reserve_mib: u64,
 }
 
 impl MemoryProfile {
@@ -50,8 +84,104 @@ impl MemoryProfile {
         matches!(self, Self::SsdVramTiered | Self::SsdVramMoeCache)
     }
 
+    /// Profiles that may hand the native engine a GPU expert cache; they share
+    /// the owned-process memory watchdog and the cache-statistics capture.
     pub fn native_moe_cache(self) -> bool {
-        self == Self::SsdVramMoeCache
+        matches!(self, Self::SsdVramMoeCache | Self::GpuMoeHot)
+    }
+
+    /// Twarok itself decides GPU residency (explicit layer count plus a plan),
+    /// so the whole-model-in-VRAM gate does not apply.
+    pub fn plans_gpu_placement(self) -> bool {
+        self == Self::GpuMoeHot
+    }
+
+    /// Fewest expert layers in host RAM such that the rest of the weights, a
+    /// cache for those layers, the KV estimate and a fixed reserve fit `free_mib`.
+    /// `None` when even every expert layer on the CPU does not fit.
+    fn plan_hot_experts(
+        weight_mib: u64,
+        expert_mib: u64,
+        expert_layers: u64,
+        kv_estimate_mib: u64,
+        free_mib: u64,
+    ) -> Option<HotExpertPlan> {
+        if expert_layers == 0 || expert_mib == 0 || weight_mib < expert_mib {
+            return None;
+        }
+        let reserve_mib = kv_estimate_mib.saturating_add(HOT_GPU_RESERVE_MIB);
+        let budget = free_mib.checked_sub(reserve_mib)?;
+        let expert_layer_mib = expert_mib.div_ceil(expert_layers);
+        for cpu_expert_layers in 0..=expert_layers {
+            let gpu_weight_mib = weight_mib.saturating_sub(expert_layer_mib * cpu_expert_layers);
+            if cpu_expert_layers == 0 {
+                if gpu_weight_mib <= budget {
+                    return Some(HotExpertPlan {
+                        cpu_expert_layers: 0,
+                        cache_mib: 0,
+                        gpu_weight_mib,
+                        expert_layer_mib,
+                        kv_estimate_mib,
+                        reserve_mib,
+                    });
+                }
+                continue;
+            }
+            let Some(spare) = budget.checked_sub(gpu_weight_mib) else {
+                continue;
+            };
+            if spare < HOT_CACHE_MIN_MIB {
+                continue;
+            }
+            let host_expert_mib = expert_layer_mib * cpu_expert_layers;
+            let wanted = host_expert_mib * HOT_CACHE_FRACTION_PERCENT / 100;
+            let cache_mib = (wanted.min(spare) / HOT_CACHE_STEP_MIB * HOT_CACHE_STEP_MIB)
+                .max(HOT_CACHE_MIN_MIB);
+            return Some(HotExpertPlan {
+                cpu_expert_layers,
+                cache_mib,
+                gpu_weight_mib,
+                expert_layer_mib,
+                kv_estimate_mib,
+                reserve_mib,
+            });
+        }
+        None
+    }
+
+    /// f16 KV bytes for `context` tokens from the GGUF attention geometry:
+    /// layers × tokens × kv_heads × (key + value length) × 2 bytes.
+    /// Hybrid/sliding-window models need less; this over-estimates on purpose.
+    fn kv_estimate_mib(metadata: &Value, context: u64) -> (u64, &'static str) {
+        let meta = metadata.as_object();
+        let count = |suffix: &str| {
+            meta.and_then(|m| {
+                m.iter()
+                    .find(|(key, _)| key.ends_with(suffix))
+                    .and_then(|(_, value)| value.as_u64())
+            })
+        };
+        let (Some(layers), Some(kv_heads)) =
+            (count(".block_count"), count(".attention.head_count_kv"))
+        else {
+            return (HOT_KV_FALLBACK_MIB, "fallback");
+        };
+        let head_dim = || {
+            let embed = count(".embedding_length")?;
+            let heads = count(".attention.head_count")?;
+            (heads > 0).then(|| embed / heads)
+        };
+        let key = count(".attention.key_length").or_else(head_dim);
+        let value = count(".attention.value_length").or_else(head_dim);
+        let (Some(key), Some(value)) = (key, value) else {
+            return (HOT_KV_FALLBACK_MIB, "fallback");
+        };
+        let bytes = layers
+            .saturating_mul(context)
+            .saturating_mul(kv_heads)
+            .saturating_mul(key.saturating_add(value))
+            .saturating_mul(2);
+        (bytes.div_ceil(MIB), "gguf_attention_geometry")
     }
 
     fn moe_cache_budget_mib(free_mib: u64) -> Option<u64> {
@@ -84,6 +214,7 @@ impl MemoryProfile {
             Self::SsdVramNoHost => "ssd-vram-no-host",
             Self::SsdVramTiered => "ssd-vram-tiered",
             Self::SsdVramMoeCache => "ssd-vram-moe-cache",
+            Self::GpuMoeHot => "gpu-moe-hot",
         }
     }
 
@@ -94,6 +225,16 @@ impl MemoryProfile {
     fn flags(self) -> Vec<(&'static str, Option<&'static str>, &'static str)> {
         if !self.active() {
             return Vec::new();
+        }
+        if self == Self::GpuMoeHot {
+            // Measured on the B60 with a 35B-A3B: flash attention plus 2048-token
+            // batches doubled prompt speed; direct I/O avoids page-cache thrash.
+            return vec![
+                ("--flash-attn", Some("on"), "flash_attn"),
+                ("--batch-size", Some("2048"), "batch_size"),
+                ("--ubatch-size", Some("2048"), "ubatch_size"),
+                ("--load-mode", Some("dio"), "load_mode"),
+            ];
         }
         let mut flags = vec![
             ("--load-mode", Some("mmap"), "load_mode"),
@@ -121,6 +262,14 @@ impl MemoryProfile {
     }
 
     fn launch_args(self, moe_cache_mib: Option<u64>) -> Vec<OsString> {
+        self.launch_args_with_plan(moe_cache_mib, None)
+    }
+
+    fn launch_args_with_plan(
+        self,
+        moe_cache_mib: Option<u64>,
+        plan: Option<HotExpertPlan>,
+    ) -> Vec<OsString> {
         let mut args: Vec<OsString> = self
             .flags()
             .into_iter()
@@ -128,6 +277,15 @@ impl MemoryProfile {
                 std::iter::once(OsString::from(flag)).chain(value.map(OsString::from))
             })
             .collect();
+        if let Some(plan) = plan.filter(|plan| plan.cpu_expert_layers > 0) {
+            args.extend([
+                OsString::from("--n-cpu-moe"),
+                OsString::from(plan.cpu_expert_layers.to_string()),
+                OsString::from("--moe-cache-mib"),
+                OsString::from(plan.cache_mib.to_string()),
+            ]);
+            return args;
+        }
         if self.native_moe_cache() {
             if let Some(mib) = moe_cache_mib {
                 args.extend([
@@ -155,6 +313,9 @@ impl MemoryProfile {
                 evidence["backend"]["capabilities"][capability] == true,
                 "selected native backend does not advertise required profile flag {flag}"
             );
+        }
+        if self == Self::GpuMoeHot {
+            return self.prepare_hot(evidence, model_bytes);
         }
         let (moe_experts, moe_active) = if self.native_moe_cache() {
             ensure!(
@@ -236,6 +397,109 @@ impl MemoryProfile {
                 "model_location_attested_ssd": false,
                 "gpu_allocations_attested": false,
                 "note": "Mmap permits file-backed weight pages, not GPU-like SSD speed. Tiered modes leave GPU layer count unset and request native --fit. MoE-cache mode additionally keeps expert weights in host-backed storage and requests an existing native SLRU GPU cache sized conservatively from available VRAM. The native engine controls allocation, replacement and GPU/CPU execution; the selected model may still OOM or page heavily. Cache hit rate, SSD storage type, GPU allocations, performance and inference correctness are NOT attested by this preflight. No live model or other process is changed."
+            }),
+        })
+    }
+
+    /// `gpu-moe-hot`: explicit positive GPU layers, a sparse GGUF with complete
+    /// tensor sizes, an enumerated GPU with measured free VRAM, a plan that
+    /// fits, and host RAM for the CPU-resident experts. Fails closed otherwise.
+    fn prepare_hot(self, evidence: &Value, model_bytes: u64) -> Result<ProfileLaunch> {
+        for capability in ["n_cpu_moe", "moe_cache_mib"] {
+            ensure!(
+                evidence["backend"]["capabilities"][capability] == true,
+                "selected native backend does not advertise the hot-expert flag for {capability}"
+            );
+        }
+        ensure!(
+            evidence["gpu_layers"].as_u64().is_some_and(|n| n > 0),
+            "gpu-moe-hot requires explicitly requested positive GPU layers (the plan moves experts, not layers)"
+        );
+        let (moe_experts, moe_active) = Self::moe_metadata(evidence)?;
+        let tensors = &evidence["model"]["tensors"];
+        ensure!(
+            tensors["sizes_complete"] == true,
+            "gpu-moe-hot requires complete GGUF tensor sizes (unknown tensor type in this file)"
+        );
+        let weight_mib = tensors["weight_bytes"]
+            .as_u64()
+            .context("GGUF weight bytes unavailable")?
+            .div_ceil(MIB);
+        let expert_mib = tensors["expert_bytes"]
+            .as_u64()
+            .context("GGUF expert bytes unavailable")?
+            .div_ceil(MIB);
+        let expert_layers = tensors["expert_layers"].as_u64().unwrap_or(0);
+        ensure!(
+            expert_layers > 0 && expert_mib > 0,
+            "gpu-moe-hot requires routed-expert tensors (blk.N.ffn_*_exps) in the GGUF"
+        );
+        let context = evidence["context_size"]
+            .as_u64()
+            .context("gpu-moe-hot requires the requested context size")?;
+        let (kv_estimate_mib, kv_source) =
+            Self::kv_estimate_mib(&evidence["model"]["metadata"], context);
+        let device = evidence["selected_device"]
+            .as_str()
+            .context("gpu-moe-hot requires an enumerated GPU device")?;
+        let devices = evidence["backend"]["devices"]
+            .as_array()
+            .context("gpu-moe-hot requires native GPU inventory")?;
+        let gpu = devices
+            .iter()
+            .find(|d| d["id"].as_str() == Some(device))
+            .context("selected native GPU not present in the latest inventory")?;
+        let free = gpu["free_mb"]
+            .as_u64()
+            .context("selected native GPU free VRAM cannot be measured")?;
+        let plan = Self::plan_hot_experts(weight_mib, expert_mib, expert_layers, kv_estimate_mib, free)
+            .with_context(|| format!(
+                "gpu-moe-hot refused: even with all {expert_layers} expert layers in host RAM the dense weights, KV estimate and reserve exceed the {free} MiB free on {device}; use ssd-vram-moe-cache or a smaller quant"
+            ))?;
+        let host_expert_mib = plan.expert_layer_mib * plan.cpu_expert_layers;
+        let model_mib = model_bytes.div_ceil(MIB);
+        let pressure = crate::memory::observe(200)?;
+        // The CPU-resident experts are computed from host RAM every token; the
+        // rest of the file streams to the GPU with direct I/O (bounded staging).
+        Self::validate_pressure_for_profile(&pressure, model_mib, Self::SsdVramTiered)?;
+        let available = pressure["physical_available_mib"]
+            .as_u64()
+            .context("available RAM measurement unavailable")?;
+        ensure!(
+            available >= RAM_RESERVE_MIB.saturating_add(host_expert_mib),
+            "gpu-moe-hot refused: insufficient physical RAM for the planned host-resident experts plus the 4 GiB reserve"
+        );
+        let args = self.launch_args_with_plan(None, Some(plan));
+        Ok(ProfileLaunch {
+            args,
+            receipt: json!({
+                "schema": "twarok.gpu_moe_hot_preflight.v1",
+                "memory_profile": self.name(),
+                "backend_flags_verified": true,
+                "gpu_device_enumerated": true,
+                "gpu_reported_free_mib": free,
+                "model_bytes": model_bytes,
+                "weight_mib_from_headers": weight_mib,
+                "expert_mib_from_headers": expert_mib,
+                "expert_layers": expert_layers,
+                "expert_layer_mib": plan.expert_layer_mib,
+                "moe_expert_count": moe_experts,
+                "moe_experts_per_token": moe_active,
+                "context_size": context,
+                "kv_estimate_mib": plan.kv_estimate_mib,
+                "kv_estimate_source": kv_source,
+                "gpu_reserve_mib": HOT_GPU_RESERVE_MIB,
+                "planned_cpu_expert_layers": plan.cpu_expert_layers,
+                "planned_host_expert_mib": host_expert_mib,
+                "native_moe_cache_requested": plan.cache_mib > 0,
+                "native_moe_cache_budget_mib": plan.cache_mib,
+                "planned_gpu_weight_mib": plan.gpu_weight_mib,
+                "planned_gpu_total_mib": plan.gpu_weight_mib + plan.cache_mib + plan.reserve_mib,
+                "cache_fraction_percent": HOT_CACHE_FRACTION_PERCENT,
+                "physical_available_mib_before_launch": available,
+                "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
+                "gpu_allocations_attested": false,
+                "note": "Plan = fewest leading expert layers in host RAM such that remaining weights + a GPU expert cache (80 % of those layers' expert bytes, rounded to 256 MiB) + an f16 KV estimate + a 2 GiB reserve fit the reported free VRAM. Sizes come from GGUF tensor headers, not from a native run. The native engine still owns allocation, replacement and execution; cache hit rate, speed and correctness are measured separately."
             }),
         })
     }
@@ -452,6 +716,184 @@ mod tests {
                 "devices":[{"id":"Vulkan2","free_mb":16384}]
             }
         })
+    }
+
+    // Ornith-1.5-35B-A3B Q4_K_M header sizes (41 expert layers) on an Arc Pro B60.
+    const ORNITH_WEIGHT_MIB: u64 = 20_697;
+    const ORNITH_EXPERT_MIB: u64 = 19_098;
+    const ORNITH_EXPERT_LAYERS: u64 = 41;
+
+    #[test]
+    fn hot_plan_keeps_everything_on_the_gpu_when_it_fits() {
+        let plan = MemoryProfile::plan_hot_experts(
+            ORNITH_WEIGHT_MIB,
+            ORNITH_EXPERT_MIB,
+            ORNITH_EXPERT_LAYERS,
+            688,
+            23_894,
+        )
+        .unwrap();
+        assert_eq!(plan.cpu_expert_layers, 0);
+        assert_eq!(plan.cache_mib, 0);
+        assert_eq!(plan.gpu_weight_mib, ORNITH_WEIGHT_MIB);
+        assert_eq!(plan.reserve_mib, 688 + HOT_GPU_RESERVE_MIB);
+        assert_eq!(plan.expert_layer_mib, 466);
+    }
+
+    #[test]
+    fn hot_plan_moves_the_fewest_expert_layers_and_caches_them() {
+        // 4 GiB less free VRAM than the B60 reports: the plan must give up layers.
+        let plan = MemoryProfile::plan_hot_experts(
+            ORNITH_WEIGHT_MIB,
+            ORNITH_EXPERT_MIB,
+            ORNITH_EXPERT_LAYERS,
+            688,
+            19_894,
+        )
+        .unwrap();
+        assert!(plan.cpu_expert_layers > 0 && plan.cpu_expert_layers < ORNITH_EXPERT_LAYERS);
+        assert!(plan.cache_mib >= HOT_CACHE_MIN_MIB);
+        assert_eq!(plan.cache_mib % HOT_CACHE_STEP_MIB, 0);
+        assert!(plan.gpu_weight_mib + plan.cache_mib + plan.reserve_mib <= 19_894);
+        // One fewer CPU layer would not have fitted with a minimum cache.
+        let one_less = ORNITH_WEIGHT_MIB - plan.expert_layer_mib * (plan.cpu_expert_layers - 1);
+        assert!(one_less + HOT_CACHE_MIN_MIB + plan.reserve_mib > 19_894);
+        // The cache never exceeds 80 % of the host-resident expert bytes.
+        assert!(plan.cache_mib <= plan.expert_layer_mib * plan.cpu_expert_layers * 80 / 100);
+    }
+
+    #[test]
+    fn hot_plan_uses_spare_vram_for_a_large_cache_when_available() {
+        // Dense weights are small, experts are big, lots of VRAM: cache capped at 80 %.
+        let plan = MemoryProfile::plan_hot_experts(10_000, 9_000, 9, 100, 11_000).unwrap();
+        assert_eq!(plan.expert_layer_mib, 1_000);
+        assert!(plan.cpu_expert_layers >= 2);
+        assert!(plan.cache_mib <= plan.cpu_expert_layers * 800);
+        assert!(plan.gpu_weight_mib + plan.cache_mib + plan.reserve_mib <= 11_000);
+    }
+
+    #[test]
+    fn hot_plan_refuses_when_dense_weights_alone_do_not_fit() {
+        assert!(MemoryProfile::plan_hot_experts(
+            ORNITH_WEIGHT_MIB,
+            ORNITH_EXPERT_MIB,
+            ORNITH_EXPERT_LAYERS,
+            688,
+            4_000
+        )
+        .is_none());
+        assert!(MemoryProfile::plan_hot_experts(100, 0, 0, 0, 100_000).is_none());
+        assert!(MemoryProfile::plan_hot_experts(100, 200, 2, 0, 100_000).is_none());
+    }
+
+    #[test]
+    fn kv_estimate_uses_gguf_geometry_and_falls_back_when_absent() {
+        let meta = json!({
+            "qwen35moe.block_count": 41,
+            "qwen35moe.attention.head_count_kv": 2,
+            "qwen35moe.attention.key_length": 256,
+            "qwen35moe.attention.value_length": 256
+        });
+        // 41 layers × 8192 tokens × 2 kv heads × (256+256) × 2 bytes = 656 MiB
+        assert_eq!(
+            MemoryProfile::kv_estimate_mib(&meta, 8192),
+            (656, "gguf_attention_geometry")
+        );
+        let derived = json!({
+            "llama.block_count": 32,
+            "llama.attention.head_count_kv": 8,
+            "llama.attention.head_count": 32,
+            "llama.embedding_length": 4096
+        });
+        // 32 layers × 4096 tokens × 8 heads × (128+128) × 2 bytes = 512 MiB
+        assert_eq!(
+            MemoryProfile::kv_estimate_mib(&derived, 4096),
+            (512, "gguf_attention_geometry")
+        );
+        assert_eq!(
+            MemoryProfile::kv_estimate_mib(&json!({"general.architecture":"x"}), 8192),
+            (HOT_KV_FALLBACK_MIB, "fallback")
+        );
+    }
+
+    #[test]
+    fn hot_profile_flags_and_plan_arguments() {
+        let flags = MemoryProfile::GpuMoeHot.flags();
+        assert!(flags.contains(&("--flash-attn", Some("on"), "flash_attn")));
+        assert!(flags.contains(&("--batch-size", Some("2048"), "batch_size")));
+        assert!(flags.contains(&("--ubatch-size", Some("2048"), "ubatch_size")));
+        assert!(flags.contains(&("--load-mode", Some("dio"), "load_mode")));
+        assert!(!flags
+            .iter()
+            .any(|(flag, _, _)| *flag == "--fit" || *flag == "--cpu-moe"));
+        assert!(MemoryProfile::GpuMoeHot.native_moe_cache());
+        assert!(MemoryProfile::GpuMoeHot.plans_gpu_placement());
+        assert!(!MemoryProfile::GpuMoeHot.native_auto_fit());
+        let plan = HotExpertPlan {
+            cpu_expert_layers: 8,
+            cache_mib: 3072,
+            gpu_weight_mib: 0,
+            expert_layer_mib: 0,
+            kv_estimate_mib: 0,
+            reserve_mib: 0,
+        };
+        let args = MemoryProfile::GpuMoeHot.launch_args_with_plan(None, Some(plan));
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "--n-cpu-moe" && p[1] == "8"));
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "--moe-cache-mib" && p[1] == "3072"));
+        let resident = HotExpertPlan {
+            cpu_expert_layers: 0,
+            cache_mib: 0,
+            ..plan
+        };
+        let args = MemoryProfile::GpuMoeHot.launch_args_with_plan(None, Some(resident));
+        assert!(!args
+            .iter()
+            .any(|a| a == "--n-cpu-moe" || a == "--moe-cache-mib"));
+    }
+
+    #[tokio::test]
+    async fn hot_profile_fails_closed_on_layers_sizes_and_capabilities() {
+        let mut evidence = supported();
+        evidence["backend"]["capabilities"]["n_cpu_moe"] = json!(true);
+        evidence["backend"]["capabilities"]["batch_size"] = json!(true);
+        evidence["backend"]["capabilities"]["ubatch_size"] = json!(true);
+        evidence["context_size"] = json!(8192);
+        evidence["model"]["tensors"] = json!({
+            "weight_bytes": ORNITH_WEIGHT_MIB * MIB, "expert_bytes": ORNITH_EXPERT_MIB * MIB,
+            "expert_layers": ORNITH_EXPERT_LAYERS, "sizes_complete": true
+        });
+        let mut no_layers = evidence.clone();
+        no_layers["gpu_layers"] = json!(0);
+        let err = MemoryProfile::GpuMoeHot
+            .prepare(&no_layers, ORNITH_WEIGHT_MIB * MIB)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("positive GPU layers"));
+        let mut unknown = evidence.clone();
+        unknown["model"]["tensors"]["sizes_complete"] = json!(false);
+        let err = MemoryProfile::GpuMoeHot
+            .prepare(&unknown, ORNITH_WEIGHT_MIB * MIB)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("tensor sizes"));
+        let mut no_flag = evidence.clone();
+        no_flag["backend"]["capabilities"]["n_cpu_moe"] = json!(false);
+        let err = MemoryProfile::GpuMoeHot
+            .prepare(&no_flag, ORNITH_WEIGHT_MIB * MIB)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("n_cpu_moe"));
+        let mut tiny_gpu = evidence.clone();
+        tiny_gpu["backend"]["devices"][0]["free_mb"] = json!(4_000);
+        let err = MemoryProfile::GpuMoeHot
+            .prepare(&tiny_gpu, ORNITH_WEIGHT_MIB * MIB)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("gpu-moe-hot refused"));
     }
 
     #[test]
