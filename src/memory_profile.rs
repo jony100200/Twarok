@@ -112,21 +112,27 @@ impl MemoryProfile {
         let reserve_mib = kv_estimate_mib.saturating_add(HOT_GPU_RESERVE_MIB);
         let budget = free_mib.checked_sub(reserve_mib)?;
         let expert_layer_mib = expert_mib.div_ceil(expert_layers);
-        for cpu_expert_layers in 0..=expert_layers {
+        if weight_mib <= budget {
+            return Some(HotExpertPlan {
+                cpu_expert_layers: 0,
+                cache_mib: 0,
+                gpu_weight_mib: weight_mib,
+                expert_layer_mib,
+                kv_estimate_mib,
+                reserve_mib,
+            });
+        }
+        // Speed tracks the expert bytes resident in VRAM (static layers + cache):
+        // measured on the B60, 6 host layers + 1 GiB cache (17.3 GB resident) gave
+        // 57 tok/s, 8 host layers + 3 GiB (18.5 GB resident) gave 67, and 3.5 GiB
+        // was no better than 3 GiB (doc 18, TW-BIG-013b/c/d). So: use ALL spare
+        // VRAM as cache, at the fewest host layers that fit. Beyond 80 % coverage a
+        // cache buys nothing, so when spare VRAM exceeds that cap, move one more
+        // layer back to static residency instead; if the cap always binds, keep the
+        // plan with the largest cache.
+        let mut fallback: Option<HotExpertPlan> = None;
+        for cpu_expert_layers in 1..=expert_layers {
             let gpu_weight_mib = weight_mib.saturating_sub(expert_layer_mib * cpu_expert_layers);
-            if cpu_expert_layers == 0 {
-                if gpu_weight_mib <= budget {
-                    return Some(HotExpertPlan {
-                        cpu_expert_layers: 0,
-                        cache_mib: 0,
-                        gpu_weight_mib,
-                        expert_layer_mib,
-                        kv_estimate_mib,
-                        reserve_mib,
-                    });
-                }
-                continue;
-            }
             let Some(spare) = budget.checked_sub(gpu_weight_mib) else {
                 continue;
             };
@@ -137,16 +143,23 @@ impl MemoryProfile {
             let wanted = host_expert_mib * HOT_CACHE_FRACTION_PERCENT / 100;
             let cache_mib = (wanted.min(spare) / HOT_CACHE_STEP_MIB * HOT_CACHE_STEP_MIB)
                 .max(HOT_CACHE_MIN_MIB);
-            return Some(HotExpertPlan {
+            let plan = HotExpertPlan {
                 cpu_expert_layers,
                 cache_mib,
                 gpu_weight_mib,
                 expert_layer_mib,
                 kv_estimate_mib,
                 reserve_mib,
-            });
+            };
+            // All spare VRAM goes to the cache and the cap does not bind: done.
+            if spare <= wanted {
+                return Some(plan);
+            }
+            if fallback.is_none_or(|best| plan.cache_mib > best.cache_mib) {
+                fallback = Some(plan);
+            }
         }
-        None
+        fallback
     }
 
     /// f16 KV bytes for `context` tokens from the GGUF attention geometry:
