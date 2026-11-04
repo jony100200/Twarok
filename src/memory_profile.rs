@@ -16,6 +16,11 @@ pub const RAM_FLOOR_ENV: &str = "TWAROK_RAM_FLOOR_MIB";
 
 /// The host RAM floor in effect: the owner's override when set, else 2 GiB.
 pub fn ram_floor_mib() -> u64 {
+    // Tests pin their fixtures to the default floor; an operator's override in
+    // the environment must not change what they assert.
+    if cfg!(test) {
+        return RAM_RESERVE_MIB;
+    }
     std::env::var(RAM_FLOOR_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
