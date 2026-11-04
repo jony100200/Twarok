@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### `twarok doctor`: what this machine can run, before anything loads
+
+- Rewritten from a single upstream ping into a read-only machine check with one verdict per line (`OK`, `WARN`, `FAIL`, exit code 1 on a failure, each failure with a one-line fix): the engine (located the same way as `run`, probed for version, backend, devices and planner flags), the GPUs (the engine's free-VRAM figure beside the OS's per-adapter dedicated VRAM in use, read from the Windows adapter counters), host RAM and commit headroom, and with `--model` the placement `run` would choose plus, for `gpu-moe-hot`, the host layers, cache size, KV estimate and host RAM needed. `--upstream URL` keeps the old endpoint check as an opt-in section; `--json` emits `twarok.doctor.v1`.
+- Why: the free-VRAM limit found while testing `run` is now visible instead of silent. Verified on the live machine: with the agent server holding 20.9 GB of the Arc card, the engine still listed it as 23,613 MiB free; `doctor` reported the 20,092 MiB gap as a warning and marked the model plan as computed against a stale figure. 91 library tests, formatting and strict Clippy pass.
+
 ### `twarok run MODEL.GGUF`: one command from a file to a served model
 
 - New subcommand. Finds the engine (`--server`, then `TWAROK_SERVER`, then `llama-server` beside the `twarok` executable), probes it, inspects the GGUF headers, and decides backend, device, layer count and memory profile from the measured rules: a sparse MoE goes to Vulkan when one exists (the SYCL MoE path measured 12 % slower and nondeterministic on 2026-11-04) with the `gpu-moe-hot` plan; a dense model that fits with 2 GiB to spare is fully resident on the preferred backend (SYCL > Vulkan > CUDA), otherwise the native `--fit` tiered profile places it; no GPU means CPU. Context defaults to 8192. The decisions are printed as one line each before anything loads; `--plan-only` stops there. Serving then goes through the existing `managed` path with its preflight, receipts and watchdog.

@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf};
 use twarok::{
@@ -50,9 +50,23 @@ enum Command {
         #[arg(long, default_value = "http://127.0.0.1:8080")]
         upstream: String,
     },
+    /// Check what this machine can run: engine, GPUs (with an OS VRAM cross-check),
+    /// host RAM, and optionally the plan for one model. Loads nothing.
     Doctor {
-        #[arg(long, default_value = "http://127.0.0.1:8080")]
-        upstream: String,
+        /// Engine binary; defaults to TWAROK_SERVER or llama-server beside twarok.
+        #[arg(long, value_name = "PATH")]
+        server: Option<PathBuf>,
+        /// Show the placement `twarok run` would choose for this model.
+        #[arg(long, value_name = "MODEL.GGUF")]
+        model: Option<PathBuf>,
+        #[arg(long, default_value_t = twarok::run::DEFAULT_CONTEXT)]
+        context_size: u32,
+        /// Also check that an already-running upstream answers /v1/models.
+        #[arg(long)]
+        upstream: Option<String>,
+        /// Emit the twarok.doctor.v1 JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     Inspect {
         #[arg(value_name = "MODEL.GGUF")]
@@ -306,17 +320,28 @@ async fn main() -> Result<()> {
                 }))?
             );
         }
-        Command::Doctor { upstream } => {
-            let config = Config::new("127.0.0.1:8098".parse()?, &upstream)?;
-            let mut target = config.upstream;
-            target.set_path("/v1/models");
-            let response = proxy::client()?.get(target).send().await?;
-            if !response.status().is_success() {
-                bail!("upstream models endpoint returned {}", response.status());
+        Command::Doctor {
+            server,
+            model,
+            context_size,
+            upstream,
+            json,
+        } => {
+            let report = twarok::doctor::run(twarok::doctor::DoctorOptions {
+                server,
+                model,
+                context: context_size,
+                upstream,
+            })
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report.to_json())?);
+            } else {
+                print!("{}", report.text());
             }
-            let models: serde_json::Value = response.json().await?;
-            let count = models["data"].as_array().map_or(0, Vec::len);
-            println!("Upstream responded; models advertised: {count}. Generation not verified.");
+            if report.worst == Some(twarok::doctor::Verdict::Fail) {
+                std::process::exit(1);
+            }
         }
         Command::Inspect { model } => {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);

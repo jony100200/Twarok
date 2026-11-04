@@ -137,6 +137,24 @@ twarok serve --listen 127.0.0.1:8098 --upstream http://127.0.0.1:8080 --grant-fi
 
 Requests for another model or with an expired grant are refused; granted readiness checks for the exact advertised model. The file is loaded when serving starts, is **not** automatically renewed and does not prove model-file hashes, GPU leases or token generation. Without `--grant-file`, the existing standalone proxy works as before. Ongon still owns placement and native worker lifecycle.
 
+### Ask the machine first
+
+```sh
+twarok doctor --server path/to/llama-server --model path/to/model.gguf
+```
+
+One screen, four verdicts, nothing loaded: the engine (found, probed, which
+planner flags it has), every GPU the engine lists next to the VRAM the
+operating system says is in use, host RAM, and the placement `twarok run`
+would choose for the model with the host RAM it needs. The OS figure is the
+cross-check for the engine's own free-VRAM number: when another process holds
+the card and the engine still reports it empty, `doctor` says so and marks the
+plan as computed against a stale figure. Each line starts with `OK`, `WARN`
+or `FAIL`; a `FAIL` line carries a one-line fix and the exit code is 1. Add
+`--json` for the `twarok.doctor.v1` record, `--upstream URL` to also check a
+running server, `--context-size` to size the KV estimate. Without `--server`
+it looks for `TWAROK_SERVER` or a `llama-server` beside `twarok`.
+
 ### Inspect and validate before loading
 
 Measure current memory pressure first, without launching or disturbing models:
@@ -328,7 +346,7 @@ twarok managed \
 | --- | --- |
 | `serve` | Forward a restricted set of local HTTP API requests to an existing backend, optionally constrained by a controller grant. |
 | `grant-check` | Validate a trusted local execution grant without running an inference model. |
-| `doctor` | Check whether the upstream model-discovery endpoint responds. |
+| `doctor` | Say what this machine can run: engine, GPUs with an OS VRAM cross-check, host RAM, and the plan for one model. Loads nothing. |
 | `inspect` | Read bounded GGUF header metadata and tensor descriptions. |
 | `probe` | Inspect a supplied native binary's version, flags and devices. |
 | `check` | Validate native backend and model compatibility without loading weights. |

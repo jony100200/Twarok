@@ -99,7 +99,7 @@ impl MemoryProfile {
     /// Fewest expert layers in host RAM such that the rest of the weights, a
     /// cache for those layers, the KV estimate and a fixed reserve fit `free_mib`.
     /// `None` when even every expert layer on the CPU does not fit.
-    fn plan_hot_experts(
+    pub fn plan_hot_experts(
         weight_mib: u64,
         expert_mib: u64,
         expert_layers: u64,
@@ -165,7 +165,7 @@ impl MemoryProfile {
     /// f16 KV bytes for `context` tokens from the GGUF attention geometry:
     /// layers × tokens × kv_heads × (key + value length) × 2 bytes.
     /// Hybrid/sliding-window models need less; this over-estimates on purpose.
-    fn kv_estimate_mib(metadata: &Value, context: u64) -> (u64, &'static str) {
+    pub fn kv_estimate_mib(metadata: &Value, context: u64) -> (u64, &'static str) {
         let meta = metadata.as_object();
         let count = |suffix: &str| {
             meta.and_then(|m| {
