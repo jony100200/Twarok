@@ -4,6 +4,12 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### `run`: residency before backend order; explicit devices reconciled; bundle bootstrap check
+
+- A dense model under automatic selection goes to the first backend in SYCL > Vulkan > CUDA order that has a device holding the whole model with the 2 GiB reserve; only when no device holds it does the order alone decide and `--fit` place layers. Before, the first backend present won, so with the Arc occupied (3 GB free) and the NVIDIA card empty (14 GB free) a 2.5 GB model was sent to the Arc tiered. Found by an independent read-only review of `run.rs`; regression test with those numbers.
+- An explicit `--device` now sets the backend under automatic selection, and an explicit `--backend` that contradicts the device is refused naming both. 94 library tests, strict Clippy and fmt.
+- `scripts/first_run_acceptance.py` (contributed, cherry-picked): verifies a release archive against its manifest, extracts it to a disposable folder, and runs only `twarok --help` and `llama-server --version` with a scrubbed environment and the bundle directory as the sole library path. Ten tests. Both Windows bundles pass it. It is a bootstrap check, not the first-token acceptance test, which still needs a model and a fresh machine.
+
 ### Host RAM: a 2 GiB floor instead of an 8 GiB rule
 
 - Three places used to demand 8 GiB of available RAM: the launch preflight (4 GiB reserve plus a 4 GiB page-cache staging allowance), the owned-process watchdog (which stopped its own model server when available RAM fell under 8 GiB, also during generation), and `doctor`'s host line. On a 32 GB desktop that is a quarter of the machine held back from the models. All three now use a 2 GiB floor, the amount that keeps the desktop responsive; mapped loads add a 2 GiB staging allowance, direct-I/O profiles add nothing (the all-GPU 35B-A3B measured a 990 MiB working set). The Windows commit-headroom rule, which is what actually prevents a crash, is unchanged at model size plus 3 GiB. `TWAROK_RAM_FLOOR_MIB` overrides the floor for every one of them (0 gives a model the whole machine). Tests updated with the real box numbers; 92 library tests, strict Clippy and fmt pass.
