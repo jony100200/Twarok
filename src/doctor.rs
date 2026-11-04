@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 const MIB: u64 = 1024 * 1024;
 /// Host RAM the planner keeps beyond the host-resident experts (matches the
 /// `gpu-moe-hot` preflight).
-const HOST_RAM_RESERVE_MIB: u64 = 4096;
+// Same floor as memory_profile::RAM_RESERVE_MIB (owner decision 2026-11-04).
+const HOST_RAM_RESERVE_MIB: u64 = 2048;
 /// Smallest difference between the OS's VRAM-in-use figure and what the engine
 /// accounts for that is reported as a stale engine figure.
 const STALE_VRAM_SLACK_MIB: u64 = 2048;
@@ -546,8 +547,8 @@ mod tests {
 
     #[test]
     fn host_ram_need_is_reserve_plus_resident_experts() {
-        assert_eq!(host_ram_needed_mib(0, 466), 4096);
-        assert_eq!(host_ram_needed_mib(8, 466), 4096 + 8 * 466);
+        assert_eq!(host_ram_needed_mib(0, 466), 2048);
+        assert_eq!(host_ram_needed_mib(8, 466), 2048 + 8 * 466);
     }
 
     #[test]
