@@ -20,8 +20,10 @@ use std::path::{Path, PathBuf};
 const MIB: u64 = 1024 * 1024;
 /// Host RAM the planner keeps beyond the host-resident experts (matches the
 /// `gpu-moe-hot` preflight).
-// Same floor as memory_profile::RAM_RESERVE_MIB (owner decision 2026-11-04).
-const HOST_RAM_RESERVE_MIB: u64 = 2048;
+// Same floor as memory_profile (owner decision 2026-11-04), same override.
+fn host_ram_floor_mib() -> u64 {
+    crate::memory_profile::ram_floor_mib()
+}
 /// Smallest difference between the OS's VRAM-in-use figure and what the engine
 /// accounts for that is reported as a stale engine figure.
 const STALE_VRAM_SLACK_MIB: u64 = 2048;
@@ -110,7 +112,7 @@ pub fn stale_vram_mib(devices: &[(u64, u64)], os_used_mib: &[u64]) -> Option<u64
 /// Host RAM a hot-expert plan needs: the reserve plus the experts that stay
 /// on the host.
 pub fn host_ram_needed_mib(cpu_expert_layers: u64, expert_layer_mib: u64) -> u64 {
-    HOST_RAM_RESERVE_MIB.saturating_add(cpu_expert_layers.saturating_mul(expert_layer_mib))
+    host_ram_floor_mib().saturating_add(cpu_expert_layers.saturating_mul(expert_layer_mib))
 }
 
 pub async fn run(options: DoctorOptions) -> Result<Report> {
@@ -260,7 +262,7 @@ pub async fn run(options: DoctorOptions) -> Result<Report> {
             let total = value["physical_total_mib"].as_u64().unwrap_or(0);
             let available = value["physical_available_mib"].as_u64().unwrap_or(0);
             host_available_mib = Some(available);
-            let verdict = if available < HOST_RAM_RESERVE_MIB {
+            let verdict = if available < host_ram_floor_mib() {
                 Verdict::Warn
             } else {
                 Verdict::Ok
