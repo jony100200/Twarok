@@ -19,7 +19,9 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <climits>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -61,6 +63,18 @@ struct callback_data {
     int n_layers = 0;
     int n_tokens = 0;
     bool is_eval_pos = true;
+
+    // Ojon: opt-in actual module-input capture. Capture is performed at the
+    // MUL_MAT node whose weight is the named attention-output weight. This is
+    // *not* the residual "l_out" vector used by the legacy cvector method.
+    std::string capture_weight;
+    std::string capture_json;
+    std::vector<double> input_good_sum;
+    std::vector<double> input_bad_sum;
+    uint64_t input_good_rows = 0;
+    uint64_t input_bad_rows = 0;
+    uint64_t input_good_calls = 0;
+    uint64_t input_bad_calls = 0;
 
     // each element of the vector correspond to one layer
     std::vector<struct ggml_tensor *> v_pos; // vector of matrices of size [n_embd, n_tokens]
@@ -330,9 +344,51 @@ static bool cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
     auto * cb_data = (callback_data *) user_data;
     static const char * l_out_name = "l_out";
     const bool is_l_out = strncmp(t->name, l_out_name, strlen(l_out_name)) == 0;
+    const bool is_capture = !cb_data->capture_weight.empty()
+        && t->op == GGML_OP_MUL_MAT && t->src[0] != nullptr && t->src[1] != nullptr
+        && cb_data->capture_weight == t->src[0]->name
+        && t->src[1]->type == GGML_TYPE_F32;
 
     if (ask) {
-        return is_l_out;
+        return is_l_out || is_capture;
+    }
+
+    if (is_capture) {
+        const ggml_tensor * input = t->src[1];
+        if (input->ne[0] <= 0 || input->ne[1] <= 0 ||
+            input->ne[0] > 131072 || input->ne[1] > 4096 ||
+            input->nb[0] != sizeof(float) ||
+            input->nb[1] != (size_t) input->ne[0] * sizeof(float)) {
+            fprintf(stderr, "Ojon capture: incompatible module input tensor\n");
+            return false;
+        }
+        const size_t width = (size_t) input->ne[0];
+        const size_t count = (size_t) input->ne[1];
+        std::vector<double> & sum = cb_data->is_eval_pos ? cb_data->input_good_sum : cb_data->input_bad_sum;
+        uint64_t & rows = cb_data->is_eval_pos ? cb_data->input_good_rows : cb_data->input_bad_rows;
+        uint64_t & calls = cb_data->is_eval_pos ? cb_data->input_good_calls : cb_data->input_bad_calls;
+        if (sum.empty()) sum.resize(width, 0.0);
+        if (sum.size() != width) {
+            fprintf(stderr, "Ojon capture: input width changed between requests\n");
+            return false;
+        }
+        // Respect the backend layout/strides as in llama-imatrix. GPU
+        // tensors are copied before access. Never assume host data pointers.
+        std::vector<char> buf(ggml_nbytes(input));
+        ggml_backend_tensor_get(input, buf.data(), 0, buf.size());
+        for (size_t j = 0; j < count; ++j) {
+            for (size_t i = 0; i < width; ++i) {
+                float value;
+                memcpy(&value, buf.data() + j*input->nb[1] + i*input->nb[0], sizeof(value));
+                if (!std::isfinite(value)) {
+                    fprintf(stderr, "Ojon capture: non-finite module input\n");
+                    return false;
+                }
+                sum[i] += value;
+            }
+        }
+        rows += count;
+        calls++;
     }
 
     if (!is_l_out || t->ne[1] != cb_data->n_tokens) {
@@ -415,6 +471,12 @@ int main(int argc, char ** argv) {
 
 
     callback_data cb_data;
+    const char * ojon_path = getenv("OJON_CAPTURE_INPUT_JSON");
+    const char * ojon_weight = getenv("OJON_CAPTURE_INPUT_WEIGHT");
+    if (ojon_path && ojon_path[0] && ojon_weight && ojon_weight[0]) {
+        cb_data.capture_json = ojon_path;
+        cb_data.capture_weight = ojon_weight;
+    }
 
     // pass the callback to the backend scheduler
     // it will be executed for each node during the graph computation
@@ -509,6 +571,42 @@ int main(int argc, char ** argv) {
 
     // write output vectors to gguf
     export_gguf(ctx_train.v_final, params.out_file, model_hint);
+
+    if (!cb_data.capture_json.empty()) {
+        if (cb_data.input_good_rows == 0 || cb_data.input_bad_rows == 0 ||
+            cb_data.input_good_sum.size() != cb_data.input_bad_sum.size()) {
+            fprintf(stderr, "Ojon capture: no matched module inputs were recorded\n");
+            return 2;
+        }
+        std::ofstream out(cb_data.capture_json, std::ios::out | std::ios::trunc);
+        if (!out) {
+            fprintf(stderr, "Ojon capture: cannot create JSON output\n");
+            return 2;
+        }
+        out.precision(17);
+        out << "{\n  \"schema\":\"ojon.module_input_capture.v1\",\n"
+            << "  \"weight\":\""<< cb_data.capture_weight << "\",\n"
+            << "  \"good_rows\":"<<cb_data.input_good_rows<<",\n"
+            << "  \"bad_rows\":"<<cb_data.input_bad_rows<<",\n"
+            << "  \"good_calls\":"<<cb_data.input_good_calls<<",\n"
+            << "  \"bad_calls\":"<<cb_data.input_bad_calls<<",\n"
+            << "  \"input_good_mean\":[";
+        for (size_t i=0;i<cb_data.input_good_sum.size();++i) {
+            if(i) out << ",";
+            out << (cb_data.input_good_sum[i]/cb_data.input_good_rows);
+        }
+        out << "],\n  \"input_bad_mean\":[";
+        for (size_t i=0;i<cb_data.input_bad_sum.size();++i) {
+            if(i) out << ",";
+            out << (cb_data.input_bad_sum[i]/cb_data.input_bad_rows);
+        }
+        out << "]\n}\n";
+        out.close();
+        printf("Ojon captured %llu good / %llu bad module-input rows, width %zu\n",
+            (unsigned long long) cb_data.input_good_rows,
+            (unsigned long long) cb_data.input_bad_rows,
+            cb_data.input_good_sum.size());
+    }
 
     llama_backend_free();
 

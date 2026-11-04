@@ -6,11 +6,14 @@ or a replacement for Ongon's model orchestration.
 
 ## Migration status
 
-The source parity lock, [`source-lock.json`](source-lock.json), records **3,492 pinned
+The source parity lock, [`source-lock.json`](source-lock.json), records **3,517 pinned
 native source/build files** from the maintained KS llama.cpp fork, across CPU,
-CUDA, Vulkan and SYCL paths. All 3,492 are present in `native/`, pinned to
-`f701afc74121816cf31f424c0f76f2b069cbc824`, preserving their original
-relative paths. The manifest independently verifies 3,490 original Git blobs
+CUDA, Vulkan and SYCL paths. All 3,517 are present in `native/`, pinned to
+`d88bdcf7cdfd2db2eefa4706191f9b4016866473`, preserving their original
+relative paths. The pin moved on 2026-11-03 from `f701afc7` (KS base `c6fb3b5`, upstream
+0.7.0-dev) to `d88bdcf7` (KS main rebased onto upstream **v0.8.0**, 36 KS commits) with
+`scripts/relock_native_engine.py` followed by the audited importer; the two privacy
+overrides re-derived to the same pinned blobs. The manifest independently verifies 3,490 original Git blobs
 and exactly two hash-pinned privacy-only substitutions.
 
 The import includes the KS planner, multi-GPU policy, expert cache, KV policies,
@@ -89,7 +92,7 @@ drive, CPU/GPU, local model, or existing native-server installation is required.
 First audit a full source snapshot against its pinned commit; this is read-only:
 
 ```sh
-python scripts/import_native_engine.py --source PATH_TO_LOCAL_KS_CLONE --revision f701afc74121816cf31f424c0f76f2b069cbc824
+python scripts/import_native_engine.py --source PATH_TO_LOCAL_KS_CLONE --revision d88bdcf7cdfd2db2eefa4706191f9b4016866473
 ```
 
 An authenticated `--remote GIT_SOURCE_URL` is also supported where no local

@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 3 November 2026
 
+### Native engine moved to the KS fork's upstream v0.8.0 base
+
+- `engine/native` now mirrors KS `d88bdcf7c` (KS main rebased onto upstream llama.cpp v0.8.0; 36 KS commits, 3,517 pinned files, up from 3,492). `scripts/relock_native_engine.py` regenerates `engine/source-lock.json` for a new revision with the importer's own selection rules and re-derives the two audited privacy overrides, which still hash to the pinned blobs; the audited importer then replaced the tree.
+- Verified locally: 35 script tests, snapshot and parity checks, repository privacy gate, a CPU build of `llama-server` from the new tree, all nine KS regression executables, and the capability probe (every flag advertised). GPU builds and real-model runs on the new tree are separate gates.
+
 ### KS serving features reachable from the managed backend
 
 - `twarok managed` accepts opt-in native serving flags: `--cache-disk DIR` with `--cache-disk-limit-gib`, `--sleep-idle-seconds`, `--spec-adaptive`, `--spec-type TYPES`, `--decision-seqs` and `--cache-reuse`. Each one is verified against the probed native `--help` and refused when absent, so a binary without the KS feature fails closed instead of silently dropping the flag. The standard launch argv is unchanged. Commits `1e340b1`, `b3a128f`.

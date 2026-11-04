@@ -35,9 +35,9 @@ Twarok **serves inference**; [Ongon](https://github.com/jony100200/Kolpona/tree/
 
 ## Native source migration
 
-Twarok has a locked inventory of **3,492 native source/build files** from the
+Twarok has a locked inventory of **3,517 native source/build files** from the
 maintained KS fork, including CPU, SYCL, CUDA and Vulkan backends. It is recorded
-in [`engine/source-lock.json`](engine/source-lock.json). **All 3,492 pinned
+in [`engine/source-lock.json`](engine/source-lock.json). **All 3,517 pinned
 source files are imported** into [`engine/native/`](engine/native/).
 Independent verification confirms 3,490 original source blobs and the two
 approved privacy replacements, recorded in
