@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### `run` falls back to the tiered profile by itself when the hot plan cannot fit
+
+- After choosing `gpu-moe-hot`, `run` now checks the plan against the selected device and the host (the same arithmetic `doctor` prints, with the real context size and the measured available RAM). When the dense part does not fit the card, or the host cannot hold the expert layers the plan would keep in RAM, the profile becomes `ssd-vram-tiered` with the reason printed, instead of a refusal at launch. The 4 GB laptop therefore runs with plain `twarok run`; `--memory-profile` remains the explicit override. When the engine lacks `--fit` the reason is printed and the launch refuses as before.
+
 ### Quality gate made strict; model-generated code execution is an explicit opt-in; receipts published
 
 - `quality_eval.py compare` is now a gate: both receipt files must cover the same prompts and runs with unique keys and the same prompt-set version, every row must pass unless `--allow-fail`, and `--require-hash` demands identical answers; any missing or extra row fails. It used to intersect the two files and return 0 whatever it printed, so it could not serve as a release gate. Ten tests.
