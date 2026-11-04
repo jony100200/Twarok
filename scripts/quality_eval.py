@@ -204,7 +204,10 @@ def run(args: argparse.Namespace) -> int:
                 content, tool_calls, usage = ask(args.server, args.model_id, data["settings"], prompt, args.timeout)
                 latency = time.perf_counter() - started
                 ok, note = grade(prompt["check"], content, tool_calls)
-                raw = content if not tool_calls else content + "\n" + json.dumps(tool_calls, sort_keys=True)
+                # The server assigns a random id to every tool call; hash the call itself
+                # (name + arguments) so two configurations that made the same call compare equal.
+                calls = [{k: v for k, v in c.items() if k != "id"} for c in tool_calls]
+                raw = content if not tool_calls else content + "\n" + json.dumps(calls, sort_keys=True)
                 row = {
                     "schema": RECEIPT_SCHEMA, "label": args.label, "set_version": data["version"],
                     "id": prompt["id"], "category": prompt["category"], "run": run_index,
