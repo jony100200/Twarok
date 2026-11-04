@@ -142,14 +142,37 @@ pub fn decide(
         );
         BackendKind::Vulkan
     } else {
-        let kind = [BackendKind::Sycl, BackendKind::Vulkan, BackendKind::Cuda]
-            .into_iter()
-            .find(|kind| kinds.contains(kind))
-            .context("no Vulkan, SYCL or CUDA device enumerated")?;
-        reasons.push(format!(
-            "backend: {kind:?} (preference SYCL > Vulkan > CUDA for dense models; SYCL won the dense control rows)"
-        ));
-        kind
+        // Dense: residency first, preference second. A backend whose best
+        // device cannot hold the whole model must not win over one that can
+        // (found 2026-11-04: SYCL0 with 3 GB free beat CUDA0 with 14 GB free
+        // for a 2.5 GB model and would have been served tiered).
+        let dense_mib = model_bytes
+            .div_ceil(MIB)
+            .saturating_add(DENSE_RESIDENT_RESERVE_MIB);
+        let order = [BackendKind::Sycl, BackendKind::Vulkan, BackendKind::Cuda];
+        let resident = order.into_iter().find(|kind| {
+            devices
+                .iter()
+                .any(|(id, free)| device_kind(id) == Some(*kind) && *free >= dense_mib)
+        });
+        match resident {
+            Some(kind) => {
+                reasons.push(format!(
+                    "backend: {kind:?} (first of SYCL > Vulkan > CUDA whose device holds the whole model; SYCL won the dense control rows)"
+                ));
+                kind
+            }
+            None => {
+                let kind = order
+                    .into_iter()
+                    .find(|kind| kinds.contains(kind))
+                    .context("no Vulkan, SYCL or CUDA device enumerated")?;
+                reasons.push(format!(
+                    "backend: {kind:?} (no device holds the whole model; preference SYCL > Vulkan > CUDA, layers will be placed by --fit)"
+                ));
+                kind
+            }
+        }
     };
 
     let (device, free_mb) = if let Some(id) = requested_device {
@@ -244,6 +267,27 @@ mod tests {
         assert_eq!(plan.device.as_deref(), Some("Vulkan2"));
         assert_eq!(plan.gpu_layers, 99);
         assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
+    }
+
+    #[test]
+    fn dense_prefers_a_device_that_holds_the_whole_model_over_backend_order() {
+        // Agent server holding the Arc: SYCL0 3 GB free, the NVIDIA card has 14 GB.
+        let r = report(
+            json!([{"id":"SYCL0","free_mb":3000},{"id":"CUDA0","free_mb":14000}]),
+            full_caps(),
+        );
+        let plan = decide(&r, &dense(), 2_500 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.backend, BackendKind::Cuda);
+        assert_eq!(plan.device.as_deref(), Some("CUDA0"));
+        assert_eq!(plan.profile, MemoryProfile::Standard);
+        // When no device holds it, the order still decides and --fit places layers.
+        let r = report(
+            json!([{"id":"SYCL0","free_mb":3000},{"id":"CUDA0","free_mb":4000}]),
+            full_caps(),
+        );
+        let plan = decide(&r, &dense(), 20_000 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.backend, BackendKind::Sycl);
+        assert_eq!(plan.profile, MemoryProfile::SsdVramTiered);
     }
 
     #[test]
