@@ -34,12 +34,13 @@ Twarok is the serving runtime of the Kalponic Studio suite: a Rust host around a
 
 ## Quick start
 
-Download the bundle for your GPU from Releases, unzip it, and run three commands:
+Download the bundle for your GPU from Releases, unzip it, download a GGUF (the model is a separate download; the 35B below is 20.7 GB), and run:
 
 ```powershell
 twarok doctor --model path\to\model.gguf       # what this machine can run, one verdict per line, loads nothing
 twarok run path\to\model.gguf                  # decides backend, device, placement and profile, prints them, serves
-curl http://127.0.0.1:8098/v1/chat/completions -d '{"model":"local","messages":[{"role":"user","content":"hello"}]}'
+curl.exe http://127.0.0.1:8098/v1/models          # the served model id, as the engine advertises it
+curl.exe http://127.0.0.1:8098/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"<id from /v1/models>\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
 ```
 
 | Bundle | For | Contains |
@@ -53,7 +54,7 @@ Both bundles were extracted to an empty folder and run with nothing but `System3
 
 Measured on the hardware below with greedy decoding, real text prompts, 256 generated tokens, three runs each. Receipts are kept per run. The planner's choice was run from the release bundle, not from a developer build.
 
-**Ornith-1.5-35B-A3B Q4_K_M (20.2 GB), Intel Arc Pro B60 24 GB, Vulkan**
+**Ornith-1.5-35B-A3B Q4_K_M (20.7 GB, 20,697 MiB on disk), Intel Arc Pro B60 24 GB, Vulkan**
 
 | placement | who chose it | decode | first token | identical output across runs |
 | --- | --- | ---: | ---: | --- |
@@ -62,9 +63,9 @@ Measured on the hardware below with greedy decoding, real text prompts, 256 gene
 | 8 expert layers in host RAM + 3 GiB GPU expert cache | hand-tuned, cache on | **63 to 67 tok/s** | 0.57 s | yes, equal to cache off |
 | same layers in host RAM, stock llama.cpp, best flags | stock | 52.5 tok/s | | |
 
-Read it honestly. **When the model fits the card, Twarok equals stock llama.cpp**; the planner's value is that it finds that placement from the file alone. **When the model does not fit, the expert cache is worth 25 to 30 %** on the same card with the same answers. That cache runs on Vulkan, so it works on Intel and AMD cards, where the CUDA-only engines do not.
+Read it honestly. **When the model fits the card, Twarok equals stock llama.cpp**; the planner's value is that it finds that placement from the file alone. **When the model does not fit, the expert cache is worth 20 to 28 %** on the same card with the same answers (63 to 67 against 52.5). That cache runs on Vulkan, so it works on Intel cards, which the ROCm- and CUDA-based engines do not target.
 
-**What a smaller card gets** (same model; placement forced on the B60 to emulate the card class)
+**What a smaller card gets.** Same model, same B60; the placement is forced to emulate the card class. These are not measurements on physical 16, 8 or 4 GB cards, and a real small card also loses VRAM to its own compute buffers, so treat them as the shape of the curve, not as promises.
 
 | card class | placement | decode |
 | --- | --- | ---: |
@@ -73,7 +74,7 @@ Read it honestly. **When the model fits the card, Twarok equals stock llama.cpp*
 | 8 GB | 30 expert layers on the CPU, 512 MiB cache | 13 tok/s |
 | 4 GB | all experts on the CPU, 512 MiB cache | 8 tok/s (17 to 20 with a 4 GiB cache, which a 4 GB card cannot hold) |
 
-Speed tracks the expert bytes resident in VRAM. A 4 GB card needs a smaller quant, which is a separate project.
+Speed tracks the expert bytes resident in VRAM. The cheap Battlemage cards are the B570 (10 GB) and B580 (12 GB); the 4 and 6 GB parts are the older A310 and A380. A card under 12 GB needs a smaller expert quant to hold a useful cache, which is a separate project, and a physical test on such a card is the next proof to publish.
 
 **Dense 4B control model (Qwopus 3.5-4B Q4_K_S), Intel Arc Pro B60, from the SYCL bundle**
 
@@ -94,9 +95,9 @@ Speculation on this card is a speed story, not a parity story: one run in three 
 | Machine check before loading | **`twarok doctor`: engine, each GPU with an OS cross-check, RAM, the plan** | | | |
 | First-class OS | **Windows**; Linux CPU verified | Linux | Linux, desktop app | Linux; Windows experimental |
 | Headline model class | 35B-A3B on one 24 GB card | 125B MoE on one 20 GB card + 64 GB RAM | 125B class | 321B to 748B |
-| Claims | measured on one box, receipts published, stock A/B on the same card | measured, plus a user-reported table | measured | user-reported table |
+| Claims | measured on one box, receipts published, stock A/B on the same card | measured by its author, plus a user-reported table | measured by its author | user-reported table |
 
-Avalon, Strata and Maya are excellent at what they target: the biggest models on NVIDIA and AMD. Twarok exists for the box they do not serve: an Intel Arc card, a Windows desktop, 32 GB of RAM, and a model that should just run. If you have a 4090 and 128 GB, use them. If you have a B580 or a B60, this is the engine written for you.
+Avalon, Strata and Maya are excellent at what they target: the biggest models on NVIDIA and AMD. Twarok exists for the box they do not serve: an Intel Arc card, a Windows desktop, 32 GB of RAM, and a model that should just run. If you have a 4090 and 128 GB, use them. If you have a B570, a B580 or a B60, this is the engine written for you.
 
 **Two things Twarok does that the others do not**
 
@@ -138,7 +139,7 @@ Everything else, every flag and route, is in the [technical reference](docs/REFE
 - No multi-GPU speedup. Splitting one model across two cards is slower on this hardware; the second card is for a second job.
 - The expert cache helps only when the model does not fit the card. When it fits, Twarok equals stock llama.cpp and says so.
 - SYCL on the Arc is faster for dense models and speculation, slower and not bit-stable for this MoE; `run` picks Vulkan for MoE models for that reason.
-- The 4 GB card class needs a smaller quant; the engine alone does not get there.
+- The small-card classes are emulated on the B60 so far; no physical 4 to 12 GB Intel card has been measured yet. Cards under 12 GB will need a smaller expert quant; the engine alone does not get there.
 - Windows is first. Linux has verified CPU builds and tests; Linux GPU bundles are not published yet.
 
 ## Credits
