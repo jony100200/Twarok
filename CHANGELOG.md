@@ -4,6 +4,21 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### G1 gate: the planner's placement runs from the bundle at the measured speed; `run` preflight corrected
+
+- `twarok run` on the 35B-A3B from the Vulkan bundle decided Vulkan2, `gpu-moe-hot`, all weights on the GPU, then refused to launch: with 7,289 MiB of host RAM available the generic preflight demanded the 4 GiB reserve plus a 4 GiB staging buffer, while `doctor` had reported "host RAM needed 4096 MiB" and OK for the same plan. The two commands applied different rules. `validate_pressure_for_profile` now charges only the reserve for `gpu-moe-hot` (its host-resident experts are checked by the plan-aware rule, the figure `doctor` prints), and the hot launch passes its own profile instead of the tiered one. The Windows commit rule still charges the whole file: a direct-I/O load of this model committed 23.2 GB. Regression test with the exact box numbers; 92 library tests, strict Clippy and fmt pass.
+- The placement itself, run through the bundle's engine with only `System32` on `PATH`: 84.3 to 84.7 tok/s decode over three greedy 256-token runs with identical output hashes, 0.17 s time to first token, 990 MB working set. That equals the hand-tuned number and stock llama.cpp's `--fit` on the same card, so the planner reproduces the measured optimum from the GGUF headers alone. First real inference from a release bundle.
+- Per-op Vulkan profile of that run (`GGML_VK_PERF_LOGGER`): 13.1 ms per token in the graph; dense matvecs 44 %, expert matvecs 23 %, about a thousand sub-11-microsecond dispatches 33 %. The release note can say decode is at the graph's compute ceiling and that the remaining headroom is dispatch fusion, not the MoE kernel. Table and reading in the private core investigation note.
+
+### SYCL bundle: speed holds, hash parity does not
+
+- The 4B control model from the SYCL bundle, scrubbed `PATH`, SYCL0: 93.0 to 93.6 tok/s without speculation, 132.7 to 153.3 tok/s with `--spec-type draft-mtp`. One run in three produced a different 256-token output in **both** modes, with the same majority output across modes. So the SYCL backend is not repeat-stable at this length on this engine, and speculation adds speed without adding divergence. The SYCL story will be told with the quality set below, never as hash parity.
+
+### G2 quality set (draft for owner approval)
+
+- `docs/quality/prompt_set_v1.json`: 20 disjoint prompts, five each for code, reasoning, Bengali and tool use, every one graded without an LLM judge: generated functions run against fixed cases in a separate `python -I` process, exact final answers, Bengali-script and keyword checks, and tool-call name/argument checks through the OpenAI-style `tools` field. `scripts/quality_eval.py run` records one receipt line per prompt with the verdict and the answer hash; `compare` reports pass and hash agreement prompt by prompt between two configurations.
+- Dry run on the bundle's Ornith server: code 5/5, tool use 5/5, reasoning 3/5, Bengali 2/5 (one wrong product, one misplaced vowel sign), all prompts repeat-stable. Two grader defects found and fixed by the dry run: a Windows console code-page abort on Bengali output, and the Bengali-script ratio counting the English answer label.
+
 ### GPU engine bundles: `package_release.py --variant vulkan|sycl`
 
 - The packager takes `--variant {cpu,vulkan,sycl,cuda}`. The manifest records it, `verify` refuses an unapproved value, and a non-CPU variant is suffixed onto the archive name (`twarok-0.1.0-windows-x86_64-sycl.zip`) so two GPU bundles of one version cannot collide. Two names joined the approved vendor runtime list, `umf.dll` and `libhwloc-N.dll`, because the oneAPI 2026.1 Unified Runtime Level Zero adapters import them (found by walking PE import tables, not by guessing). The per-component size bound is 512 MiB: the bmg_g21 ahead-of-time `ggml-sycl.dll` measures 272 MB. 20 packaging tests, 45 script tests.

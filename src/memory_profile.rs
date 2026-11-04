@@ -473,8 +473,10 @@ impl MemoryProfile {
         let model_mib = model_bytes.div_ceil(MIB);
         let pressure = crate::memory::observe(200)?;
         // The CPU-resident experts are computed from host RAM every token; the
-        // rest of the file streams to the GPU with direct I/O (bounded staging).
-        Self::validate_pressure_for_profile(&pressure, model_mib, Self::SsdVramTiered)?;
+        // rest of the file streams to the GPU with direct I/O. The commit
+        // headroom rule still charges the whole file: a dio load commits
+        // private pages for the weights it streams (29 GB observed for Ornith).
+        Self::validate_pressure_for_profile(&pressure, model_mib, self)?;
         let available = pressure["physical_available_mib"]
             .as_u64()
             .context("available RAM measurement unavailable")?;
@@ -525,8 +527,18 @@ impl MemoryProfile {
         let available = reading["physical_available_mib"]
             .as_u64()
             .context("available RAM measurement unavailable")?;
+        // gpu-moe-hot streams the file to the GPU with direct I/O: the planned
+        // all-GPU Ornith launch measured a 965 MiB working set on the B60
+        // (2026-11-04), so the generic staging buffer would only double count
+        // the reserve. Its host-resident experts are checked by the plan-aware
+        // rule in the gpu-moe-hot launch, the same figure `doctor` reports.
+        let staging_mib = if profile == Self::GpuMoeHot {
+            0
+        } else {
+            model_mib.min(MAX_STAGING_MIB)
+        };
         ensure!(
-            available >= RAM_RESERVE_MIB.saturating_add(model_mib.min(MAX_STAGING_MIB)),
+            available >= RAM_RESERVE_MIB.saturating_add(staging_mib),
             "owned model launch refused: insufficient physical RAM for 4 GiB reserve plus bounded model staging"
         );
         match reading["os"].as_str() {
@@ -660,6 +672,45 @@ mod tests {
             .any(|(flag, _, _)| *flag == "--no-host"));
         assert!(!MemoryProfile::SsdVram.native_auto_fit());
         assert!(!MemoryProfile::SsdVramNoHost.native_auto_fit());
+    }
+
+    #[test]
+    fn gpu_moe_hot_charges_reserve_only_for_physical_ram_like_doctor() {
+        // 2026-11-04 on the B60 box: 7,289 MiB available, Ornith 20,708 MiB on
+        // disk, plan = all weights on the GPU. doctor said "host RAM needed
+        // 4096 MiB" and OK; run refused with the generic 4 GiB staging term.
+        let box_state = json!({
+            "os":"windows",
+            "physical_available_mib":7289,
+            "commit_headroom_mib":60823
+        });
+        let ornith_mib = 20708;
+        assert!(MemoryProfile::validate_pressure_for_profile(
+            &box_state,
+            ornith_mib,
+            MemoryProfile::GpuMoeHot
+        )
+        .is_ok());
+        assert!(MemoryProfile::validate_pressure_for_profile(
+            &box_state,
+            ornith_mib,
+            MemoryProfile::SsdVramTiered
+        )
+        .is_err());
+        // Below the 4 GiB reserve itself the hot profile still refuses.
+        assert!(MemoryProfile::validate_pressure_for_profile(
+            &json!({"os":"windows","physical_available_mib":4095,"commit_headroom_mib":60823}),
+            ornith_mib,
+            MemoryProfile::GpuMoeHot
+        )
+        .is_err());
+        // The commit rule still charges the whole file for a dio load.
+        assert!(MemoryProfile::validate_pressure_for_profile(
+            &json!({"os":"windows","physical_available_mib":7289,"commit_headroom_mib":23000}),
+            ornith_mib,
+            MemoryProfile::GpuMoeHot
+        )
+        .is_err());
     }
 
     #[test]
