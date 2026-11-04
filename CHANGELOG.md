@@ -4,6 +4,13 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### GPU engine bundles: `package_release.py --variant vulkan|sycl`
+
+- The packager takes `--variant {cpu,vulkan,sycl,cuda}`. The manifest records it, `verify` refuses an unapproved value, and a non-CPU variant is suffixed onto the archive name (`twarok-0.1.0-windows-x86_64-sycl.zip`) so two GPU bundles of one version cannot collide. Two names joined the approved vendor runtime list, `umf.dll` and `libhwloc-N.dll`, because the oneAPI 2026.1 Unified Runtime Level Zero adapters import them (found by walking PE import tables, not by guessing). The per-component size bound is 512 MiB: the bmg_g21 ahead-of-time `ggml-sycl.dll` measures 272 MB. 20 packaging tests, 45 script tests.
+- Verified on this machine: the SYCL bundle (26 files, 150 MB zipped, 15 vendor DLLs beside the engine) was extracted to an empty folder and run with only `System32` on `PATH`. `llama-server --version` (0.8.0-dev build 120, commit c312c7e), `--list-devices` (SYCL0 Arc Pro B60) and `twarok doctor` all ran. The Level Zero path also reports the card's real free VRAM (3,329 MiB with the agent server loaded), which the Vulkan driver does not.
+- Found by the same test: the Vulkan engine in `build/native-vulkan` still came from the pre-v0.8.0 tree (0.7.0-dev, commit 1e340b1) although the packager's hash check passed, because the packager attests file integrity and not build provenance. A rebuild from the current native tree is in progress; the Vulkan bundle is not a candidate until its engine reports the v0.8.0 base.
+- Evidence boundary: both bundle runs enumerate devices and load no model. A real inference from the bundle, which exercises the oneMKL SYCL BLAS path, is the fresh-machine ten-minute test (G3) and has not run.
+
 ### `twarok doctor`: what this machine can run, before anything loads
 
 - Rewritten from a single upstream ping into a read-only machine check with one verdict per line (`OK`, `WARN`, `FAIL`, exit code 1 on a failure, each failure with a one-line fix): the engine (located the same way as `run`, probed for version, backend, devices and planner flags), the GPUs (the engine's free-VRAM figure beside the OS's per-adapter dedicated VRAM in use, read from the Windows adapter counters), host RAM and commit headroom, and with `--model` the placement `run` would choose plus, for `gpu-moe-hot`, the host layers, cache size, KV estimate and host RAM needed. `--upstream URL` keeps the old endpoint check as an opt-in section; `--json` emits `twarok.doctor.v1`.

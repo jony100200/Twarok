@@ -37,6 +37,18 @@ python scripts/package_release.py build `
 python scripts/package_release.py verify dist/twarok-0.1.0-windows-x86_64.zip
 ```
 
+For a GPU engine build pass `--variant vulkan`, `--variant sycl` or
+`--variant cuda`; the archive name gains that suffix and the manifest records
+it. Before packaging any engine, run `<native-dir>/llama-server --version` and
+check that the build commit matches the native tree pinned in
+`engine/source-lock.json`: the packager hashes what it is given and cannot
+tell a stale build from a current one. A SYCL engine also needs the vendor
+runtime DLLs it imports placed beside it; stage them in **one** directory and
+request each by name with `--runtime-dir DIR --runtime-lib NAME` (the
+approved names are listed in `package_release.py`). Walk the PE import tables
+of `llama-server`, `ggml-sycl.dll` and the Unified Runtime adapters to find
+the set for a given oneAPI release rather than copying a whole `bin` folder.
+
 On Linux, use `--platform linux-x86_64`, the host named `twarok`,
 and a native output directory containing `llama-server` and the
 appropriate `.so` files. Unsupported platforms fail explicitly rather than
