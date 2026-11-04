@@ -9,15 +9,20 @@ chat endpoint and grade every answer deterministically, without an LLM judge.
 `run` writes one JSON line per (prompt, run) with the verdict and the SHA-256
 of the raw answer, then prints a per-category summary. `compare` prints, per
 prompt, whether both files pass and whether their answer hashes agree, which
-is the parity evidence for cache-on vs cache-off and KS vs stock. Generated
-code is executed in a separate `python -I` process with a timeout; the
-prompt set is the only input it sees.
+is the parity evidence for cache-on vs cache-off and KS vs stock.
+
+Code prompts execute MODEL-GENERATED PYTHON. It runs in a separate `python -I`
+process with a timeout and a scrubbed environment, but that is NOT a sandbox:
+the code can read and write the host filesystem and open network connections.
+Run code prompts only on a machine you are willing to expose to the model's
+output, and only with --exec-untrusted; without it they are graded SKIPPED.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -28,6 +33,7 @@ import urllib.request
 from pathlib import Path
 
 SCHEMA = "twarok.quality_prompt_set.v1"
+EXEC_UNTRUSTED = {"enabled": False}
 RECEIPT_SCHEMA = "twarok.quality_receipt.v1"
 CODE_BLOCK = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL)
 FINAL = re.compile(r"final answer\s*[:：]\s*(.+)", re.IGNORECASE)
@@ -95,9 +101,11 @@ def run_python_tests(code: str, function: str, cases: list, timeout: float = 10.
         harness = Path(tmp) / "harness.py"
         harness.write_text(HARNESS, encoding="utf-8")
         try:
+            env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+                   "TEMP": tmp, "TMP": tmp}
             proc = subprocess.run(
                 [sys.executable, "-I", str(harness), str(candidate), function, json.dumps(cases)],
-                capture_output=True, text=True, timeout=timeout, cwd=tmp,
+                capture_output=True, text=True, timeout=timeout, cwd=tmp, env=env,
             )
         except subprocess.TimeoutExpired:
             return False, "timeout"
@@ -134,6 +142,8 @@ def match_argument(expected, got) -> bool:
 def grade(check: dict, content: str, tool_calls: list) -> tuple[bool, str]:
     kind = check["type"]
     if kind == "python_tests":
+        if not EXEC_UNTRUSTED["enabled"]:
+            return False, "SKIPPED: model-generated code not executed (pass --exec-untrusted on an isolated machine)"
         blocks = CODE_BLOCK.findall(content)
         code = blocks[0] if blocks else content
         return run_python_tests(code, check["function"], check["cases"])
@@ -243,28 +253,53 @@ def load_receipts(path: Path) -> dict[tuple[str, int], dict]:
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             row = json.loads(line)
-            rows[(row["id"], row["run"])] = row
+            key = (row["id"], row["run"])
+            if key in rows:
+                raise SystemExit(f"duplicate receipt row {key} in {path}")
+            rows[key] = row
     return rows
 
 
 def compare(args: argparse.Namespace) -> int:
+    """Prompt-by-prompt comparison of two receipt files. Exit code is the gate:
+    0 only when both files cover the same prompts and runs, every row in both
+    passes (unless --allow-fail), and, with --require-hash, every answer hash
+    matches. Anything missing or extra is a failure, never ignored."""
     ref = load_receipts(args.reference)
     other = load_receipts(args.other)
+    problems: list[str] = []
+    if not ref or not other:
+        problems.append("a receipt file is empty")
+    if set(ref) != set(other):
+        missing = sorted(set(ref) - set(other))
+        extra = sorted(set(other) - set(ref))
+        problems.append(f"prompt/run sets differ: missing in other {missing[:5]}, extra in other {extra[:5]}")
+    versions = {r.get("set_version") for r in list(ref.values()) + list(other.values())}
+    if len(versions) > 1:
+        problems.append(f"prompt set versions differ: {sorted(v for v in versions if v)}")
     keys = sorted(set(ref) & set(other))
-    if not keys:
-        print("No overlapping prompts between the two receipt files", file=sys.stderr)
-        return 1
     same = passes_ref = passes_other = 0
     print(f"{'prompt':12s} run  ref   other  hash")
     for key in keys:
         a, b = ref[key], other[key]
         match = a["output_sha256"] == b["output_sha256"]
         same += match
-        passes_ref += a["pass"]
-        passes_other += b["pass"]
+        passes_ref += bool(a["pass"])
+        passes_other += bool(b["pass"])
         print(f"{key[0]:12s} {key[1]:3d}  {'PASS' if a['pass'] else 'FAIL'}  {'PASS' if b['pass'] else 'FAIL'}   {'same' if match else 'DIFF'}")
-    print(f"\n{ref[keys[0]]['label']}: {passes_ref}/{len(keys)} pass; {other[keys[0]]['label']}: "
-          f"{passes_other}/{len(keys)} pass; identical answers {same}/{len(keys)}")
+        if not args.allow_fail and not (a["pass"] and b["pass"]):
+            problems.append(f"{key[0]} run {key[1]} fails in {'ref' if not a['pass'] else 'other'}")
+        if args.require_hash and not match:
+            problems.append(f"{key[0]} run {key[1]} answers differ")
+    if keys:
+        print(f"\n{ref[keys[0]]['label']}: {passes_ref}/{len(keys)} pass; {other[keys[0]]['label']}: "
+              f"{passes_other}/{len(keys)} pass; identical answers {same}/{len(keys)}")
+    if problems:
+        print(f"\nGATE FAIL ({len(problems)}):", file=sys.stderr)
+        for line in problems[:20]:
+            print("  " + line, file=sys.stderr)
+        return 1
+    print("\nGATE PASS")
     return 0
 
 
@@ -284,11 +319,18 @@ def main() -> int:
     runner.add_argument("--out", type=Path, required=True, help="JSONL receipts (appended)")
     runner.add_argument("--runs", type=int, default=1)
     runner.add_argument("--timeout", type=float, default=300.0)
+    runner.add_argument("--exec-untrusted", action="store_true",
+                        help="execute model-generated Python for code prompts (NOT sandboxed; isolated machine only)")
     comparer = sub.add_parser("compare", help="Compare two receipt files prompt by prompt")
     comparer.add_argument("reference", type=Path)
     comparer.add_argument("other", type=Path)
+    comparer.add_argument("--allow-fail", action="store_true", help="report failures without failing the gate")
+    comparer.add_argument("--require-hash", action="store_true", help="also require identical answer hashes (parity gate)")
     args = parser.parse_args()
-    return run(args) if args.command == "run" else compare(args)
+    if args.command == "run":
+        EXEC_UNTRUSTED["enabled"] = bool(args.exec_untrusted)
+        return run(args)
+    return compare(args)
 
 
 if __name__ == "__main__":

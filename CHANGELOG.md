@@ -4,6 +4,14 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### Quality gate made strict; model-generated code execution is an explicit opt-in; receipts published
+
+- `quality_eval.py compare` is now a gate: both receipt files must cover the same prompts and runs with unique keys and the same prompt-set version, every row must pass unless `--allow-fail`, and `--require-hash` demands identical answers; any missing or extra row fails. It used to intersect the two files and return 0 whatever it printed, so it could not serve as a release gate. Ten tests.
+- Code prompts execute model-generated Python. That subprocess runs with `python -I`, a scrubbed environment and a timeout, but it is not a sandbox: it can read the host's files and open connections, which an independent audit demonstrated. Execution now requires `--exec-untrusted`; without it code prompts are graded SKIPPED, and the documentation says plainly that it is unsafe outside an isolated machine.
+- The day's receipts are in the repository under `receipts/2026-11-04/` (timings, hashes, memory, flags; local paths reduced to file names, generated text omitted). The README said receipts were published before they were.
+- README facts corrected: the model file is 21.7 GB (20,697 MiB); three cards measured, not one; the laptop row says the OS pages experts in from the SSD and that disk reads were not measured.
+- Findings from the independent audit of `fa388e7` (ChatGPT, read-only); the remaining items, automatic fallback from the hot plan to the tiered profile and adapter-specific VRAM evidence in `doctor`, follow.
+
 ### Engine counters reachable: `--metrics` on every owned launch, `/metrics` through the gateway
 
 - Every owned engine launch (`run`, `managed`, `smoke`) now passes `--metrics`, and the gateway forwards `GET /metrics` read-only, so the expert-cache hit rate and token totals are visible from the client side with the same numbers the operator sees. Found by the laptop run, which had no hit rate to report.
