@@ -6,10 +6,14 @@ use serde_json::{json, Value};
 use std::ffi::OsString;
 
 const MIB: u64 = 1024 * 1024;
-const RAM_RESERVE_MIB: u64 = 4096;
-// Allow mmap+VRAM offload without assuming the full model is resident in RAM,
-// but leave bounded staging capacity for this model on a busy 32 GiB desktop.
-const MAX_STAGING_MIB: u64 = 4096;
+// Physical RAM kept free so the desktop stays responsive. Owner decision
+// 2026-11-04: a small floor, not a budget; everything above it is for models.
+// Commit headroom, below, is the rule that actually prevents a crash.
+const RAM_RESERVE_MIB: u64 = 2048;
+// Page-cache staging allowed for an mmap load on top of the floor. Direct-I/O
+// profiles stream the file to the GPU and need none (all-GPU 35B-A3B: 990 MiB
+// working set measured on the B60).
+const MAX_STAGING_MIB: u64 = 2048;
 const COMMIT_RESERVE_MIB: u64 = 3072;
 const VRAM_RESERVE_MIB: u64 = 1024;
 const MIN_GPU_WORK_MIB: u64 = 512;
@@ -404,7 +408,7 @@ impl MemoryProfile {
                 "physical_available_mib_before_launch": pressure["physical_available_mib"],
                 "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
                 "ram_reserve_mib": RAM_RESERVE_MIB,
-                "minimum_available_ram_mib": RAM_RESERVE_MIB.saturating_add(model_mib.min(MAX_STAGING_MIB)),
+                "minimum_available_ram_mib": Self::physical_floor_mib(self, model_mib),
                 "commit_reserve_mib": COMMIT_RESERVE_MIB,
                 "model_bytes": model_bytes,
                 "model_location_attested_ssd": false,
@@ -482,7 +486,7 @@ impl MemoryProfile {
             .context("available RAM measurement unavailable")?;
         ensure!(
             available >= RAM_RESERVE_MIB.saturating_add(host_expert_mib),
-            "gpu-moe-hot refused: insufficient physical RAM for the planned host-resident experts plus the 4 GiB reserve"
+            "gpu-moe-hot refused: insufficient physical RAM for the planned host-resident experts plus the 2 GiB floor"
         );
         let args = self.launch_args_with_plan(None, Some(plan));
         Ok(ProfileLaunch {
@@ -523,23 +527,26 @@ impl MemoryProfile {
         Self::validate_pressure_for_profile(reading, model_mib, Self::Standard)
     }
 
-    fn validate_pressure_for_profile(reading: &Value, model_mib: u64, profile: Self) -> Result<()> {
-        let available = reading["physical_available_mib"]
-            .as_u64()
-            .context("available RAM measurement unavailable")?;
-        // gpu-moe-hot streams the file to the GPU with direct I/O: the planned
-        // all-GPU Ornith launch measured a 965 MiB working set on the B60
-        // (2026-11-04), so the generic staging buffer would only double count
-        // the reserve. Its host-resident experts are checked by the plan-aware
-        // rule in the gpu-moe-hot launch, the same figure `doctor` reports.
-        let staging_mib = if profile == Self::GpuMoeHot {
+    /// Physical RAM that must be available before an owned launch: the floor,
+    /// plus a bounded page-cache allowance only when the profile maps the file.
+    /// gpu-moe-hot streams with direct I/O; its host-resident experts are
+    /// charged by the plan-aware rule, the same figure `doctor` reports.
+    pub fn physical_floor_mib(profile: Self, model_mib: u64) -> u64 {
+        let staging = if profile == Self::GpuMoeHot {
             0
         } else {
             model_mib.min(MAX_STAGING_MIB)
         };
+        RAM_RESERVE_MIB.saturating_add(staging)
+    }
+
+    fn validate_pressure_for_profile(reading: &Value, model_mib: u64, profile: Self) -> Result<()> {
+        let available = reading["physical_available_mib"]
+            .as_u64()
+            .context("available RAM measurement unavailable")?;
         ensure!(
-            available >= RAM_RESERVE_MIB.saturating_add(staging_mib),
-            "owned model launch refused: insufficient physical RAM for 4 GiB reserve plus bounded model staging"
+            available >= Self::physical_floor_mib(profile, model_mib),
+            "owned model launch refused: available RAM is below the 2 GiB floor plus the mmap staging allowance"
         );
         match reading["os"].as_str() {
             Some("windows") => {
@@ -691,15 +698,24 @@ mod tests {
             MemoryProfile::GpuMoeHot
         )
         .is_ok());
+        // A mapped profile still needs floor + staging (4 GiB); hot does not.
+        let three_gib =
+            json!({"os":"windows","physical_available_mib":3000,"commit_headroom_mib":60823});
         assert!(MemoryProfile::validate_pressure_for_profile(
-            &box_state,
+            &three_gib,
             ornith_mib,
             MemoryProfile::SsdVramTiered
         )
         .is_err());
-        // Below the 4 GiB reserve itself the hot profile still refuses.
         assert!(MemoryProfile::validate_pressure_for_profile(
-            &json!({"os":"windows","physical_available_mib":4095,"commit_headroom_mib":60823}),
+            &three_gib,
+            ornith_mib,
+            MemoryProfile::GpuMoeHot
+        )
+        .is_ok());
+        // Below the 2 GiB floor itself the hot profile still refuses.
+        assert!(MemoryProfile::validate_pressure_for_profile(
+            &json!({"os":"windows","physical_available_mib":2047,"commit_headroom_mib":60823}),
             ornith_mib,
             MemoryProfile::GpuMoeHot
         )
@@ -718,7 +734,7 @@ mod tests {
         let ten_gib_available = json!({
             "os":"windows",
             "physical_available_mib":10000,
-            "commit_headroom_mib":7168
+            "commit_headroom_mib":5120
         });
         let huge_file_mib = 90 * 1024;
         assert!(MemoryProfile::validate_pressure_for_profile(
@@ -729,13 +745,14 @@ mod tests {
         .is_ok());
         assert!(MemoryProfile::validate_pressure(&ten_gib_available, huge_file_mib).is_err());
         assert!(MemoryProfile::validate_pressure_for_profile(
-            &json!({"os":"windows","physical_available_mib":10000,"commit_headroom_mib":7167}),
+            &json!({"os":"windows","physical_available_mib":10000,"commit_headroom_mib":5119}),
             huge_file_mib,
             MemoryProfile::SsdVramTiered
         )
         .is_err());
+        // mmap profile: 2 GiB floor + 2 GiB staging = 4 GiB of RAM must be free.
         assert!(MemoryProfile::validate_pressure_for_profile(
-            &json!({"os":"windows","physical_available_mib":7900,"commit_headroom_mib":20000}),
+            &json!({"os":"windows","physical_available_mib":4095,"commit_headroom_mib":20000}),
             huge_file_mib,
             MemoryProfile::SsdVramTiered
         )
@@ -986,26 +1003,26 @@ mod tests {
         let windows =
             json!({"os":"windows","physical_available_mib":8000,"commit_headroom_mib":7800});
         assert!(MemoryProfile::validate_pressure(&windows, 3000).is_ok());
-        // With 2.7 GiB weights, 6.3 GiB free RAM must not admit another owned
-        // model, even when the GPU reports enough VRAM.
+        // With 2.7 GiB mapped weights the floor plus staging is 4 GiB: 3.9 GiB
+        // free must not admit another owned model, 4.2 GiB may.
         assert!(MemoryProfile::validate_pressure(
-            &json!({"os":"windows","physical_available_mib":6300,"commit_headroom_mib":16000}),
+            &json!({"os":"windows","physical_available_mib":3900,"commit_headroom_mib":16000}),
             2700,
         )
         .is_err());
         assert!(MemoryProfile::validate_pressure(
-            &json!({"os":"windows","physical_available_mib":6800,"commit_headroom_mib":16000}),
+            &json!({"os":"windows","physical_available_mib":4200,"commit_headroom_mib":16000}),
             2700,
         )
         .is_ok());
-        // Staging allowance is bounded for very large mmap'd weights.
+        // Staging allowance is bounded (2 GiB) for very large mapped weights.
         assert!(MemoryProfile::validate_pressure(
-            &json!({"os":"windows","physical_available_mib":7900,"commit_headroom_mib":40000}),
+            &json!({"os":"windows","physical_available_mib":4095,"commit_headroom_mib":40000}),
             12000,
         )
         .is_err());
         assert!(MemoryProfile::validate_pressure(
-            &json!({"os":"windows","physical_available_mib":8192,"commit_headroom_mib":40000}),
+            &json!({"os":"windows","physical_available_mib":4096,"commit_headroom_mib":40000}),
             12000,
         )
         .is_ok());
