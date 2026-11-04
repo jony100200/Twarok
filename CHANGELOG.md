@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### `run --memory-profile`: the operator can override the automatic profile
+
+- On the 4 GB laptop the VRAM fix below made the plan valid, and host RAM became the limit: the hot-expert plan needs about 12 GB resident for the IQ2_S cut on a 15.8 GB laptop that has 8 to 9.5 GB free. `twarok run` now takes `--memory-profile`, so `ssd-vram-tiered` (memory-mapped weights, the engine's `--fit` placing layers, experts paged from the SSD on demand) can be chosen when the headers alone would pick a plan the host cannot hold. The decision line says the profile was requested.
+
 ### Planner: the GPU reserve scales with the card
 
 - `gpu-moe-hot` kept a fixed 2 GiB of VRAM free for compute buffers and the driver, a figure measured on a 24 GB card. On a laptop RTX 3050 with 3,367 MiB free that reserve refused the 12.9 GB IQ2_S cut outright, although its dense part fits. The reserve is now one twelfth of the free memory, clamped between 512 MiB and the measured 2 GiB: 512 MiB on the 4 GB card, 1,991 MiB on the B60. Test with the laptop's numbers. First physical small-card result, reported by the laptop session; the rerun with this build is next.
