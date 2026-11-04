@@ -216,11 +216,19 @@ pub async fn run(options: DoctorOptions) -> Result<Report> {
         }
     } else {
         for (id, name, total, free) in &devices {
-            report.say(
-                Verdict::Ok,
-                "gpu",
-                format!("{id} {name}: {free} MiB free of {total} MiB (engine figure)"),
-            );
+            if run::is_integrated_gpu(name) {
+                report.say(
+                    Verdict::Ok,
+                    "gpu",
+                    format!("{id} {name}: integrated GPU, {free} MiB of shared system RAM reported free; chosen only when no discrete GPU exists"),
+                );
+            } else {
+                report.say(
+                    Verdict::Ok,
+                    "gpu",
+                    format!("{id} {name}: {free} MiB free of {total} MiB (engine figure)"),
+                );
+            }
         }
     }
     match &os_used {
