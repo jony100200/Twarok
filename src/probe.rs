@@ -72,6 +72,8 @@ impl ProbeReport {
                 "cache_type_k": has_flag(&self.help, "--cache-type-k"),
                 "cache_type_v": has_flag(&self.help, "--cache-type-v"),
                 "flash_attn": has_flag(&self.help, "--flash-attn"),
+                "batch_size": has_flag(&self.help, "--batch-size"),
+                "ubatch_size": has_flag(&self.help, "--ubatch-size"),
                 "kv_offload": has_flag(&self.help, "--kv-offload"),
                 "parallel": has_flag(&self.help, "--parallel"),
                 "no_host": has_flag(&self.help, "--no-host"),

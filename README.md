@@ -211,6 +211,40 @@ quality. The model is not downloaded, moved or loaded by `check`. Native
 `--fit` alone is not an expert cache; see the separate opt-in native MoE
 profile below. Ongon continues to own machine-wide scheduling and leases.
 
+#### Planned hot-expert placement for a sparse MoE on one GPU
+
+`gpu-moe-hot` is for a Mixture-of-Experts GGUF that *almost* fits one GPU.
+Twarok reads the tensor headers (never the weights), sums the routed-expert
+bytes per layer, estimates the f16 KV cache for the requested context from
+the attention geometry, and picks the **fewest leading expert layers** that
+must stay in host RAM so that the remaining weights, a native GPU expert
+cache for those layers (80 % of their bytes, rounded to 256 MiB), the KV
+estimate and a 2 GiB reserve fit the GPU's reported free VRAM. It then
+launches the native engine with `--n-cpu-moe N --moe-cache-mib C`,
+`--flash-attn on`, 2048-token batches and direct-I/O loading. If every
+expert layer in RAM would still not fit, it refuses and names the numbers.
+
+```sh
+twarok check --server path/to/llama-server --model path/to/moe.gguf --backend vulkan --device Vulkan0 --gpu-layers 99 --context-size 8192 --memory-profile gpu-moe-hot --for-smoke
+twarok managed --server path/to/llama-server --model path/to/moe.gguf --backend vulkan --device Vulkan0 --gpu-layers 99 --context-size 8192 --memory-profile gpu-moe-hot
+```
+
+The preflight receipt (`twarok.gpu_moe_hot_preflight.v1`) records the header
+sizes, the KV estimate and its source, the planned layer count, cache size
+and GPU total, so a reader can check the arithmetic. The plan is pure
+arithmetic on header-derived sizes; the native engine still owns allocation,
+replacement and execution, and the owned-process memory watchdog applies.
+Direct-I/O loading keeps the weights out of the OS page cache (no mmap
+thrash on a busy desktop) but makes them private committed memory while they
+stream to the GPU; the host-RAM gate accounts for the experts that stay
+resident, not for GPU-resident weights. Hit rate, speed and output
+correctness are measured separately with `smoke` or a benchmark harness.
+Measured on an Arc Pro B60 with a 35B-A3B Q4_K_M model: the hand-tuned
+equivalent (`--n-cpu-moe 8 --moe-cache-mib 3072`, flash attention, 2048
+batches) decoded 63–67 tokens/s against 52.5 for the best stock llama.cpp
+configuration on the same card, with byte-identical greedy output; the
+profile's own plan for that card has not yet been run end to end.
+
 #### Experimental adaptive MoE expert cache
 
 For a sparse Mixture-of-Experts GGUF, `ssd-vram-moe-cache` activates the

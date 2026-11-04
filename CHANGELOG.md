@@ -2,6 +2,16 @@
 
 Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
 
+## Unreleased — 4 November 2026
+
+### `gpu-moe-hot`: Twarok plans expert placement for a sparse MoE on one GPU
+
+- New opt-in memory profile. From GGUF tensor headers alone, `gguf::inspect` now reports total weight bytes, routed-expert bytes (`blk.N.ffn_{up,down,gate}_exps`) and the number of expert layers, using the ggml block/type size table (unknown types make the totals `null`, never wrong). The profile estimates the f16 KV cache from the attention geometry and the requested context, then chooses the fewest leading expert layers to keep in host RAM so that the rest of the weights, a GPU expert cache for those layers (80 % of their bytes, 256 MiB steps), the KV estimate and a 2 GiB reserve fit the selected GPU's reported free VRAM. Launch adds `--n-cpu-moe N --moe-cache-mib C --flash-attn on --batch-size 2048 --ubatch-size 2048 --load-mode dio`; a plan with zero host layers adds no cache flags. Fails closed on missing `--n-cpu-moe`/`--moe-cache-mib`/batch flags, non-positive `--gpu-layers`, incomplete tensor sizes, missing GPU inventory, a plan that cannot fit, or insufficient host RAM for the resident experts.
+- The backend probe reports `batch_size` and `ubatch_size`; launch evidence carries `context_size`; the smoke gate only demands a positive native cache allocation when the plan requested one.
+- Verified on the real 35B-A3B Q4_K_M header: Rust totals equal the engine's Python reader byte for byte (20,697 MiB weights, 19,098 MiB experts, 41 layers); `check --memory-profile gpu-moe-hot` refused correctly on a host with 7.6 GB free RAM. 83 library tests, integration tests, formatting and strict Clippy pass.
+
+**Evidence boundary:** the plan itself has not yet been run end to end on the B60. The flags it reproduces were measured by hand on that card (63–67 tok/s decode vs 52.5 stock, identical output); whether the planner's own choice of layers and cache size reaches the same number is the next GPU gate.
+
 ## Unreleased — 3 November 2026
 
 ### Native engine moved to the KS fork's upstream v0.8.0 base

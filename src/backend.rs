@@ -359,6 +359,7 @@ impl Backend {
             "backend": report.to_json(),
             "selected_device": ready.device,
             "gpu_layers": ready.gpu_layers,
+            "context_size": ready.context_size,
             "note": "No model inference was performed."
         });
         Ok((ready, evidence))
@@ -563,7 +564,8 @@ fn gpu_memory_gate(
     let free = device["free_mb"]
         .as_u64()
         .context("native GPU free memory not measured")?;
-    let required = if memory_profile.native_auto_fit() {
+    // Tiered fit and the hot-expert plan both size GPU residency themselves.
+    let required = if memory_profile.native_auto_fit() || memory_profile.plans_gpu_placement() {
         headroom_mib.saturating_add(512)
     } else {
         model_bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024) + headroom_mib
@@ -707,13 +709,13 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         min_completion_tokens,
     } = options;
     ensure!(
-        (1..=if memory_profile.native_auto_fit() {
+        (1..=if memory_profile.native_auto_fit() || memory_profile.plans_gpu_placement() {
             262_144
         } else {
             4096
         })
             .contains(&max_model_mib),
-        "model size limit must be 1..4096 MiB, or 1..262144 MiB for explicit tiered mode"
+        "model size limit must be 1..4096 MiB, or 1..262144 MiB for explicit tiered or hot-expert mode"
     );
     ensure!(
         (5..=600).contains(&startup_seconds),
@@ -759,6 +761,11 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         "model exceeds explicit smoke-test size ceiling"
     );
     let profile = memory_profile.prepare(&evidence, model_bytes).await?;
+    // A hot-expert plan that kept every layer on the GPU requests no cache, so
+    // only a requested (positive) budget must show up as a native allocation.
+    let cache_requested = profile.receipt["native_moe_cache_budget_mib"]
+        .as_u64()
+        .is_some_and(|mib| mib > 0);
     // Applies to the standard baseline as well: a manual smoke must not
     // overcommit the host just because the opt-in profile is disabled.
     let pressure_before = MemoryProfile::smoke_headroom(model_bytes, memory_profile)?;
@@ -951,7 +958,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
             "strict GPU evidence gate failed: no native layer-offload report or measured owned-process GPU allocation"
         );
     }
-    if memory_profile.native_moe_cache() {
+    if memory_profile.native_moe_cache() && cache_requested {
         ensure!(
             report["native_gpu_offload"]["positive_moe_cache_allocation_reported"] == true,
             "MoE cache smoke refused success: native backend did not report a positive GPU expert-cache allocation"
