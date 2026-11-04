@@ -80,11 +80,9 @@ unsafe fn instance_name(buffer: &[usize], name: *const u16) -> Option<String> {
     None
 }
 
-/// Largest dedicated WDDM allocation (MiB) among GPU adapters for exactly
-/// this process. This is a separate OS process-memory measurement; it cannot
-/// independently attest tensor or kernel placement on a named GPU.
-pub fn largest_dedicated_mib(pid: u32) -> Result<Option<u64>> {
-    ensure!(pid > 0, "invalid native child PID");
+/// Collect one PDH counter array (MiB per instance). The instance names are
+/// decoded only to classify them; callers must not place them in receipts.
+fn collect_mib(path: &str, unavailable: &str) -> Result<Vec<(String, u64)>> {
     let mut query = ptr::null_mut();
     let status = unsafe { PdhOpenQueryW(ptr::null(), 0, &mut query) };
     if status != 0 {
@@ -92,14 +90,11 @@ pub fn largest_dedicated_mib(pid: u32) -> Result<Option<u64>> {
     }
     let query = Query(query);
 
-    let path: Vec<u16> = "\\GPU Process Memory(*)\\Dedicated Usage"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let path: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut counter = ptr::null_mut();
     let status = unsafe { PdhAddEnglishCounterW(query.0, path.as_ptr(), 0, &mut counter) };
     if status != 0 {
-        bail!("Windows GPU dedicated memory counter unavailable");
+        bail!("{unavailable}");
     }
 
     for _ in 0..2 {
@@ -147,7 +142,7 @@ pub fn largest_dedicated_mib(pid: u32) -> Result<Option<u64>> {
         "Windows GPU counter items invalid"
     );
 
-    let mut largest = None::<u64>;
+    let mut out = Vec::new();
     for i in 0..count as usize {
         // SAFETY: The call reported a validated number of CounterItem records.
         let item = unsafe { &*storage.as_ptr().cast::<CounterItem>().add(i) };
@@ -157,12 +152,39 @@ pub fn largest_dedicated_mib(pid: u32) -> Result<Option<u64>> {
         let Some(instance) = (unsafe { instance_name(&storage, item.name) }) else {
             continue;
         };
-        if belongs_to_pid(&instance, pid) {
-            let mib = (item.value.value as u64) / (1024 * 1024);
-            largest = Some(largest.map_or(mib, |v| v.max(mib)));
-        }
+        out.push((instance, (item.value.value as u64) / (1024 * 1024)));
     }
-    Ok(largest)
+    Ok(out)
+}
+
+/// Largest dedicated WDDM allocation (MiB) among GPU adapters for exactly
+/// this process. This is a separate OS process-memory measurement; it cannot
+/// independently attest tensor or kernel placement on a named GPU.
+pub fn largest_dedicated_mib(pid: u32) -> Result<Option<u64>> {
+    ensure!(pid > 0, "invalid native child PID");
+    let items = collect_mib(
+        "\\GPU Process Memory(*)\\Dedicated Usage",
+        "Windows GPU dedicated memory counter unavailable",
+    )?;
+    Ok(items
+        .iter()
+        .filter(|(instance, _)| belongs_to_pid(instance, pid))
+        .map(|(_, mib)| *mib)
+        .max())
+}
+
+/// Dedicated VRAM in use per physical adapter (MiB), as the OS accounts it
+/// across every process, largest first. The adapter identity (LUID) is not
+/// returned. This is the independent cross-check for an engine's own free-VRAM
+/// figure, which on some drivers ignores memory held by other processes.
+pub fn adapters_dedicated_usage_mib() -> Result<Vec<u64>> {
+    let items = collect_mib(
+        "\\GPU Adapter Memory(*)\\Dedicated Usage",
+        "Windows GPU adapter memory counter unavailable",
+    )?;
+    let mut usage: Vec<u64> = items.into_iter().map(|(_, mib)| mib).collect();
+    usage.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(usage)
 }
 
 #[cfg(test)]

@@ -1,0 +1,568 @@
+//! `twarok doctor`: what this machine can run, answered before anything loads.
+//!
+//! Four read-only sections, each with its own verdict: the engine (found,
+//! probed, backends and devices), the GPUs (engine free-VRAM figure next to
+//! the OS accounting of VRAM in use, so a stale engine figure is visible),
+//! the host (physical RAM, commit headroom), and optionally one model (the
+//! placement `twarok run` would choose and whether host RAM covers it). An
+//! upstream check runs only when a URL is given. Nothing here allocates GPU
+//! memory or reads model weights beyond the GGUF headers.
+use crate::{
+    gguf, memory,
+    memory_profile::MemoryProfile,
+    probe::{self, BackendKind},
+    run,
+};
+use anyhow::{Context, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const MIB: u64 = 1024 * 1024;
+/// Host RAM the planner keeps beyond the host-resident experts (matches the
+/// `gpu-moe-hot` preflight).
+const HOST_RAM_RESERVE_MIB: u64 = 4096;
+/// Smallest difference between the OS's VRAM-in-use figure and what the engine
+/// accounts for that is reported as a stale engine figure.
+const STALE_VRAM_SLACK_MIB: u64 = 2048;
+
+#[derive(Debug, Clone, Default)]
+pub struct DoctorOptions {
+    pub server: Option<PathBuf>,
+    pub model: Option<PathBuf>,
+    pub context: u32,
+    pub upstream: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verdict {
+    Ok,
+    Warn,
+    Fail,
+}
+
+impl Verdict {
+    fn label(self) -> &'static str {
+        match self {
+            Verdict::Ok => "OK  ",
+            Verdict::Warn => "WARN",
+            Verdict::Fail => "FAIL",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Verdict::Ok => "ok",
+            Verdict::Warn => "warn",
+            Verdict::Fail => "fail",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    pub lines: Vec<String>,
+    pub sections: serde_json::Map<String, Value>,
+    pub worst: Option<Verdict>,
+}
+
+impl Report {
+    fn say(&mut self, verdict: Verdict, section: &str, text: impl Into<String>) {
+        let text = text.into();
+        self.lines
+            .push(format!("[{}] {section}: {text}", verdict.label()));
+        self.worst = Some(self.worst.map_or(verdict, |worst| worst.max(verdict)));
+    }
+    fn note(&mut self, text: impl Into<String>) {
+        self.lines.push(format!("       {}", text.into()));
+    }
+    pub fn to_json(&self) -> Value {
+        json!({
+            "schema": "twarok.doctor.v1",
+            "verdict": self.worst.map_or("ok", Verdict::name),
+            "sections": Value::Object(self.sections.clone()),
+            "note": "Read-only machine check. Nothing was loaded; GPU free-memory figures come from the engine's device listing and the OS adapter counters, which are different measurements."
+        })
+    }
+    pub fn text(&self) -> String {
+        let mut out = self.lines.join("\n");
+        out.push('\n');
+        out
+    }
+}
+
+/// How much the OS says is in use on the busiest adapter beyond what the
+/// engine's own listing accounts for on its busiest device. `None` when the
+/// two agree within the slack; otherwise the unexplained MiB.
+pub fn stale_vram_mib(devices: &[(u64, u64)], os_used_mib: &[u64]) -> Option<u64> {
+    if devices.is_empty() {
+        return None;
+    }
+    let engine_used = devices
+        .iter()
+        .map(|(total, free)| total.saturating_sub(*free))
+        .max()
+        .unwrap_or(0);
+    let os_used = os_used_mib.iter().copied().max().unwrap_or(0);
+    let gap = os_used.saturating_sub(engine_used);
+    (gap >= STALE_VRAM_SLACK_MIB).then_some(gap)
+}
+
+/// Host RAM a hot-expert plan needs: the reserve plus the experts that stay
+/// on the host.
+pub fn host_ram_needed_mib(cpu_expert_layers: u64, expert_layer_mib: u64) -> u64 {
+    HOST_RAM_RESERVE_MIB.saturating_add(cpu_expert_layers.saturating_mul(expert_layer_mib))
+}
+
+pub async fn run(options: DoctorOptions) -> Result<Report> {
+    let mut report = Report::default();
+
+    // 1. Engine.
+    let probe_json = match run::locate_server(options.server.clone()) {
+        Err(error) => {
+            report.say(Verdict::Fail, "engine", format!("{error:#}"));
+            report.note(
+                "fix: put llama-server next to twarok, set TWAROK_SERVER, or pass --server PATH",
+            );
+            report.sections.insert(
+                "engine".into(),
+                json!({"found": false, "error": format!("{error:#}")}),
+            );
+            None
+        }
+        Ok(server) => match probe::probe_server_binary(&server).await {
+            Err(error) => {
+                report.say(
+                    Verdict::Fail,
+                    "engine",
+                    format!("{} does not answer the probe: {error:#}", server.display()),
+                );
+                report.note("fix: the engine must run `--version`, `--help` and `--list-devices`; a missing runtime DLL (Vulkan loader, SYCL, CUDA) is the usual cause");
+                report.sections.insert(
+                    "engine".into(),
+                    json!({"found": true, "path": server.display().to_string(), "probed": false, "error": format!("{error:#}")}),
+                );
+                None
+            }
+            Ok(probe) => {
+                let value = probe.to_json();
+                let caps = &value["capabilities"];
+                let flags: Vec<&str> = [
+                    "n_cpu_moe",
+                    "moe_cache_mib",
+                    "native_fit",
+                    "load_mode",
+                    "spec_type",
+                    "flash_attn",
+                ]
+                .into_iter()
+                .filter(|name| caps[*name] == true)
+                .collect();
+                report.say(
+                    Verdict::Ok,
+                    "engine",
+                    format!(
+                        "{} ({}, backend {})",
+                        server.display(),
+                        value["version"].as_str().unwrap_or("unknown version"),
+                        value["backend"].as_str().unwrap_or("unknown")
+                    ),
+                );
+                report.note(format!(
+                    "features: {}",
+                    if flags.is_empty() {
+                        "none of the planner flags".to_string()
+                    } else {
+                        flags.join(", ")
+                    }
+                ));
+                let mut section =
+                    json!({"found": true, "path": server.display().to_string(), "probed": true});
+                section["probe"] = value.clone();
+                report.sections.insert("engine".into(), section);
+                Some(value)
+            }
+        },
+    };
+
+    // 2. GPUs: engine listing beside the OS accounting.
+    let devices: Vec<(String, String, u64, u64)> = probe_json
+        .as_ref()
+        .and_then(|v| v["devices"].as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|d| {
+                    Some((
+                        d["id"].as_str()?.to_string(),
+                        d["name"].as_str().unwrap_or("").to_string(),
+                        d["total_mb"].as_u64().unwrap_or(0),
+                        d["free_mb"].as_u64().unwrap_or(0),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let os_used = os_vram_used_mib();
+    if devices.is_empty() {
+        if probe_json.is_some() {
+            report.say(
+                Verdict::Warn,
+                "gpu",
+                "the engine enumerated no GPU; models will run on the CPU",
+            );
+        }
+    } else {
+        for (id, name, total, free) in &devices {
+            report.say(
+                Verdict::Ok,
+                "gpu",
+                format!("{id} {name}: {free} MiB free of {total} MiB (engine figure)"),
+            );
+        }
+    }
+    match &os_used {
+        Ok(list) if !list.is_empty() => {
+            let shown: Vec<String> = list.iter().map(|mib| format!("{mib} MiB")).collect();
+            report.note(format!(
+                "OS dedicated VRAM in use per adapter: {}",
+                shown.join(", ")
+            ));
+            let pairs: Vec<(u64, u64)> = devices.iter().map(|(_, _, t, f)| (*t, *f)).collect();
+            if let Some(gap) = stale_vram_mib(&pairs, list) {
+                report.say(
+                    Verdict::Warn,
+                    "gpu",
+                    format!("the engine's free-VRAM figure does not reflect at least {gap} MiB another process holds; a plan computed from it can be too optimistic and the native allocation is the final check"),
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(error) => report.note(format!("OS VRAM counters unavailable: {error:#}")),
+    }
+    report.sections.insert(
+        "gpu".into(),
+        json!({
+            "engine_devices": devices.iter().map(|(id, name, total, free)| json!({"id": id, "name": name, "total_mb": total, "free_mb": free})).collect::<Vec<_>>(),
+            "os_dedicated_used_mib": os_used.as_ref().ok().cloned(),
+            "stale_engine_free_mib": os_used.as_ref().ok().and_then(|list| {
+                let pairs: Vec<(u64, u64)> = devices.iter().map(|(_, _, t, f)| (*t, *f)).collect();
+                stale_vram_mib(&pairs, list)
+            }),
+        }),
+    );
+
+    // 3. Host RAM.
+    let host = tokio::task::spawn_blocking(|| memory::observe(200))
+        .await
+        .context("host memory observation task failed")?;
+    let mut host_available_mib = None;
+    match host {
+        Ok(value) => {
+            let total = value["physical_total_mib"].as_u64().unwrap_or(0);
+            let available = value["physical_available_mib"].as_u64().unwrap_or(0);
+            host_available_mib = Some(available);
+            let verdict = if available < HOST_RAM_RESERVE_MIB {
+                Verdict::Warn
+            } else {
+                Verdict::Ok
+            };
+            report.say(
+                verdict,
+                "host",
+                format!("{available} MiB RAM available of {total} MiB"),
+            );
+            if let Some(headroom) = value["commit_headroom_mib"].as_u64() {
+                report.note(format!("commit headroom {headroom} MiB"));
+            }
+            report.sections.insert("host".into(), value);
+        }
+        Err(error) => {
+            report.say(
+                Verdict::Warn,
+                "host",
+                format!("RAM observation unavailable: {error:#}"),
+            );
+            report
+                .sections
+                .insert("host".into(), json!({"error": format!("{error:#}")}));
+        }
+    }
+
+    // 4. Model: the plan `twarok run` would choose.
+    if let Some(model) = &options.model {
+        model_section(
+            &mut report,
+            probe_json.as_ref(),
+            model,
+            options.context,
+            host_available_mib,
+        );
+    }
+
+    // 5. Upstream, only when asked.
+    if let Some(upstream) = &options.upstream {
+        upstream_section(&mut report, upstream).await;
+    }
+
+    Ok(report)
+}
+
+fn model_section(
+    report: &mut Report,
+    probe_json: Option<&Value>,
+    model: &Path,
+    context: u32,
+    host_available_mib: Option<u64>,
+) {
+    let inspected = match gguf::inspect(model) {
+        Ok(value) => value,
+        Err(error) => {
+            report.say(
+                Verdict::Fail,
+                "model",
+                format!("{}: {error:#}", model.display()),
+            );
+            report.sections.insert(
+                "model".into(),
+                json!({"path": model.display().to_string(), "error": format!("{error:#}")}),
+            );
+            return;
+        }
+    };
+    let model_bytes = std::fs::metadata(model).map(|m| m.len()).unwrap_or(0);
+    let model_mib = model_bytes.div_ceil(MIB);
+    let tensors = &inspected["tensors"];
+    let arch = inspected["metadata"]["general.architecture"]
+        .as_str()
+        .unwrap_or("unknown architecture");
+    report.say(
+        Verdict::Ok,
+        "model",
+        format!("{} ({arch}, {model_mib} MiB on disk)", model.display()),
+    );
+    let mut section = json!({
+        "path": model.display().to_string(),
+        "architecture": arch,
+        "file_mib": model_mib,
+        "tensors": tensors.clone(),
+        "context": context,
+    });
+
+    let Some(probe_json) = probe_json else {
+        report.say(
+            Verdict::Warn,
+            "plan",
+            "no engine to plan against (see the engine line)",
+        );
+        report.sections.insert("model".into(), section);
+        return;
+    };
+    match run::decide(probe_json, &inspected, model_bytes, BackendKind::Auto, None) {
+        Err(error) => {
+            report.say(Verdict::Fail, "plan", format!("{error:#}"));
+            section["plan_error"] = json!(format!("{error:#}"));
+        }
+        Ok(plan) => {
+            for reason in &plan.reasons {
+                report.note(reason.clone());
+            }
+            if let Some(gap) = report.sections["gpu"]["stale_engine_free_mib"].as_u64() {
+                report.note(format!(
+                    "planned against the engine's free-VRAM figure, which misses at least {gap} MiB held by another process (see the gpu warning)"
+                ));
+            }
+            section["plan"] = json!({
+                "backend": format!("{:?}", plan.backend),
+                "device": plan.device,
+                "gpu_layers": plan.gpu_layers,
+                "profile": plan.profile.name(),
+                "reasons": plan.reasons,
+            });
+            if plan.profile == MemoryProfile::GpuMoeHot {
+                hot_plan_lines(
+                    report,
+                    &mut section,
+                    probe_json,
+                    &inspected,
+                    &plan,
+                    context,
+                    host_available_mib,
+                );
+            } else {
+                report.say(
+                    Verdict::Ok,
+                    "plan",
+                    format!(
+                        "{} on {}",
+                        plan.profile.name(),
+                        plan.device.as_deref().unwrap_or("CPU")
+                    ),
+                );
+            }
+        }
+    }
+    report.sections.insert("model".into(), section);
+}
+
+fn hot_plan_lines(
+    report: &mut Report,
+    section: &mut Value,
+    probe_json: &Value,
+    inspected: &Value,
+    plan: &run::RunPlan,
+    context: u32,
+    host_available_mib: Option<u64>,
+) {
+    let tensors = &inspected["tensors"];
+    if tensors["sizes_complete"] != true {
+        report.say(
+            Verdict::Fail,
+            "plan",
+            "gpu-moe-hot needs complete tensor sizes and this file has an unknown tensor type",
+        );
+        return;
+    }
+    let weight_mib = tensors["weight_bytes"].as_u64().unwrap_or(0).div_ceil(MIB);
+    let expert_mib = tensors["expert_bytes"].as_u64().unwrap_or(0).div_ceil(MIB);
+    let layers = tensors["expert_layers"].as_u64().unwrap_or(0);
+    let (kv_mib, kv_source) =
+        MemoryProfile::kv_estimate_mib(&inspected["metadata"], u64::from(context));
+    let free = probe_json["devices"]
+        .as_array()
+        .and_then(|list| {
+            list.iter()
+                .find(|d| d["id"].as_str() == plan.device.as_deref())
+                .and_then(|d| d["free_mb"].as_u64())
+        })
+        .unwrap_or(0);
+    match MemoryProfile::plan_hot_experts(weight_mib, expert_mib, layers, kv_mib, free) {
+        None => {
+            report.say(
+                Verdict::Fail,
+                "plan",
+                format!("even with all {layers} expert layers in host RAM the dense weights, KV estimate ({kv_mib} MiB at {context} ctx) and reserve exceed {free} MiB free; use a smaller quant or ssd-vram-moe-cache"),
+            );
+            section["hot_plan"] = json!({"fits": false});
+        }
+        Some(hot) => {
+            let needed = host_ram_needed_mib(hot.cpu_expert_layers, hot.expert_layer_mib);
+            let host_ok = host_available_mib.is_none_or(|available| available >= needed);
+            let placement = if hot.cpu_expert_layers == 0 {
+                "all weights resident on the GPU".to_string()
+            } else {
+                format!(
+                    "{} of {layers} expert layers in host RAM, {} MiB GPU expert cache, {} MiB weights on the GPU",
+                    hot.cpu_expert_layers, hot.cache_mib, hot.gpu_weight_mib
+                )
+            };
+            report.say(
+                if host_ok { Verdict::Ok } else { Verdict::Fail },
+                "plan",
+                format!("gpu-moe-hot: {placement}; KV estimate {kv_mib} MiB ({kv_source}); host RAM needed {needed} MiB"),
+            );
+            if !host_ok {
+                report.note("fix: free host RAM, lower --context-size, or choose a smaller quant");
+            }
+            section["hot_plan"] = json!({
+                "fits": true,
+                "cpu_expert_layers": hot.cpu_expert_layers,
+                "cache_mib": hot.cache_mib,
+                "gpu_weight_mib": hot.gpu_weight_mib,
+                "expert_layer_mib": hot.expert_layer_mib,
+                "kv_estimate_mib": hot.kv_estimate_mib,
+                "kv_source": kv_source,
+                "reserve_mib": hot.reserve_mib,
+                "host_ram_needed_mib": needed,
+                "host_ram_sufficient": host_ok,
+            });
+        }
+    }
+}
+
+async fn upstream_section(report: &mut Report, upstream: &str) {
+    let result = async {
+        let config = crate::config::Config::new("127.0.0.1:8098".parse()?, upstream)?;
+        let mut target = config.upstream;
+        target.set_path("/v1/models");
+        let response = crate::proxy::client()?.get(target).send().await?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "upstream models endpoint returned {}",
+            response.status()
+        );
+        let models: Value = response.json().await?;
+        Ok::<usize, anyhow::Error>(models["data"].as_array().map_or(0, Vec::len))
+    }
+    .await;
+    match result {
+        Ok(count) => {
+            report.say(
+                Verdict::Ok,
+                "upstream",
+                format!(
+                    "{upstream} responded; models advertised: {count} (generation not verified)"
+                ),
+            );
+            report
+                .sections
+                .insert("upstream".into(), json!({"url": upstream, "models": count}));
+        }
+        Err(error) => {
+            report.say(Verdict::Fail, "upstream", format!("{upstream}: {error:#}"));
+            report.sections.insert(
+                "upstream".into(),
+                json!({"url": upstream, "error": format!("{error:#}")}),
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn os_vram_used_mib() -> Result<Vec<u64>> {
+    crate::windows_gpu::adapters_dedicated_usage_mib()
+}
+
+#[cfg(not(windows))]
+fn os_vram_used_mib() -> Result<Vec<u64>> {
+    anyhow::bail!("OS VRAM accounting is read from Windows adapter counters only")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_engine_free_figure_is_the_unexplained_gap() {
+        // Engine: 23,894 total, 23,613 free (281 used); OS: 20,315 in use on one adapter.
+        assert_eq!(
+            stale_vram_mib(&[(23_894, 23_613)], &[20_315, 512]),
+            Some(20_034)
+        );
+        // Engine already accounts for the usage: no warning.
+        assert_eq!(stale_vram_mib(&[(23_894, 3_500)], &[20_315]), None);
+        // Small gaps are driver reservations, not another process.
+        assert_eq!(stale_vram_mib(&[(16_000, 15_000)], &[2_500]), None);
+        // No engine listing means nothing to compare against.
+        assert_eq!(stale_vram_mib(&[], &[20_000]), None);
+    }
+
+    #[test]
+    fn host_ram_need_is_reserve_plus_resident_experts() {
+        assert_eq!(host_ram_needed_mib(0, 466), 4096);
+        assert_eq!(host_ram_needed_mib(8, 466), 4096 + 8 * 466);
+    }
+
+    #[test]
+    fn verdict_only_gets_worse() {
+        let mut report = Report::default();
+        report.say(Verdict::Ok, "a", "x");
+        assert_eq!(report.worst, Some(Verdict::Ok));
+        report.say(Verdict::Warn, "b", "y");
+        assert_eq!(report.worst, Some(Verdict::Warn));
+        report.say(Verdict::Ok, "c", "z");
+        assert_eq!(report.worst, Some(Verdict::Warn));
+        report.say(Verdict::Fail, "d", "w");
+        report.say(Verdict::Ok, "e", "v");
+        assert_eq!(report.worst, Some(Verdict::Fail));
+        assert_eq!(report.to_json()["verdict"], "fail");
+        assert!(report.text().starts_with("[OK  ] a: x\n[WARN] b: y\n"));
+    }
+}
