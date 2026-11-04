@@ -30,6 +30,8 @@ Windows first · Intel Arc, NVIDIA and plain CPU · OpenAI-compatible API · eve
 
 Twarok is the serving runtime of the Kalponic Studio suite: a Rust host around a pinned fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) that adds a GPU expert cache for sparse MoE models, a placement planner that works from GGUF headers alone, and a machine check that tells you what fits before you wait for a load.
 
+**Open by default.** The code, the engine source lock, the benchmark receipts, the quality prompt set, the bundle recipes and the measurements that did not go our way are all published here. If you can run it, you can check it.
+
 ## Quick start
 
 Download the bundle for your GPU from Releases, unzip it, and run three commands:
