@@ -203,6 +203,10 @@ enum Command {
         device: Option<String>,
         #[arg(long, default_value_t = 300)]
         startup_seconds: u64,
+        /// Override the automatic profile (e.g. ssd-vram-tiered to page experts
+        /// from the SSD when host RAM cannot hold them).
+        #[arg(long, value_enum)]
+        memory_profile: Option<twarok::memory_profile::MemoryProfile>,
         /// Print the decisions and exit without loading the model.
         #[arg(long, default_value_t = false)]
         plan_only: bool,
@@ -496,19 +500,30 @@ async fn main() -> Result<()> {
             backend: kind,
             device,
             startup_seconds,
+            memory_profile,
             plan_only,
         } => {
             let server = twarok::run::locate_server(server)?;
             let report = probe::probe_server_binary(&server).await?;
             let inspected = twarok::gguf::inspect(&model)?;
             let model_bytes = std::fs::metadata(&model)?.len();
-            let plan = twarok::run::decide(
+            let mut plan = twarok::run::decide(
                 &report.to_json(),
                 &inspected,
                 model_bytes,
                 kind,
                 device.as_deref(),
             )?;
+            if let Some(profile) = memory_profile {
+                // The operator knows something the headers do not (host RAM too
+                // small for the hot plan, an SSD worth paging from): honour it.
+                plan.profile = profile;
+                plan.gpu_layers = if profile.native_auto_fit() { 0 } else { 99 };
+                plan.reasons.push(format!(
+                    "profile: {} (requested with --memory-profile; overrides the automatic choice)",
+                    profile.name()
+                ));
+            }
             print!(
                 "{}",
                 twarok::run::describe(&plan, &server, &model, context_size)
