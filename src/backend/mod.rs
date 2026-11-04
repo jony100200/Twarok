@@ -125,6 +125,9 @@ impl Backend {
             OsString::from(self.context_size.to_string()),
             OsString::from("--n-gpu-layers"),
             OsString::from(self.gpu_layers.to_string()),
+            // Prometheus counters on the engine's /metrics, including the KS
+            // expert-cache hit/miss counters; read-only, loopback only.
+            OsString::from("--metrics"),
         ];
         if let Some(device) = &self.device {
             args.extend([OsString::from("--device"), OsString::from(device)]);

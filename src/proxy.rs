@@ -204,6 +204,9 @@ pub fn router_with_grant(
         .route("/v1/completions", post(forward))
         .route("/v1/embeddings", post(forward))
         .route("/v1/decision", post(forward))
+        // Engine counters (Prometheus text), read-only: expert-cache hit rate
+        // and token totals, so a client sees the same numbers the operator does.
+        .route("/metrics", get(forward))
         .with_state(state))
 }
 

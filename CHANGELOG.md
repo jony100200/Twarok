@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### Engine counters reachable: `--metrics` on every owned launch, `/metrics` through the gateway
+
+- Every owned engine launch (`run`, `managed`, `smoke`) now passes `--metrics`, and the gateway forwards `GET /metrics` read-only, so the expert-cache hit rate and token totals are visible from the client side with the same numbers the operator sees. Found by the laptop run, which had no hit rate to report.
+
 ### `run --memory-profile`: the operator can override the automatic profile
 
 - On the 4 GB laptop the VRAM fix below made the plan valid, and host RAM became the limit: the hot-expert plan needs about 12 GB resident for the IQ2_S cut on a 15.8 GB laptop that has 8 to 9.5 GB free. `twarok run` now takes `--memory-profile`, so `ssd-vram-tiered` (memory-mapped weights, the engine's `--fit` placing layers, experts paged from the SSD on demand) can be chosen when the headers alone would pick a plan the host cannot hold. The decision line says the profile was requested.
