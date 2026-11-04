@@ -24,6 +24,7 @@ Windows first · Intel Arc, NVIDIA and plain CPU · OpenAI-compatible API · eve
 ![Engine base](https://img.shields.io/badge/engine-llama.cpp%20v0.8.0%20base-168b5e?style=flat-square)
 ![Model-free tests](https://img.shields.io/badge/model--free%20tests-92%20passing-168b5e?style=flat-square)
 ![Status](https://img.shields.io/badge/status-release%20candidate-36454f?style=flat-square)
+![License](https://img.shields.io/badge/license-MIT-168b5e?style=flat-square)
 
 **Ornith-1.5-35B-A3B (a Qwen3.5-class MoE: 256 experts, 8 active) decodes at 85 tokens/s on a single Intel Arc Pro B60, from a 20 GB GGUF, with 32 GB of system RAM, on Windows.** You type one command. Twarok reads the model file, looks at your GPUs and RAM, decides where every layer goes, and serves it on an OpenAI-compatible port. The decisions are printed before anything loads, and the receipt shows the arithmetic.
 
@@ -147,7 +148,7 @@ Everything else, every flag and route, is in the [technical reference](docs/REFE
 
 ## License
 
-The license for the public release is being finalised and will be in `LICENSE` before the first tagged version. Model files keep their own licenses.
+[MIT](LICENSE). The pinned native engine is a fork of llama.cpp and ggml, also MIT, with their notice kept inside `engine/native`. Model files are not part of this repository and keep their own licenses.
 
 ---
 
