@@ -133,7 +133,7 @@ pub fn decide(
         .iter()
         .filter_map(|(id, _)| device_kind(id))
         .collect();
-    let backend = if requested != BackendKind::Auto {
+    let mut backend = if requested != BackendKind::Auto {
         requested
     } else if moe && kinds.contains(&BackendKind::Vulkan) {
         reasons.push(
@@ -189,9 +189,25 @@ pub fn decide(
             .cloned()
             .with_context(|| format!("no {backend:?} device enumerated"))?
     };
-    reasons.push(format!(
-        "device: {device} ({free_mb} MiB free, largest of its backend)"
-    ));
+    // An explicit device names its backend: reconcile with Auto, refuse a
+    // contradiction with an explicit backend (second finding of the G3 audit).
+    if let Some(kind) = device_kind(&device) {
+        if kind != backend {
+            if requested == BackendKind::Auto {
+                reasons.push(format!(
+                    "backend: {kind:?} (taken from the requested device {device})"
+                ));
+                backend = kind;
+            } else {
+                bail!("requested device {device} is a {kind:?} device but the requested backend is {backend:?}");
+            }
+        }
+    }
+    reasons.push(if requested_device.is_some() {
+        format!("device: {device} ({free_mb} MiB free, requested)")
+    } else {
+        format!("device: {device} ({free_mb} MiB free, largest of its backend)")
+    });
 
     let model_mib = model_bytes.div_ceil(MIB);
     let (gpu_layers, profile) = if moe {
@@ -288,6 +304,18 @@ mod tests {
         let plan = decide(&r, &dense(), 20_000 * MIB, BackendKind::Auto, None).unwrap();
         assert_eq!(plan.backend, BackendKind::Sycl);
         assert_eq!(plan.profile, MemoryProfile::SsdVramTiered);
+    }
+
+    #[test]
+    fn explicit_device_sets_backend_under_auto_and_refuses_a_contradiction() {
+        let r = report(
+            json!([{"id":"SYCL0","free_mb":23000},{"id":"CUDA0","free_mb":14000}]),
+            full_caps(),
+        );
+        let plan = decide(&r, &dense(), 2_500 * MIB, BackendKind::Auto, Some("CUDA0")).unwrap();
+        assert_eq!(plan.backend, BackendKind::Cuda);
+        assert_eq!(plan.device.as_deref(), Some("CUDA0"));
+        assert!(decide(&r, &dense(), 2_500 * MIB, BackendKind::Sycl, Some("CUDA0")).is_err());
     }
 
     #[test]
