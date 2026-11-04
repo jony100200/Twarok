@@ -4,6 +4,14 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 3 November 2026
 
+### KS serving features reachable from the managed backend
+
+- `twarok managed` accepts opt-in native serving flags: `--cache-disk DIR` with `--cache-disk-limit-gib`, `--sleep-idle-seconds`, `--spec-adaptive`, `--spec-type TYPES`, `--decision-seqs` and `--cache-reuse`. Each one is verified against the probed native `--help` and refused when absent, so a binary without the KS feature fails closed instead of silently dropping the flag. The standard launch argv is unchanged. Commits `1e340b1`, `b3a128f`.
+- The backend probe now reports `cache_disk`, `sleep_idle`, `spec_adaptive`, `spec_type` and `cache_reuse` capabilities next to `decision_seqs`.
+- The gateway forwards `POST /v1/decision` (native bounded choice scoring) under the same admission, size and timeout limits as chat completions.
+
+**Evidence boundary:** 87 model-free Rust tests, formatting, strict Clippy and compilation passed locally. Measured separately on the Arc Pro B60 with a 4B Q4 control model: `--spec-type draft-mtp` raised decode from 92 to 130 tok/s on SYCL and to 108 tok/s on Vulkan with greedy outputs identical for the first 128 tokens; later divergence is float ordering and quality acceptance is still open. Disk-cache hits, sleep transitions and decision scoring were not measured by this change.
+
 ### Safer experimental MoE inference
 
 - Added an explicitly opt-in `ssd-vram-moe-cache` profile to activate the native engine's existing segmented-LRU GPU expert cache, with model and GPU preflight checks. The standard inference profile is unchanged. [Implementation](https://github.com/jony100200/Twarok/commit/58d277f292fcc996370e186b0cbca7b9853497e2).
