@@ -318,7 +318,14 @@ fn backend(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    match Cli::parse().command {
+    // Parse before entering the large dispatch future, and keep that future on
+    // the heap: unoptimised builds give every arm's locals their own slot, which
+    // overflows the 1 MiB main-thread stack on Windows.
+    Box::pin(dispatch(Cli::parse().command)).await
+}
+
+async fn dispatch(command: Command) -> Result<()> {
+    match command {
         Command::Memory { sample_ms } => {
             let report = twarok::memory::observe(sample_ms)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
