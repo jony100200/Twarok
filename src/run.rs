@@ -407,21 +407,19 @@ pub fn fallback_if_hot_plan_cannot_fit(
                 .and_then(|d| d["free_mb"].as_u64())
         })
         .unwrap_or(0);
-    let weight_mib = tensors["weight_bytes"].as_u64().unwrap_or(0).div_ceil(MIB);
-    let expert_mib = tensors["expert_bytes"].as_u64().unwrap_or(0).div_ceil(MIB);
     let layers = tensors["expert_layers"].as_u64().unwrap_or(0);
     let (kv_mib, _) = MemoryProfile::kv_estimate_mib(&model["metadata"], u64::from(context));
     let reason = if tensors["sizes_complete"] != true {
         "hot plan needs complete tensor sizes and this file has an unknown tensor type".to_string()
     } else {
-        match MemoryProfile::plan_hot_experts(weight_mib, expert_mib, layers, kv_mib, free) {
+        match MemoryProfile::plan_hot_from_tensors(tensors, kv_mib, free) {
             None => format!(
                 "even with all {layers} expert layers in host RAM the dense weights, KV ({kv_mib} MiB at {context} ctx) and reserve exceed {free} MiB free on {}",
                 plan.device.as_deref().unwrap_or("the device")
             ),
             Some(hot) => {
                 let needed = crate::memory_profile::ram_floor_mib()
-                    .saturating_add(hot.cpu_expert_layers.saturating_mul(hot.expert_layer_mib));
+                    .saturating_add(hot.host_expert_mib);
                 match host_available_mib {
                     Some(available) if available < needed => format!(
                         "hot plan needs {needed} MiB of host RAM for {} expert layers and {available} MiB is available",

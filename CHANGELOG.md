@@ -2,6 +2,14 @@
 
 Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
 
+## Unreleased — 5 November 2026
+
+### Exact GGUF expert-layer accounting for RAM/VRAM planning
+
+- The header-only GGUF reader now records routed-expert bytes per layer. The `gpu-moe-hot` planner and the automatic fallback use the exact cumulative bytes of the leading CPU expert layers rather than assuming that all expert layers are equal-sized. This corrects VRAM allocation estimates, GPU-cache sizing and host-RAM admission for uneven MoE layers. Older header receipts without the layer map retain their previous estimated plan.
+- Inconsistent or non-contiguous expert-layer metadata is rejected rather than silently substituted with an average. Synthetic nonuniform, missing-layer and size-mismatch cases are covered by model-free tests.
+- Verified locally: Rust formatting, locked all-target check, strict Clippy and 116 model-free tests pass; native source integrity (3,517 files) and source parity pass. No live model or GPU benchmark was run. A bounded asynchronous NVMe expert store, measured miss latency and production-scale offload acceptance remain unfinished.
+
 ## Unreleased — 4 November 2026
 
 ### `doctor` and `run` plan from the OS's per-card VRAM figure, not the engine's
