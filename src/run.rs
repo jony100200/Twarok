@@ -427,6 +427,26 @@ pub fn describe(plan: &RunPlan, server: &Path, model: &Path, context: u32) -> St
     for reason in &plan.reasons {
         out.push_str(&format!("  - {reason}\n"));
     }
+    if plan.backend == BackendKind::Cpu {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        out.push_str(&format!("  - cpu threads: {threads} (physical cores)\n"));
+        if plan
+            .reasons
+            .iter()
+            .any(|r| r.contains("expert_count > 1") || r.contains("sparse"))
+        {
+            if let Ok(mem) = crate::memory::observe(200) {
+                if let Some(avail) = mem["physical_available_mib"].as_u64() {
+                    let budget = avail.saturating_sub(1024);
+                    out.push_str(&format!(
+                        "  - cpu moe budget: {budget} MiB RAM for active experts\n"
+                    ));
+                }
+            }
+        }
+    }
     out
 }
 
