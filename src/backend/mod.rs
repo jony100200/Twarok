@@ -68,14 +68,33 @@ impl Backend {
     pub async fn preflight(&self) -> Result<(Backend, Value)> {
         let mut ready = self.prepare()?;
         let model = gguf::inspect(&ready.model)?;
-        let report = probe::probe_server_binary(&ready.server).await?;
+        let mut report = probe::probe_server_binary(&ready.server).await?;
+        // The engine's free figure can ignore what other processes hold; the OS
+        // accounting of each card corrects it before the device is selected and
+        // before the memory gate reads it (same figure `doctor` and `run` use).
+        let mut backend_json = report.to_json();
+        if let Ok(adapters) = crate::run::os_adapters() {
+            crate::run::reconcile_free_with_os(&mut backend_json, &adapters);
+            for device in &mut report.devices {
+                let corrected = backend_json["devices"]
+                    .as_array()
+                    .and_then(|list| {
+                        list.iter()
+                            .find(|d| d["id"].as_str() == Some(device.id.as_str()))
+                    })
+                    .and_then(|d| d["free_mb"].as_u64());
+                if let Some(free) = corrected {
+                    device.free_mb = free;
+                }
+            }
+        }
         let selected =
             report.select_device(ready.kind, ready.device.as_deref(), ready.gpu_layers)?;
         ready.device = selected;
         let evidence = json!({
             "schema": "twarok.launch_preflight.v1",
             "model": model,
-            "backend": report.to_json(),
+            "backend": backend_json,
             "selected_device": ready.device,
             "gpu_layers": ready.gpu_layers,
             "context_size": ready.context_size,
