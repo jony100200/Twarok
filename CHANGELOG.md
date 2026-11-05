@@ -4,6 +4,12 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 5 November 2026
 
+### Offline routing-consistency feasibility report
+
+- Added `twarok route-trace --trace FILE --experts N --cache-entries K [--segment-callbacks 64]` and `src/routing_trace.rs`. It parses the existing native routing-trace format without loading models, deduplicates selected experts per callback and reports per-layer previous-callback recall and the best hindsight-fixed expert set within each bounded callback segment. Parameters are explicit; malformed traces and oversize files fail closed. This is an **offline upper bound**, not a live cache policy or a speedup claim.
+- Model-free Rust verification: 119 library tests pass, including six new trace diagnostic tests; formatting, locked all-target compilation, and strict Clippy pass. Runtime performance has not changed. Real-trace findings and original-paper comparison are recorded in the private research ledger.
+
+
 ### Expert byte-range locator (the data contract for bounded expert reads)
 
 - The header-only GGUF reader now keeps every routed-expert tensor header (`blk.N.ffn_{up,gate,down}_exps`: shape, ggml type, data offset) and the aligned start of the tensor-data section. `gguf::ExpertIndex::expert_range(layer, kind, expert)` returns the exact file bytes of one expert slice, `ne0 / block × type_size × ne1` bytes at `data_offset + tensor_offset + expert × that`, which is ggml's `nb[2]` layout. Ranges outside the file, experts beyond `n_expert`, rank-2 tensors, partial quantisation blocks and non-power-of-two alignment are refused.

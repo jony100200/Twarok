@@ -123,6 +123,20 @@ enum Command {
         #[arg(long)]
         volume_read_bytes: Option<u64>,
     },
+    /// Offline bounded routing-trace diagnostic. Never loads a model or touches a GPU.
+    RouteTrace {
+        #[arg(long, value_name = "TRACE")]
+        trace: PathBuf,
+        /// Routed expert count for this model (required, not inferred).
+        #[arg(long)]
+        experts: usize,
+        /// Hypothetical expert slots per layer (required).
+        #[arg(long)]
+        cache_entries: usize,
+        /// Per-layer callback count per hindsight window.
+        #[arg(long, default_value_t = 64)]
+        segment_callbacks: usize,
+    },
     /// Compare the same selected model through a direct local server and a separate gateway.
     /// This command sends actual inference requests; no server is started.
     Bench {
@@ -483,6 +497,22 @@ async fn dispatch(command: Command) -> Result<()> {
                     budget_bytes,
                     unbuffered,
                     volume_read_bytes,
+                },
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::RouteTrace {
+            trace,
+            experts,
+            cache_entries,
+            segment_callbacks,
+        } => {
+            let report = twarok::routing_trace::analyse(
+                &trace,
+                twarok::routing_trace::Options {
+                    expert_count: experts,
+                    cache_entries,
+                    segment_lookups: segment_callbacks,
                 },
             )?;
             println!("{}", serde_json::to_string_pretty(&report)?);
