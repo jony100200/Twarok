@@ -140,6 +140,7 @@ First run on Ornith, all-GPU: code 5/5, tool use 5/5, reasoning 3/5, Bengali 2/5
 
 - **`twarok run`**: one command from a GGUF to a served model. Probes the engine, reads the headers, picks backend, device, layer placement, memory profile and context, prints each decision, then serves through the managed path with preflight, receipts and a watchdog.
 - **`twarok doctor`**: a read-only machine check with one verdict per line and a fix beside every failure.
+- **`twarok io-probe`**: opt-in bounded buffered file reads to calibrate the future NVMe expert tier. Reports read rate and p50/p95 per-read latency; it does not load weights into a model, measure physical SSD transfers or accelerate inference yet.
 - **`gpu-moe-hot`**: the planner for sparse MoE models. The fewest host-resident expert layers that fit, all spare VRAM as a GPU expert cache, capped at the 80 % coverage the measurements showed is the knee. Explained with the real numbers in [docs/HOT_EXPERTS.md](docs/HOT_EXPERTS.md).
 - **An OpenAI-compatible gateway** with bounded admission, disconnect-safe slots, streaming, embeddings and an optional controller-bound grant.
 - **A pinned engine**: 3,517 native source files from the Kalponic fork of llama.cpp, locked by hash, importable and verifiable without network access.
