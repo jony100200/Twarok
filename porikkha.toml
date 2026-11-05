@@ -1,0 +1,12 @@
+# CPU-only deterministic acceptance. Does not load model weights or GPUs.
+[profiles.acceptance]
+commands = [
+  ["cargo", "fmt", "--all", "--", "--check"],
+  ["cargo", "check", "--locked", "--all-targets", "-j", "1"],
+  ["cargo", "clippy", "--locked", "--all-targets", "-j", "1", "--", "-D", "warnings"],
+  ["cargo", "test", "--locked", "--all-targets", "-j", "1"],
+]
+timeout_seconds = 600
+
+[projects.twarok]
+root = "."
