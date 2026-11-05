@@ -207,11 +207,20 @@ pub async fn run(options: DoctorOptions) -> Result<Report> {
         .map_err(|e| anyhow::anyhow!("{e:#}"));
     if devices.is_empty() {
         if probe_json.is_some() {
-            report.say(
-                Verdict::Warn,
-                "gpu",
-                "the engine enumerated no GPU; models will run on the CPU",
-            );
+            let note = if let Ok(ref adapters) = os_adapters {
+                if !adapters.is_empty() {
+                    let names: Vec<&str> = adapters.iter().map(|a| a.name.as_str()).collect();
+                    format!(
+                        "the engine enumerated no GPU (host has OS device {}; engine is CPU-only or lacks GPU runtime); models will run on the CPU",
+                        names.join(", ")
+                    )
+                } else {
+                    "the engine enumerated no GPU; models will run on the CPU".to_string()
+                }
+            } else {
+                "the engine enumerated no GPU; models will run on the CPU".to_string()
+            };
+            report.say(Verdict::Warn, "gpu", note);
         }
     } else {
         for d in &devices {
