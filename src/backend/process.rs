@@ -21,7 +21,15 @@ pub(super) fn contain_child(child: &Child) -> Result<ProcessGuard> {
         };
         contain_raw(handle)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        // On Linux/POSIX, a process group killed on drop serves as the counterpart
+        // of the Windows Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), ensuring
+        // any child and descendant worker processes are cleanly terminated when the guard drops.
+        let pgid = child.id().map(|pid| pid as i32);
+        Ok(ProcessGuard { pgid })
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = child;
         Ok(ProcessGuard::empty())
@@ -51,17 +59,30 @@ pub(super) fn owns_port(child: &Child, port: u16) -> Result<bool> {
 pub(super) struct ProcessGuard {
     #[cfg(windows)]
     pub(super) job: *mut std::ffi::c_void,
+    #[cfg(unix)]
+    pub(super) pgid: Option<i32>,
 }
 
 impl ProcessGuard {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     pub(super) fn empty() -> Self {
         Self {}
     }
 
-    #[cfg(windows)]
+    #[allow(dead_code)]
     pub(super) fn armed(&self) -> bool {
-        !self.job.is_null()
+        #[cfg(windows)]
+        {
+            !self.job.is_null()
+        }
+        #[cfg(unix)]
+        {
+            self.pgid.is_some()
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            false
+        }
     }
 }
 
@@ -73,13 +94,28 @@ impl Drop for ProcessGuard {
                 CloseHandle(self.job);
             }
         }
+        #[cfg(unix)]
+        {
+            // Counterpart of Windows Job Object: send SIGTERM to the process group (-pgid)
+            // on drop so no orphaned engine worker processes persist.
+            if let Some(pgid) = self.pgid {
+                if pgid > 1 {
+                    unsafe {
+                        kill(-pgid, SIGTERM);
+                    }
+                }
+            }
+        }
     }
 }
 
 #[cfg(unix)]
 unsafe extern "C" {
     pub(super) fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+    pub(super) fn kill(pid: i32, sig: i32) -> i32;
 }
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
