@@ -79,6 +79,16 @@ Read it honestly. **When the model fits the card, Twarok equals stock llama.cpp*
 
 The laptop row is a physical measurement on a 4 GB card: first token 1.4 s warm and 20 s on the very first request while pages load, outputs identical across runs, 2.4 GB of VRAM in use. Where the file does not fit, fewer expert bytes win (the RTX rows); where it fits, Q4_K is the fastest kernel and IQ3_XXS the best small file. The emulated card-class rows that stood here before are kept in the engineering record, not in this table.
 
+**Which file still works as an agent.** Speed is the easy half; the small files also have to do real work. Each cut below served the same Ornith-1.5-35B-A3B on the B60 (all on the GPU, 32k context, two slots) and ran three suites on 2026-11-04: Dolil, our local coding agent, on eight real repository tasks (edit, test, rename, count, read); a fixed 25-problem slice of MATH-500 (thinking on, 8192-token cap, one sample); and the 20-prompt Twarok set with code executed. One sample per problem, so differences of two or three are inside the noise; the shape across suites is the signal.
+
+| suite | ojon-iq4xs-exps-q6k (19.7 GB) | q4_k_m (21.7 GB) | iq3xxs-exps-q6k (14.9 GB) | iq2s-exps-q6k (12.9 GB) | iq2s-exps-q4k-dense (12.5 GB) |
+| --- | --- | --- | --- | --- | --- |
+| Dolil agent suite (8 tasks) | **8/8** | **5/8** | **4/8** | **5/8** | **6/8** |
+| MATH-500 fixed 25 | **22/25**, median 1203 tok | **21/25**, median 1494 tok | **19/25**, median 1214 tok | **20/25** | **20/25** |
+| Twarok 20-prompt set | **15/20** | **15/20** | **18/20** | **18/20** | **17/20** |
+
+Read it the same way as the speed table. The IQ4_XS expert cut keeps the full agent (8/8, 22/25) at 19.7 GB. Each step down costs agent reliability before it costs math: IQ3_XXS and IQ2_S both lose half the Dolil tasks on tool discipline (malformed calls, answering without reading, forgetting to write the result) while MATH drops only two or three. Round 5 (IQ2_S experts with a Q4_K dense part, 12.5 GB) matched the IQ2_S / Q6_K file on all three suites, so below 13 GB the dense quant is not the lever; the expert quant is. Receipts: `receipts/2026-11-04/rounds_realtask_20261104.jsonl` (the ledger) and the `quality_rounds_*.jsonl` files beside it. Caveat recorded with the ledger: the Dolil build used for the rounds (2b2674b) has a harness bug that turned some RENAME failures into internal errors; it is pinned so the rounds stay comparable.
+
 **Dense 4B control model (Qwopus 3.5-4B Q4_K_S), Intel Arc Pro B60, from the SYCL bundle**
 
 | mode | decode |
