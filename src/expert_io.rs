@@ -20,6 +20,94 @@ const MAX_WORKERS: usize = 8;
 const MAX_BUFFER_MIB: usize = 64;
 const MAX_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessIoCounters {
+    pub logical_bytes: u64,
+    pub physical_bytes: u64,
+}
+
+/// Read process-level I/O counters from /proc/self/io on Linux.
+#[cfg(unix)]
+pub fn read_process_io() -> io::Result<ProcessIoCounters> {
+    let content = std::fs::read_to_string("/proc/self/io")?;
+    let mut logical = None;
+    let mut physical = None;
+    for line in content.lines() {
+        if let Some(val) = line.strip_prefix("rchar:") {
+            logical = val.trim().parse::<u64>().ok();
+        } else if let Some(val) = line.strip_prefix("read_bytes:") {
+            physical = val.trim().parse::<u64>().ok();
+        }
+    }
+    match (logical, physical) {
+        (Some(logical_bytes), Some(physical_bytes)) => Ok(ProcessIoCounters {
+            logical_bytes,
+            physical_bytes,
+        }),
+        _ => Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "missing rchar or read_bytes in /proc/self/io",
+        )),
+    }
+}
+
+/// Windows stub for process I/O counters.
+/// The Windows counterpart uses GetProcessIoCounters (IO_COUNTERS::ReadTransferCount).
+#[cfg(windows)]
+pub fn read_process_io() -> io::Result<ProcessIoCounters> {
+    // Windows counterpart: the lead fills this using GetProcessIoCounters (IO_COUNTERS::ReadTransferCount).
+    Err(io::Error::new(
+        ErrorKind::Unsupported,
+        "GetProcessIoCounters not implemented on Windows stub",
+    ))
+}
+
+/// Evict the file from the OS page cache using posix_fadvise(POSIX_FADV_DONTNEED) without root.
+#[cfg(unix)]
+pub fn evict_page_cache(path: &Path) -> io::Result<()> {
+    let file = File::open(path)?;
+    evict_file_page_cache(&file)
+}
+
+/// Evict an open file from the OS page cache using posix_fadvise(POSIX_FADV_DONTNEED) without root.
+#[cfg(unix)]
+pub fn evict_file_page_cache(file: &File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn posix_fadvise(
+            fd: std::os::raw::c_int,
+            offset: i64,
+            len: i64,
+            advise: std::os::raw::c_int,
+        ) -> std::os::raw::c_int;
+    }
+    const POSIX_FADV_DONTNEED: std::os::raw::c_int = 4;
+    let ret = unsafe { posix_fadvise(file.as_raw_fd(), 0, 0, POSIX_FADV_DONTNEED) };
+    if ret != 0 {
+        return Err(io::Error::from_raw_os_error(ret));
+    }
+    Ok(())
+}
+
+/// Windows stub for page cache eviction.
+#[cfg(windows)]
+pub fn evict_page_cache(_path: &Path) -> io::Result<()> {
+    // Windows counterpart: PurgeFileCache / SetFileInformationByHandle
+    Err(io::Error::new(
+        ErrorKind::Unsupported,
+        "page cache eviction not implemented on Windows stub",
+    ))
+}
+
+/// Windows stub for open file page cache eviction.
+#[cfg(windows)]
+pub fn evict_file_page_cache(_file: &File) -> io::Result<()> {
+    Err(io::Error::new(
+        ErrorKind::Unsupported,
+        "page cache eviction not implemented on Windows stub",
+    ))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ReadSpan {
     pub offset: u64,
@@ -150,6 +238,7 @@ pub fn probe(path: &Path, spans: &[ReadSpan], cfg: IoConfig) -> Result<Value> {
     let count = tasks.len();
     let tasks = Arc::new(tasks);
     let next = AtomicUsize::new(0);
+    let io_before = read_process_io().ok();
     let started = Instant::now();
     let results = thread::scope(|scope| -> Result<Vec<WorkerReport>> {
         let mut joins = Vec::with_capacity(workers);
@@ -209,6 +298,20 @@ pub fn probe(path: &Path, spans: &[ReadSpan], cfg: IoConfig) -> Result<Value> {
         bail!("I/O probe did not complete all planned reads");
     }
     let secs = elapsed.as_secs_f64();
+    let io_after = read_process_io().ok();
+    let (logical_bytes, physical_bytes, physical_ratio) = match (io_before, io_after) {
+        (Some(before), Some(after)) => {
+            let logical = after.logical_bytes.saturating_sub(before.logical_bytes);
+            let physical = after.physical_bytes.saturating_sub(before.physical_bytes);
+            let ratio = if logical > 0 {
+                Some(physical as f64 / logical as f64)
+            } else {
+                Some(0.0)
+            };
+            (Some(logical), Some(physical), ratio)
+        }
+        _ => (None, None, None),
+    };
     Ok(json!({
         "schema": "twarok.expert_io_probe.v1",
         "read_bytes": read_bytes,
@@ -223,6 +326,9 @@ pub fn probe(path: &Path, spans: &[ReadSpan], cfg: IoConfig) -> Result<Value> {
         "chunk_bytes": cfg.chunk_bytes,
         "max_staging_bytes": workers * cfg.chunk_bytes,
         "memory_budget_bytes": cfg.budget_bytes,
+        "logical_bytes": logical_bytes,
+        "physical_bytes": physical_bytes,
+        "physical_ratio": physical_ratio,
         "io_mode": "os_buffered_random_access",
         "disk_cache_state": "unknown",
         "physical_ssd_bytes": Value::Null,
@@ -357,6 +463,35 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn process_io_and_eviction_on_synthetic_file() {
+        let data = vec![42u8; 128 * 1024];
+        let fixture = Fixture::new(&data);
+        let _ = evict_page_cache(&fixture.0);
+        let report = probe(
+            &fixture.0,
+            &[ReadSpan {
+                offset: 0,
+                bytes: 64 * 1024,
+            }],
+            config(),
+        )
+        .unwrap();
+        assert_eq!(report["read_bytes"], 64 * 1024);
+        #[cfg(unix)]
+        {
+            assert!(report["logical_bytes"].is_number());
+            assert!(report["physical_bytes"].is_number());
+            assert!(report["physical_ratio"].is_number());
+        }
+        #[cfg(windows)]
+        {
+            assert!(report["logical_bytes"].is_null());
+            assert!(report["physical_bytes"].is_null());
+            assert!(report["physical_ratio"].is_null());
+        }
+    }
+
     #[test]
     fn single_worker_and_partial_final_chunk() {
         let fixture = Fixture::new(&vec![42; 5001]);
