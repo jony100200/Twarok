@@ -504,16 +504,20 @@ async fn main() -> Result<()> {
             plan_only,
         } => {
             let server = twarok::run::locate_server(server)?;
-            let report = probe::probe_server_binary(&server).await?;
+            let mut report = probe::probe_server_binary(&server).await?.to_json();
+            // The engine's free-VRAM figure can ignore what other processes hold;
+            // the OS accounting of each card corrects it before any decision.
+            let corrections = match twarok::run::os_adapters() {
+                Ok(adapters) => twarok::run::reconcile_free_with_os(&mut report, &adapters),
+                Err(_) => Vec::new(),
+            };
             let inspected = twarok::gguf::inspect(&model)?;
             let model_bytes = std::fs::metadata(&model)?.len();
-            let mut plan = twarok::run::decide(
-                &report.to_json(),
-                &inspected,
-                model_bytes,
-                kind,
-                device.as_deref(),
-            )?;
+            let mut plan =
+                twarok::run::decide(&report, &inspected, model_bytes, kind, device.as_deref())?;
+            for (index, line) in corrections.into_iter().enumerate() {
+                plan.reasons.insert(index, line);
+            }
             // The hot plan is checked against the card and the host before anything
             // loads; when it cannot fit, the tiered profile serves the model instead.
             let host_available_mib = twarok::memory::observe(200)
@@ -521,7 +525,7 @@ async fn main() -> Result<()> {
                 .and_then(|m| m["physical_available_mib"].as_u64());
             twarok::run::fallback_if_hot_plan_cannot_fit(
                 &mut plan,
-                &report.to_json(),
+                &report,
                 &inspected,
                 context_size,
                 host_available_mib,

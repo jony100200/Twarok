@@ -130,10 +130,14 @@ twarok doctor --server path/to/llama-server --model path/to/model.gguf
 One screen, four verdicts, nothing loaded: the engine (found, probed, which
 planner flags it has), every GPU the engine lists next to the VRAM the
 operating system says is in use, host RAM, and the placement `twarok run`
-would choose for the model with the host RAM it needs. The OS figure is the
-cross-check for the engine's own free-VRAM number: when another process holds
-the card and the engine still reports it empty, `doctor` says so and marks the
-plan as computed against a stale figure. Each line starts with `OK`, `WARN`
+would choose for the model with the host RAM it needs. On Windows the OS
+accounting of each card (the DirectX adapter registry joined to the WDDM
+adapter-memory counter, matched to the engine's device by name) corrects the
+engine's own free-VRAM number: when another process holds the card and the
+engine still reports it empty, the line says so and the plan is computed from
+the usable figure, the same one `twarok run` uses. Integrated GPUs are not
+corrected (their memory is shared system RAM) and a name that matches no
+adapter, or two identical cards, keeps the engine figure. Each line starts with `OK`, `WARN`
 or `FAIL`; a `FAIL` line carries a one-line fix and the exit code is 1. Add
 `--json` for the `twarok.doctor.v1` record, `--upstream URL` to also check a
 running server, `--context-size` to size the KV estimate. Without `--server`
