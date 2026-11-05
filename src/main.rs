@@ -113,6 +113,9 @@ enum Command {
         /// Explicitly read the selected bytes; otherwise refuse.
         #[arg(long, default_value_t = false)]
         execute: bool,
+        /// Evict the file from the OS page cache before probing (cold run).
+        #[arg(long, visible_alias = "cold", default_value_t = false)]
+        evict_page_cache: bool,
     },
     /// Compare the same selected model through a direct local server and a separate gateway.
     /// This command sends actual inference requests; no server is started.
@@ -437,11 +440,15 @@ async fn dispatch(command: Command) -> Result<()> {
             workers,
             budget_mib,
             execute,
+            evict_page_cache,
         } => {
             anyhow::ensure!(
                 execute,
                 "I/O probe reads file bytes; pass --execute explicitly"
             );
+            if evict_page_cache {
+                let _ = twarok::expert_io::evict_page_cache(&file);
+            }
             let spans = if expert.is_empty() {
                 let offset = offset_mib
                     .checked_mul(1024 * 1024)
