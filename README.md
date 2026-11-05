@@ -23,7 +23,7 @@ Windows first · Intel Arc, NVIDIA and plain CPU · OpenAI-compatible API · eve
 
 ![Rust 2021](https://img.shields.io/badge/Rust-2021-26775c?style=flat-square)
 ![Engine base](https://img.shields.io/badge/engine-llama.cpp%20v0.8.0%20base-168b5e?style=flat-square)
-![Model-free tests](https://img.shields.io/badge/model--free%20tests-92%20passing-168b5e?style=flat-square)
+![Model-free tests](https://img.shields.io/badge/model--free%20tests-119%20passing-168b5e?style=flat-square)
 ![Status](https://img.shields.io/badge/status-release%20candidate-36454f?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-168b5e?style=flat-square)
 
@@ -122,6 +122,10 @@ unzip twarok-0.1.0-linux-x86_64.zip
 1. **GPU acceleration archives**: No Vulkan or SYCL packages are distributed for Linux yet. The bundled engine uses `libggml-cpu.so`.
 2. **GPU memory counters**: Host GPU enumeration on Linux reads sysfs DRM cards (`/sys/class/drm/card*/device`) and `vulkaninfo` when present, but does not read live per-process VRAM allocations or operating-system counters like the Windows DXGI/D3D12 monitor.
 3. **MoE GPU cache**: Because inference runs on CPU on Linux today, the GPU expert cache is disabled and all active expert layers execute in system RAM.
+
+## Routing trace diagnostics
+
+For an existing native `LLAMA_MOE_TRACE` file, `twarok route-trace --trace routing.txt --experts 256 --cache-entries 32 --segment-callbacks 64` reports per-layer expert reuse and the maximum fixed-set coverage with perfect hindsight. It reads only the bounded trace file and does not load model weights. The oracle number is a **non-causal upper bound**, not a runtime cache hit rate, projected tokens/sec or the official paper metric. Without trace request boundaries, segments are windows of routing callbacks per layer, not individual user requests.
 
 ## Why Twarok
 
