@@ -262,6 +262,16 @@ pub fn decide(
                 reasons.push(format!(
                     "backend: {kind:?} (first of SYCL > Vulkan > CUDA whose device holds the whole model; SYCL won the dense control rows)"
                 ));
+                if kind == BackendKind::Sycl && kinds.contains(&BackendKind::Vulkan) {
+                    // Measured 2026-11-04 on the Arc Pro B60: SYCL decode was the
+                    // faster dense path but one 256-token repeat in three diverged.
+                    // The speed default stands; the operator is told how to get
+                    // the reproducible path until the divergence is bisected.
+                    reasons.push(
+                        "backend: SYCL output was not bit-stable across 256-token repeats on the Arc (2026-11-04); pass --backend vulkan when reproducible output matters more than speed"
+                            .to_string(),
+                    );
+                }
                 kind
             }
             None => {
@@ -719,6 +729,24 @@ mod tests {
         .is_none());
         assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
         assert!(plan.reasons.last().unwrap().contains("lacks --fit"));
+    }
+
+    #[test]
+    fn sycl_dense_default_carries_the_determinism_note_when_vulkan_exists() {
+        let both = report(
+            json!([{"id":"SYCL0","free_mb":23000},{"id":"Vulkan2","free_mb":23600}]),
+            full_caps(),
+        );
+        let plan = decide(&both, &dense(), 2_500 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.backend, BackendKind::Sycl);
+        assert!(plan
+            .reasons
+            .iter()
+            .any(|r| r.contains("not bit-stable") && r.contains("--backend vulkan")));
+        // No Vulkan device: nothing to point at, no note.
+        let only = report(json!([{"id":"SYCL0","free_mb":23000}]), full_caps());
+        let plan = decide(&only, &dense(), 2_500 * MIB, BackendKind::Auto, None).unwrap();
+        assert!(!plan.reasons.iter().any(|r| r.contains("not bit-stable")));
     }
 
     #[test]
