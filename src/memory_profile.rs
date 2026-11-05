@@ -91,6 +91,9 @@ pub struct HotExpertPlan {
     pub gpu_weight_mib: u64,
     /// Expert bytes per layer used by the plan.
     pub expert_layer_mib: u64,
+    /// Actual bytes in the leading host-expert layers, rounded up to MiB.
+    /// Unlike an average per-layer estimate, this is safe for uneven layers.
+    pub host_expert_mib: u64,
     /// KV cache estimate for the requested context.
     pub kv_estimate_mib: u64,
     /// Everything reserved beyond weights and cache.
@@ -148,6 +151,7 @@ impl MemoryProfile {
                 cache_mib: 0,
                 gpu_weight_mib: weight_mib,
                 expert_layer_mib,
+                host_expert_mib: 0,
                 kv_estimate_mib,
                 reserve_mib,
             });
@@ -178,6 +182,7 @@ impl MemoryProfile {
                 cache_mib,
                 gpu_weight_mib,
                 expert_layer_mib,
+                host_expert_mib,
                 kv_estimate_mib,
                 reserve_mib,
             };
@@ -186,6 +191,98 @@ impl MemoryProfile {
                 return Some(plan);
             }
             if fallback.is_none_or(|best| plan.cache_mib > best.cache_mib) {
+                fallback = Some(plan);
+            }
+        }
+        fallback
+    }
+
+    /// Plan native --n-cpu-moe using the exact leading expert-layer byte totals
+    /// from GGUF headers. The native flag moves a prefix, not arbitrary experts.
+    /// Older receipts without per-layer sizes retain the legacy uniform plan.
+    pub fn plan_hot_from_tensors(
+        tensors: &Value,
+        kv_estimate_mib: u64,
+        free_mib: u64,
+    ) -> Option<HotExpertPlan> {
+        let weight_bytes = tensors["weight_bytes"].as_u64()?;
+        let expert_bytes = tensors["expert_bytes"].as_u64()?;
+        let n_layers = tensors["expert_layers"].as_u64()?;
+        let layer_bytes = match tensors.get("expert_bytes_by_layer") {
+            None | Some(Value::Null) => {
+                return Self::plan_hot_experts(
+                    weight_bytes.div_ceil(MIB),
+                    expert_bytes.div_ceil(MIB),
+                    n_layers,
+                    kv_estimate_mib,
+                    free_mib,
+                );
+            }
+            Some(Value::Object(map)) => map,
+            _ => return None,
+        };
+        let count = usize::try_from(n_layers).ok()?;
+        if count == 0 || layer_bytes.len() != count || expert_bytes > weight_bytes {
+            return None;
+        }
+        let mut sizes = Vec::with_capacity(count);
+        let mut sum = 0u64;
+        for i in 0..count {
+            let bytes = layer_bytes.get(&i.to_string())?.as_u64()?;
+            if bytes == 0 {
+                return None;
+            }
+            sum = sum.checked_add(bytes)?;
+            sizes.push(bytes);
+        }
+        if sum != expert_bytes {
+            return None;
+        }
+        let reserve_mib = kv_estimate_mib.saturating_add(hot_gpu_reserve_mib(free_mib));
+        let budget = free_mib.checked_sub(reserve_mib)?;
+        let layer_average_mib = expert_bytes.div_ceil(n_layers).div_ceil(MIB);
+        let weight_mib = weight_bytes.div_ceil(MIB);
+        if weight_mib <= budget {
+            return Some(HotExpertPlan {
+                cpu_expert_layers: 0,
+                cache_mib: 0,
+                gpu_weight_mib: weight_mib,
+                expert_layer_mib: layer_average_mib,
+                host_expert_mib: 0,
+                kv_estimate_mib,
+                reserve_mib,
+            });
+        }
+        let mut prefix_bytes = 0u64;
+        let mut fallback = None;
+        for (index, bytes) in sizes.into_iter().enumerate() {
+            prefix_bytes = prefix_bytes.checked_add(bytes)?;
+            let gpu_weight_mib = weight_bytes.checked_sub(prefix_bytes)?.div_ceil(MIB);
+            let Some(spare) = budget.checked_sub(gpu_weight_mib) else {
+                continue;
+            };
+            if spare < HOT_CACHE_MIN_MIB {
+                continue;
+            }
+            let host_expert_mib = prefix_bytes.div_ceil(MIB);
+            let wanted = host_expert_mib.saturating_mul(HOT_CACHE_FRACTION_PERCENT) / 100;
+            let cache_mib = wanted.min(spare) / HOT_CACHE_STEP_MIB * HOT_CACHE_STEP_MIB;
+            if cache_mib < HOT_CACHE_MIN_MIB {
+                continue;
+            }
+            let plan = HotExpertPlan {
+                cpu_expert_layers: (index + 1) as u64,
+                cache_mib,
+                gpu_weight_mib,
+                expert_layer_mib: layer_average_mib,
+                host_expert_mib,
+                kv_estimate_mib,
+                reserve_mib,
+            };
+            if spare <= wanted {
+                return Some(plan);
+            }
+            if fallback.is_none_or(|best: HotExpertPlan| plan.cache_mib > best.cache_mib) {
                 fallback = Some(plan);
             }
         }
@@ -495,11 +592,11 @@ impl MemoryProfile {
         let free = gpu["free_mb"]
             .as_u64()
             .context("selected native GPU free VRAM cannot be measured")?;
-        let plan = Self::plan_hot_experts(weight_mib, expert_mib, expert_layers, kv_estimate_mib, free)
+        let plan = Self::plan_hot_from_tensors(tensors, kv_estimate_mib, free)
             .with_context(|| format!(
                 "gpu-moe-hot refused: even with all {expert_layers} expert layers in host RAM the dense weights, KV estimate and reserve exceed the {free} MiB free on {device}; use ssd-vram-moe-cache or a smaller quant"
             ))?;
-        let host_expert_mib = plan.expert_layer_mib * plan.cpu_expert_layers;
+        let host_expert_mib = plan.host_expert_mib;
         let model_mib = model_bytes.div_ceil(MIB);
         let pressure = crate::memory::observe(200)?;
         // The CPU-resident experts are computed from host RAM every token; the
@@ -528,6 +625,7 @@ impl MemoryProfile {
                 "expert_mib_from_headers": expert_mib,
                 "expert_layers": expert_layers,
                 "expert_layer_mib": plan.expert_layer_mib,
+                "expert_prefix_bytes_exact": tensors["expert_bytes_by_layer"].is_object(),
                 "moe_expert_count": moe_experts,
                 "moe_experts_per_token": moe_active,
                 "context_size": context,
@@ -544,7 +642,7 @@ impl MemoryProfile {
                 "physical_available_mib_before_launch": available,
                 "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
                 "gpu_allocations_attested": false,
-                "note": "Plan = fewest leading expert layers in host RAM such that remaining weights + a GPU expert cache (80 % of those layers' expert bytes, rounded to 256 MiB) + an f16 KV estimate + a 2 GiB reserve fit the reported free VRAM. Sizes come from GGUF tensor headers, not from a native run. The native engine still owns allocation, replacement and execution; cache hit rate, speed and correctness are measured separately."
+                "note": "Plan = fewest leading expert layers in host RAM such that remaining weights + a GPU expert cache (80 % of host expert bytes, rounded to 256 MiB) + an f16 KV estimate + reserve fit free VRAM. Current GGUF headers supply exact per-layer expert bytes; old receipts without them use an approximate uniform-layer plan. Native allocation, replacement, speed and correctness are not attested."
             }),
         })
     }
@@ -895,6 +993,51 @@ mod tests {
     }
 
     #[test]
+    fn exact_expert_prefix_prevents_inaccurate_vram_and_ram_budgets() {
+        // An uneven three-layer MoE: average accounting would place 4,000 MiB
+        // in host RAM at N=2, while the actual prefix contains 5,000 MiB.
+        let tensors = json!({
+            "weight_bytes": 10_000 * MIB,
+            "expert_bytes": 6_000 * MIB,
+            "expert_layers": 3,
+            "expert_bytes_by_layer": {
+                "0": 1_000 * MIB, "1": 4_000 * MIB, "2": 1_000 * MIB
+            }
+        });
+        let exact = MemoryProfile::plan_hot_from_tensors(&tensors, 0, 8_000).unwrap();
+        assert_eq!(exact.cpu_expert_layers, 2);
+        assert_eq!(exact.host_expert_mib, 5_000);
+        assert_eq!(exact.gpu_weight_mib, 5_000);
+        assert_eq!(exact.cache_mib, 2_304);
+        assert!(exact.gpu_weight_mib + exact.cache_mib + exact.reserve_mib <= 8_000);
+        let estimated = MemoryProfile::plan_hot_experts(10_000, 6_000, 3, 0, 8_000).unwrap();
+        assert_ne!(estimated.host_expert_mib, exact.host_expert_mib);
+        // A legacy receipt has no map and retains the old behaviour.
+        let mut old = tensors.clone();
+        old.as_object_mut().unwrap().remove("expert_bytes_by_layer");
+        assert_eq!(
+            MemoryProfile::plan_hot_from_tensors(&old, 0, 8_000),
+            Some(estimated)
+        );
+    }
+
+    #[test]
+    fn exact_expert_prefix_rejects_sparse_or_inconsistent_headers() {
+        let mut tensors = json!({
+            "weight_bytes": 10_000 * MIB, "expert_bytes": 6_000 * MIB,
+            "expert_layers": 3,
+            "expert_bytes_by_layer": {"0": 1_000 * MIB, "1": 4_000 * MIB, "2": 1_000 * MIB}
+        });
+        tensors["expert_bytes_by_layer"]
+            .as_object_mut()
+            .unwrap()
+            .remove("1");
+        assert!(MemoryProfile::plan_hot_from_tensors(&tensors, 0, 8_000).is_none());
+        tensors["expert_bytes_by_layer"]["1"] = json!(3_000 * MIB);
+        assert!(MemoryProfile::plan_hot_from_tensors(&tensors, 0, 8_000).is_none());
+    }
+
+    #[test]
     fn hot_plan_refuses_when_dense_weights_alone_do_not_fit() {
         assert!(MemoryProfile::plan_hot_experts(
             ORNITH_WEIGHT_MIB,
@@ -956,6 +1099,7 @@ mod tests {
             cache_mib: 3072,
             gpu_weight_mib: 0,
             expert_layer_mib: 0,
+            host_expert_mib: 0,
             kv_estimate_mib: 0,
             reserve_mib: 0,
         };

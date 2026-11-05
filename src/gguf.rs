@@ -1,7 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -81,6 +81,9 @@ pub struct TensorSummary {
     pub expert_bytes: Option<u64>,
     /// Number of distinct layers that carry routed-expert tensors.
     pub expert_layers: u64,
+    /// Exact routed-expert bytes by layer. Sparse indices are preserved rather
+    /// than assumed to be uniform or contiguous.
+    pub expert_bytes_by_layer: BTreeMap<u64, u64>,
 }
 
 impl TensorSummary {
@@ -89,6 +92,7 @@ impl TensorSummary {
             "weight_bytes": self.weight_bytes,
             "expert_bytes": self.expert_bytes,
             "expert_layers": self.expert_layers,
+            "expert_bytes_by_layer": self.expert_bytes_by_layer,
             "sizes_complete": self.weight_bytes.is_some(),
         })
     }
@@ -157,14 +161,15 @@ fn read_tensor_headers<R: Read + Seek>(
         weight_bytes: Some(0),
         expert_bytes: Some(0),
         expert_layers: 0,
+        expert_bytes_by_layer: BTreeMap::new(),
     };
-    let mut expert_layer_set = HashSet::new();
     ensure!(tensor_count <= MAX_TENSORS, "too many GGUF tensors");
     ensure!(
         tensor_count.saturating_mul(16) <= reader.remaining()?,
         "truncated GGUF tensor headers"
     );
     let mut names = HashSet::new();
+    let mut expert_layer_set = HashSet::new();
     let mut name_bytes = 0u64;
     for _ in 0..tensor_count {
         let name = reader
@@ -209,6 +214,10 @@ fn read_tensor_headers<R: Read + Seek>(
         };
         if let Some(layer) = layer {
             expert_layer_set.insert(layer);
+            if let Some(bytes) = bytes {
+                let entry = summary.expert_bytes_by_layer.entry(layer).or_default();
+                *entry = entry.saturating_add(bytes);
+            }
             summary.expert_bytes = match (summary.expert_bytes, bytes) {
                 (Some(total), Some(bytes)) => Some(total.saturating_add(bytes)),
                 _ => None,
@@ -217,6 +226,7 @@ fn read_tensor_headers<R: Read + Seek>(
     }
     if summary.weight_bytes.is_none() {
         summary.expert_bytes = None;
+        summary.expert_bytes_by_layer.clear();
     }
     summary.expert_layers = expert_layer_set.len() as u64;
     Ok(summary)
@@ -475,6 +485,8 @@ mod tests {
         assert_eq!(result["tensors"]["weight_bytes"], 48);
         assert_eq!(result["tensors"]["expert_bytes"], 48);
         assert_eq!(result["tensors"]["expert_layers"], 2);
+        assert_eq!(result["tensors"]["expert_bytes_by_layer"]["0"], 32);
+        assert_eq!(result["tensors"]["expert_bytes_by_layer"]["7"], 16);
 
         // A removed/unknown ggml type makes the totals unknown, not wrong.
         let mut bytes = bare(1, 0);
@@ -487,6 +499,8 @@ mod tests {
         assert!(result["tensors"]["weight_bytes"].is_null());
         assert!(result["tensors"]["expert_bytes"].is_null());
         assert_eq!(result["tensors"]["sizes_complete"], false);
+        assert_eq!(result["tensors"]["expert_layers"], 1);
+        assert_eq!(result["tensors"]["expert_bytes_by_layer"], json!({}));
     }
 
     #[test]
