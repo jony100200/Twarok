@@ -24,8 +24,53 @@ pub fn inspect(path: &Path) -> Result<Value> {
     inspect_reader(file, length)
 }
 
+/// Byte ranges of every routed-expert tensor, from the headers only. This is
+/// the data contract a bounded expert reader needs: expert id -> file bytes.
+pub fn expert_index(path: &Path) -> Result<ExpertIndex> {
+    let file = File::open(path).context("cannot open GGUF model")?;
+    let length = file.metadata()?.len();
+    Ok(parse(file, length)?.expert_index())
+}
+
+const DEFAULT_ALIGNMENT: u64 = 32;
+
+struct Parsed {
+    version: u32,
+    tensor_count: u64,
+    file_bytes: u64,
+    selected: Map<String, Value>,
+    tensors: TensorSummary,
+    alignment: u64,
+    /// Absolute file offset of the tensor-data section (header end, aligned).
+    data_offset: u64,
+}
+
+impl Parsed {
+    fn expert_index(self) -> ExpertIndex {
+        ExpertIndex {
+            file_bytes: self.file_bytes,
+            alignment: self.alignment,
+            data_offset: self.data_offset,
+            tensors: self.tensors.expert_tensors,
+        }
+    }
+}
+
 // Reads metadata and tensor headers only. Tensor bytes are never loaded.
 fn inspect_reader<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Value> {
+    let parsed = parse(reader, file_bytes)?;
+    Ok(json!({
+        "gguf_version": parsed.version,
+        "file_bytes": parsed.file_bytes,
+        "tensor_count": parsed.tensor_count,
+        "data_offset": parsed.data_offset,
+        "metadata": parsed.selected,
+        "tensors": parsed.tensors.to_json(),
+        "note": "Tensor headers were checked. Tensor bytes and inference are not verified."
+    }))
+}
+
+fn parse<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Parsed> {
     let mut reader = Header {
         reader,
         limit: file_bytes.min(MAX_METADATA_BYTES),
@@ -62,14 +107,221 @@ fn inspect_reader<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Value> {
     }
 
     let tensors = read_tensor_headers(&mut reader, tensor_count, file_bytes)?;
-    Ok(json!({
-        "gguf_version": version,
-        "file_bytes": file_bytes,
-        "tensor_count": tensor_count,
-        "metadata": selected,
-        "tensors": tensors.to_json(),
-        "note": "Tensor headers were checked. Tensor bytes and inference are not verified."
-    }))
+    let alignment = match selected.get("general.alignment").and_then(Value::as_u64) {
+        None => DEFAULT_ALIGNMENT,
+        Some(a) if a > 0 && a.is_power_of_two() && a <= 1 << 20 => a,
+        Some(_) => bail!("invalid GGUF general.alignment"),
+    };
+    let header_end = reader.reader.stream_position()?;
+    let data_offset = header_end
+        .checked_add(alignment - 1)
+        .map(|n| n / alignment * alignment)
+        .context("GGUF data offset overflows")?;
+    Ok(Parsed {
+        version,
+        tensor_count,
+        file_bytes,
+        selected,
+        tensors,
+        alignment,
+        data_offset,
+    })
+}
+
+/// Which of the three routed-expert projections a tensor holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExpertKind {
+    Up,
+    Gate,
+    Down,
+}
+
+impl ExpertKind {
+    pub const ALL: [ExpertKind; 3] = [ExpertKind::Up, ExpertKind::Gate, ExpertKind::Down];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ExpertKind::Up => "up",
+            ExpertKind::Gate => "gate",
+            ExpertKind::Down => "down",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "up" => Some(ExpertKind::Up),
+            "gate" => Some(ExpertKind::Gate),
+            "down" => Some(ExpertKind::Down),
+            _ => None,
+        }
+    }
+}
+
+/// One routed-expert tensor (`blk.N.ffn_{up,gate,down}_exps`) as described by
+/// its header: shape `[ne0, ne1, n_expert]`, ggml type and offset into the
+/// tensor-data section. ggml stores each expert contiguously, so expert `e`
+/// occupies `[e * bytes_per_expert, (e + 1) * bytes_per_expert)` of the tensor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertTensor {
+    pub name: String,
+    pub layer: u64,
+    pub kind: ExpertKind,
+    pub ggml_type: u32,
+    pub shape: Vec<u64>,
+    /// Offset relative to the tensor-data section, as stored in the header.
+    pub offset: u64,
+    /// Whole-tensor bytes from shape and type; `None` for an unknown ggml type.
+    pub bytes: Option<u64>,
+}
+
+impl ExpertTensor {
+    /// Experts in this tensor (`ne2`), if the tensor has the routed-expert rank.
+    pub fn n_expert(&self) -> Option<u64> {
+        (self.shape.len() == 3).then(|| self.shape[2])
+    }
+
+    /// Bytes of one expert slice: `ne0 / block × type_size × ne1`, exactly
+    /// ggml's `nb[2]`. Fails for an unknown type, a rank other than 3 or a row
+    /// that is not a whole number of quantisation blocks.
+    pub fn bytes_per_expert(&self) -> Result<u64> {
+        ensure!(
+            self.shape.len() == 3,
+            "{}: routed-expert tensor must have rank 3, found {}",
+            self.name,
+            self.shape.len()
+        );
+        let (block, size) = ggml_type_size(self.ggml_type)
+            .with_context(|| format!("{}: unknown ggml type {}", self.name, self.ggml_type))?;
+        ensure!(
+            self.shape[0] > 0 && self.shape[0].is_multiple_of(block),
+            "{}: row of {} elements is not a whole number of {}-element blocks",
+            self.name,
+            self.shape[0],
+            block
+        );
+        (self.shape[0] / block)
+            .checked_mul(size)
+            .and_then(|row| row.checked_mul(self.shape[1]))
+            .filter(|bytes| *bytes > 0)
+            .with_context(|| format!("{}: expert byte size overflows or is zero", self.name))
+    }
+}
+
+/// Absolute byte range inside the GGUF file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteRange {
+    pub offset: u64,
+    pub bytes: u64,
+}
+
+/// Header-derived map from (layer, projection, expert) to file bytes. Built
+/// without reading tensor data; `expert_range` is the only place that decides
+/// whether a slice lies inside the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertIndex {
+    pub file_bytes: u64,
+    pub alignment: u64,
+    pub data_offset: u64,
+    pub tensors: Vec<ExpertTensor>,
+}
+
+impl ExpertIndex {
+    pub fn tensor(&self, layer: u64, kind: ExpertKind) -> Option<&ExpertTensor> {
+        self.tensors
+            .iter()
+            .find(|t| t.layer == layer && t.kind == kind)
+    }
+
+    /// Distinct layers that carry routed experts, ascending.
+    pub fn layers(&self) -> Vec<u64> {
+        let mut layers: Vec<u64> = self.tensors.iter().map(|t| t.layer).collect();
+        layers.sort_unstable();
+        layers.dedup();
+        layers
+    }
+
+    /// The expert count shared by every tensor, or `None` when they disagree
+    /// or any tensor lacks the routed-expert rank.
+    pub fn n_expert(&self) -> Option<u64> {
+        let mut counts = self.tensors.iter().map(ExpertTensor::n_expert);
+        let first = counts.next().flatten()?;
+        counts.all(|c| c == Some(first)).then_some(first)
+    }
+
+    /// File bytes of expert `expert` in projection `kind` of layer `layer`.
+    pub fn expert_range(&self, layer: u64, kind: ExpertKind, expert: u64) -> Result<ByteRange> {
+        let tensor = self
+            .tensor(layer, kind)
+            .with_context(|| format!("layer {layer} has no ffn_{}_exps tensor", kind.name()))?;
+        let n_expert = tensor.n_expert().context("tensor is not rank 3")?;
+        ensure!(
+            expert < n_expert,
+            "{}: expert {expert} is outside 0..{n_expert}",
+            tensor.name
+        );
+        let per_expert = tensor.bytes_per_expert()?;
+        let start = self
+            .data_offset
+            .checked_add(tensor.offset)
+            .and_then(|base| base.checked_add(per_expert.checked_mul(expert)?))
+            .context("expert offset overflows")?;
+        let end = start
+            .checked_add(per_expert)
+            .context("expert range overflows")?;
+        ensure!(
+            end <= self.file_bytes,
+            "{}: expert {expert} bytes {start}..{end} extend past the {} byte file",
+            tensor.name,
+            self.file_bytes
+        );
+        Ok(ByteRange {
+            offset: start,
+            bytes: per_expert,
+        })
+    }
+
+    /// Header-only summary; no byte range in it has been read or verified.
+    pub fn to_json(&self) -> Value {
+        let layers = self.layers();
+        let per_kind: Map<String, Value> = ExpertKind::ALL
+            .iter()
+            .filter_map(|kind| {
+                let first = layers
+                    .first()
+                    .and_then(|layer| self.tensor(*layer, *kind))?;
+                Some((
+                    kind.name().to_string(),
+                    json!({
+                        "ggml_type": first.ggml_type,
+                        "shape": first.shape,
+                        "bytes_per_expert": first.bytes_per_expert().ok(),
+                    }),
+                ))
+            })
+            .collect();
+        let uniform = layers.iter().all(|layer| {
+            ExpertKind::ALL.iter().all(|kind| {
+                match (self.tensor(*layer, *kind), self.tensor(layers[0], *kind)) {
+                    (Some(a), Some(b)) => a.ggml_type == b.ggml_type && a.shape == b.shape,
+                    (None, None) => true,
+                    _ => false,
+                }
+            })
+        });
+        json!({
+            "schema": "twarok.expert_index.v1",
+            "file_bytes": self.file_bytes,
+            "alignment": self.alignment,
+            "data_offset": self.data_offset,
+            "expert_layers": layers.len(),
+            "layer_range": layers.first().zip(layers.last()).map(|(a, b)| json!([a, b])),
+            "n_expert": self.n_expert(),
+            "expert_tensors": self.tensors.len(),
+            "first_layer_projections": per_kind,
+            "uniform_layout": uniform,
+            "note": "Byte ranges from tensor headers only; nothing was read or executed."
+        })
+    }
 }
 
 /// Byte totals derived from tensor headers only (shape and ggml type), never from tensor data.
@@ -84,6 +336,8 @@ pub struct TensorSummary {
     /// Exact routed-expert bytes by layer. Sparse indices are preserved rather
     /// than assumed to be uniform or contiguous.
     pub expert_bytes_by_layer: BTreeMap<u64, u64>,
+    /// Every routed-expert tensor header, in file order.
+    pub expert_tensors: Vec<ExpertTensor>,
 }
 
 impl TensorSummary {
@@ -141,15 +395,28 @@ fn ggml_type_size(kind: u32) -> Option<(u64, u64)> {
     }
 }
 
-/// Layer index of a routed-expert tensor name such as `blk.12.ffn_up_exps.weight`.
-fn expert_layer(name: &str) -> Option<u64> {
+/// Layer index and projection of a routed-expert tensor name such as
+/// `blk.12.ffn_up_exps.weight`.
+fn expert_tensor_key(name: &str) -> Option<(u64, ExpertKind)> {
     let rest = name.strip_prefix("blk.")?;
     let (layer, tail) = rest.split_once('.')?;
     let tail = tail.strip_prefix("ffn_")?;
-    let tail = ["up_exps", "down_exps", "gate_exps"]
-        .iter()
-        .find_map(|kind| tail.strip_prefix(kind))?;
-    (tail == ".weight" || tail.is_empty()).then(|| layer.parse().ok())?
+    let (kind, tail) = [
+        ("up_exps", ExpertKind::Up),
+        ("down_exps", ExpertKind::Down),
+        ("gate_exps", ExpertKind::Gate),
+    ]
+    .iter()
+    .find_map(|(prefix, kind)| tail.strip_prefix(prefix).map(|rest| (*kind, rest)))?;
+    (tail == ".weight" || tail.is_empty())
+        .then(|| layer.parse().ok())?
+        .map(|layer| (layer, kind))
+}
+
+/// Layer index of a routed-expert tensor name such as `blk.12.ffn_up_exps.weight`.
+#[cfg(test)]
+fn expert_layer(name: &str) -> Option<u64> {
+    expert_tensor_key(name).map(|(layer, _)| layer)
 }
 
 fn read_tensor_headers<R: Read + Seek>(
@@ -162,6 +429,7 @@ fn read_tensor_headers<R: Read + Seek>(
         expert_bytes: Some(0),
         expert_layers: 0,
         expert_bytes_by_layer: BTreeMap::new(),
+        expert_tensors: Vec::new(),
     };
     ensure!(tensor_count <= MAX_TENSORS, "too many GGUF tensors");
     ensure!(
@@ -184,20 +452,22 @@ fn read_tensor_headers<R: Read + Seek>(
             name_bytes <= MAX_TENSOR_NAME_BYTES,
             "GGUF tensor names exceed budget"
         );
-        let layer = expert_layer(&name);
-        ensure!(names.insert(name), "duplicate GGUF tensor name");
+        let key = expert_tensor_key(&name);
+        ensure!(names.insert(name.clone()), "duplicate GGUF tensor name");
         let rank = reader.read_u32()?;
         ensure!(rank <= GGML_MAX_DIMS, "invalid GGUF tensor rank");
         let mut elements: i64 = 1;
+        let mut shape = Vec::with_capacity(rank as usize);
         for _ in 0..rank {
             let dim = reader.read_i64()?;
             ensure!(dim >= 0, "negative GGUF tensor dimension");
+            shape.push(dim as u64);
             elements = elements
                 .checked_mul(dim)
                 .context("GGUF tensor shape overflows")?;
         }
-        let kind = reader.read_u32()?;
-        ensure!(kind < GGML_TYPE_COUNT, "invalid GGUF tensor type");
+        let kind_id = reader.read_u32()?;
+        ensure!(kind_id < GGML_TYPE_COUNT, "invalid GGUF tensor type");
         // Offset is into the tensor-data region, so it cannot exceed the file.
         let offset = reader.read_u64()?;
         ensure!(
@@ -206,14 +476,23 @@ fn read_tensor_headers<R: Read + Seek>(
         );
         // Bytes follow from shape and type exactly as ggml computes them; a type
         // this table does not know makes every total unknown rather than wrong.
-        let bytes = ggml_type_size(kind)
+        let bytes = ggml_type_size(kind_id)
             .map(|(block, size)| (elements as u64).div_ceil(block).saturating_mul(size));
         summary.weight_bytes = match (summary.weight_bytes, bytes) {
             (Some(total), Some(bytes)) => Some(total.saturating_add(bytes)),
             _ => None,
         };
-        if let Some(layer) = layer {
+        if let Some((layer, kind)) = key {
             expert_layer_set.insert(layer);
+            summary.expert_tensors.push(ExpertTensor {
+                name,
+                layer,
+                kind,
+                ggml_type: kind_id,
+                shape,
+                offset,
+                bytes,
+            });
             if let Some(bytes) = bytes {
                 let entry = summary.expert_bytes_by_layer.entry(layer).or_default();
                 *entry = entry.saturating_add(bytes);
@@ -235,7 +514,7 @@ fn read_tensor_headers<R: Read + Seek>(
 fn should_include(key: &str) -> bool {
     matches!(
         key,
-        "general.architecture" | "general.name" | "general.file_type"
+        "general.architecture" | "general.name" | "general.file_type" | "general.alignment"
     ) || key.ends_with(".block_count")
         || key.ends_with(".expert_count")
         || key.ends_with(".expert_used_count")
@@ -513,6 +792,150 @@ mod tests {
         assert_eq!(expert_layer("blk.12.ffn_up_shexp.weight"), None);
         assert_eq!(expert_layer("blk.12.ffn_up.weight"), None);
         assert_eq!(expert_layer("output.weight"), None);
+    }
+
+    /// A rank-3 Q8_0 expert tensor `[32, 2, 4]`: 4 experts of 68 bytes each.
+    fn expert_tensor(buf: &mut Vec<u8>, name: &str, offset: u64) {
+        string(buf, name);
+        buf.extend_from_slice(&3_u32.to_le_bytes());
+        for dim in [32_i64, 2, 4] {
+            buf.extend_from_slice(&dim.to_le_bytes());
+        }
+        buf.extend_from_slice(&8_u32.to_le_bytes()); // Q8_0: 32-element blocks of 34 bytes
+        buf.extend_from_slice(&offset.to_le_bytes());
+    }
+
+    /// Header with alignment 64, one dense tensor and two expert layers, then
+    /// the padded data section filled with a byte pattern.
+    fn moe_file() -> (Vec<u8>, u64) {
+        let mut bytes = bare(5, 1);
+        string(&mut bytes, "general.alignment");
+        bytes.extend_from_slice(&4_u32.to_le_bytes());
+        bytes.extend_from_slice(&64_u32.to_le_bytes());
+        tensor(&mut bytes, "token_embd.weight"); // 16 bytes at 0
+        expert_tensor(&mut bytes, "blk.0.ffn_up_exps.weight", 64);
+        expert_tensor(&mut bytes, "blk.0.ffn_gate_exps.weight", 64 + 272);
+        expert_tensor(&mut bytes, "blk.3.ffn_down_exps.weight", 64 + 544);
+        expert_tensor(&mut bytes, "blk.3.ffn_up_exps.weight", 64 + 816);
+        let data_offset = (bytes.len() as u64).div_ceil(64) * 64;
+        bytes.resize(data_offset as usize, 0);
+        let data_len = 64 + 1088;
+        bytes.extend((0..data_len).map(|i| (i % 251) as u8));
+        (bytes, data_offset)
+    }
+
+    #[test]
+    fn expert_index_maps_expert_ids_to_file_bytes_from_headers_only() {
+        let (bytes, data_offset) = moe_file();
+        let parsed = parse(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+        assert_eq!(parsed.alignment, 64);
+        assert_eq!(parsed.data_offset, data_offset);
+        let index = parsed.expert_index();
+        assert_eq!(index.layers(), vec![0, 3]);
+        assert_eq!(index.n_expert(), Some(4));
+        assert_eq!(index.tensors.len(), 4);
+        let up = index.tensor(0, ExpertKind::Up).unwrap();
+        assert_eq!(up.bytes_per_expert().unwrap(), 68);
+        assert_eq!(up.bytes, Some(272));
+
+        let range = index.expert_range(0, ExpertKind::Up, 2).unwrap();
+        assert_eq!(range.offset, data_offset + 64 + 2 * 68);
+        assert_eq!(range.bytes, 68);
+        let range = index.expert_range(3, ExpertKind::Down, 3).unwrap();
+        assert_eq!(range.offset, data_offset + 64 + 544 + 3 * 68);
+        // The byte at that offset is the pattern value for that data position.
+        assert_eq!(
+            bytes[range.offset as usize],
+            ((64 + 544 + 3 * 68) % 251) as u8
+        );
+
+        assert!(index.expert_range(0, ExpertKind::Up, 4).is_err());
+        assert!(index.expert_range(0, ExpertKind::Down, 0).is_err());
+        assert!(index.expert_range(1, ExpertKind::Up, 0).is_err());
+
+        let summary = index.to_json();
+        assert_eq!(summary["expert_layers"], 2);
+        assert_eq!(summary["n_expert"], 4);
+        assert_eq!(
+            summary["first_layer_projections"]["up"]["bytes_per_expert"],
+            68
+        );
+        assert_eq!(summary["uniform_layout"], false); // layer 3 has no gate tensor
+        let report = inspect_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+        assert_eq!(report["data_offset"], data_offset);
+    }
+
+    #[test]
+    fn expert_range_refuses_slices_outside_the_file_and_bad_layouts() {
+        let (bytes, _) = moe_file();
+        // Truncate the data section: the last expert of the last tensor no longer fits.
+        let short = bytes.len() as u64 - 10;
+        let index = parse(Cursor::new(&bytes[..short as usize]), short)
+            .unwrap()
+            .expert_index();
+        assert!(index.expert_range(3, ExpertKind::Up, 3).is_err());
+        assert!(index.expert_range(3, ExpertKind::Up, 2).is_ok());
+
+        // A rank-2 expert tensor or a row that is not a whole block has no per-expert size.
+        let mut rank2 = bare(1, 0);
+        tensor(&mut rank2, "blk.0.ffn_up_exps.weight");
+        let index = parse(Cursor::new(&rank2), rank2.len() as u64)
+            .unwrap()
+            .expert_index();
+        assert!(index.tensors[0].bytes_per_expert().is_err());
+        assert_eq!(index.n_expert(), None);
+        let mut odd = bare(1, 0);
+        string(&mut odd, "blk.0.ffn_up_exps.weight");
+        odd.extend_from_slice(&3_u32.to_le_bytes());
+        for dim in [33_i64, 2, 4] {
+            odd.extend_from_slice(&dim.to_le_bytes());
+        }
+        odd.extend_from_slice(&8_u32.to_le_bytes());
+        odd.extend_from_slice(&0_u64.to_le_bytes());
+        let index = parse(Cursor::new(&odd), odd.len() as u64)
+            .unwrap()
+            .expert_index();
+        assert!(index.expert_range(0, ExpertKind::Up, 0).is_err());
+
+        // A non-power-of-two alignment is refused.
+        let mut bad = bare(0, 1);
+        string(&mut bad, "general.alignment");
+        bad.extend_from_slice(&4_u32.to_le_bytes());
+        bad.extend_from_slice(&48_u32.to_le_bytes());
+        assert!(parse(Cursor::new(&bad), bad.len() as u64).is_err());
+    }
+
+    #[test]
+    fn expert_index_feeds_the_bounded_reader_with_exact_slices() {
+        let (bytes, data_offset) = moe_file();
+        let path = std::env::temp_dir().join(format!(
+            "twarok-gguf-{}-{}.gguf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, &bytes).unwrap();
+        let index = expert_index(&path).unwrap();
+        let range = index.expert_range(3, ExpertKind::Up, 1).unwrap();
+        assert_eq!(range.offset, data_offset + 64 + 816 + 68);
+        let report = crate::expert_io::probe(
+            &path,
+            &[crate::expert_io::ReadSpan {
+                offset: range.offset,
+                bytes: range.bytes,
+            }],
+            crate::expert_io::IoConfig {
+                chunk_bytes: 4096,
+                workers: 1,
+                budget_bytes: 4096,
+            },
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(report["read_bytes"], 68);
+        assert_eq!(report["read_operations"], 1);
     }
 
     #[test]

@@ -4,6 +4,13 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 5 November 2026
 
+### Expert byte-range locator (the data contract for bounded expert reads)
+
+- The header-only GGUF reader now keeps every routed-expert tensor header (`blk.N.ffn_{up,gate,down}_exps`: shape, ggml type, data offset) and the aligned start of the tensor-data section. `gguf::ExpertIndex::expert_range(layer, kind, expert)` returns the exact file bytes of one expert slice, `ne0 / block × type_size × ne1` bytes at `data_offset + tensor_offset + expert × that`, which is ggml's `nb[2]` layout. Ranges outside the file, experts beyond `n_expert`, rank-2 tensors, partial quantisation blocks and non-power-of-two alignment are refused.
+- New `twarok expert-map MODEL.GGUF [--layer L --expert E [--kind up|gate|down]]` prints the index summary and, when selected, the three byte ranges of one expert. `twarok io-probe --file MODEL.GGUF --expert L:E ... --execute` reads exactly those bytes through the existing bounded reader instead of a manual offset. Nothing is read without `--execute`; no engine, server or GPU is involved.
+- Checked against the 19.7 GB Ornith IQ4_XS/Q6_K file by headers alone: 41 layers, 123 expert tensors, 256 experts, 557,056 bytes per projection per expert; the per-layer and total expert bytes agree with the existing per-layer accounting. A buffered read of one expert (3 ranges, 1.6 MiB) and of eight experts of one layer (12.75 MiB, 4 workers) completed with matching byte counts; the latencies are OS-buffered reads of unknown cache state, not physical NVMe figures.
+- Model-free Rust suite: 122 tests pass (3 added); formatting, locked check and strict Clippy pass. The index is not yet consumed by the native MoE cache; staging, prefetch scheduling, physical read counters and model speed/correctness remain open.
+
 ### Bounded model-free file I/O probe (preparation for expert streaming)
 
 - Added `twarok io-probe --file FILE --read-mib 16 --chunk-kib 256 --workers 2 --budget-mib 1 --execute`. Parallel offset reads use fixed per-worker buffers and a total staging budget, with checked ranges, a diagnostic checksum, read-operation count, and p50/p95 read latency. No inference engine or GPU is involved.
