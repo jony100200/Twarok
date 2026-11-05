@@ -4,6 +4,12 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 5 November 2026
 
+### Bounded model-free file I/O probe (preparation for expert streaming)
+
+- Added `twarok io-probe --file FILE --read-mib 16 --chunk-kib 256 --workers 2 --budget-mib 1 --execute`. Parallel offset reads use fixed per-worker buffers and a total staging budget, with checked ranges, a diagnostic checksum, read-operation count, and p50/p95 read latency. No inference engine or GPU is involved.
+- A Windows release build read a disposable 16 MiB file twice, 64 chunks per run, with 512 KiB total staging allocation. Both checksums matched; p95 reads were 51 and 49 microseconds. The 2,076 and 2,101 MiB/s effective buffered read rates may include OS-cache hits, **not proven physical NVMe transfers**.
+- Model-free Rust suite: 119 tests passed; strict Clippy and formatting passed. This probe is not yet wired to the native MoE cache; asynchronous NVMe scheduling, exact physical read counters and model speed/correctness acceptance remain open.
+
 ### Exact GGUF expert-layer accounting for RAM/VRAM planning
 
 - The header-only GGUF reader now records routed-expert bytes per layer. The `gpu-moe-hot` planner and the automatic fallback use the exact cumulative bytes of the leading CPU expert layers rather than assuming that all expert layers are equal-sized. This corrects VRAM allocation estimates, GPU-cache sizing and host-RAM admission for uneven MoE layers. Older header receipts without the layer map retain their previous estimated plan.

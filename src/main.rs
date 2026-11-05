@@ -75,6 +75,25 @@ enum Command {
         #[arg(value_name = "MODEL.GGUF")]
         model: PathBuf,
     },
+    /// Model-free, bounded buffered file-read calibration for the future expert store.
+    /// Does not load model weights into an inference engine or touch any server.
+    IoProbe {
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        offset_mib: u64,
+        #[arg(long, default_value_t = 64)]
+        read_mib: u64,
+        #[arg(long, default_value_t = 1024)]
+        chunk_kib: usize,
+        #[arg(long, default_value_t = 2)]
+        workers: usize,
+        #[arg(long, default_value_t = 8)]
+        budget_mib: usize,
+        /// Explicitly read the selected bytes; otherwise refuse.
+        #[arg(long, default_value_t = false)]
+        execute: bool,
+    },
     /// Compare the same selected model through a direct local server and a separate gateway.
     /// This command sends actual inference requests; no server is started.
     Bench {
@@ -354,6 +373,42 @@ async fn main() -> Result<()> {
         }
         Command::Inspect { model } => {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);
+        }
+        Command::IoProbe {
+            file,
+            offset_mib,
+            read_mib,
+            chunk_kib,
+            workers,
+            budget_mib,
+            execute,
+        } => {
+            anyhow::ensure!(
+                execute,
+                "I/O probe reads file bytes; pass --execute explicitly"
+            );
+            let offset = offset_mib
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| anyhow::anyhow!("offset overflow"))?;
+            let bytes = read_mib
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| anyhow::anyhow!("read length overflow"))?;
+            let chunk_bytes = chunk_kib
+                .checked_mul(1024)
+                .ok_or_else(|| anyhow::anyhow!("chunk overflow"))?;
+            let budget_bytes = budget_mib
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| anyhow::anyhow!("budget overflow"))?;
+            let report = twarok::expert_io::probe(
+                &file,
+                &[twarok::expert_io::ReadSpan { offset, bytes }],
+                twarok::expert_io::IoConfig {
+                    chunk_bytes,
+                    workers,
+                    budget_bytes,
+                },
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Bench {
             direct,
