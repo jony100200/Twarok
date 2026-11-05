@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 4 November 2026
 
+### `doctor` and `run` plan from the OS's per-card VRAM figure, not the engine's
+
+- Windows: the DirectX adapter registry (`AdapterLuid`, `Description`, `DedicatedVideoMemory`) is joined to the WDDM `GPU Adapter Memory` counter on the LUID, which stays inside the module, and each engine device is matched to its OS adapter by name. Where the engine's free figure exceeds the OS's by more than 256 MiB the plan uses the OS figure; the engine's number stays in the JSON as `engine_free_mb`. Integrated GPUs, unmatched names and twin cards are left alone.
+- Why: with the agent server holding 19.2 GB of the Arc Pro B60 the engine still listed 23,613 MiB free; `doctor` now prints `5183 MiB usable` for that card and `run` plans from it instead of discovering the shortfall at allocation. Verified on the live machine (two cards and the iGPU); 100 library tests, formatting and strict Clippy pass.
+
 ### `run` falls back to the tiered profile by itself when the hot plan cannot fit
 
 - After choosing `gpu-moe-hot`, `run` now checks the plan against the selected device and the host (the same arithmetic `doctor` prints, with the real context size and the measured available RAM). When the dense part does not fit the card, or the host cannot hold the expert layers the plan would keep in RAM, the profile becomes `ssd-vram-tiered` with the reason printed, instead of a refusal at launch. The 4 GB laptop therefore runs with plain `twarok run`; `--memory-profile` remains the explicit override. When the engine lacks `--fit` the reason is printed and the launch refuses as before.

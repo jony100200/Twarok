@@ -188,24 +188,23 @@ pub async fn run(options: DoctorOptions) -> Result<Report> {
         },
     };
 
-    // 2. GPUs: engine listing beside the OS accounting.
-    let devices: Vec<(String, String, u64, u64)> = probe_json
+    // 2. GPUs: engine listing corrected by the OS accounting of each card, so
+    // the plan below is computed from the same figure `twarok run` uses.
+    let os_adapters = run::os_adapters();
+    let mut probe_json = probe_json;
+    if let (Some(value), Ok(adapters)) = (probe_json.as_mut(), &os_adapters) {
+        run::reconcile_free_with_os(value, adapters);
+    }
+    let devices: Vec<Value> = probe_json
         .as_ref()
         .and_then(|v| v["devices"].as_array())
-        .map(|list| {
-            list.iter()
-                .filter_map(|d| {
-                    Some((
-                        d["id"].as_str()?.to_string(),
-                        d["name"].as_str().unwrap_or("").to_string(),
-                        d["total_mb"].as_u64().unwrap_or(0),
-                        d["free_mb"].as_u64().unwrap_or(0),
-                    ))
-                })
-                .collect()
-        })
+        .cloned()
         .unwrap_or_default();
-    let os_used = os_vram_used_mib();
+    let mapped = devices.iter().any(|d| d.get("os_total_mb").is_some());
+    let os_used: Result<Vec<u64>> = os_adapters
+        .as_ref()
+        .map(|list| list.iter().map(|a| a.used_mib).collect())
+        .map_err(|e| anyhow::anyhow!("{e:#}"));
     if devices.is_empty() {
         if probe_json.is_some() {
             report.say(
@@ -215,50 +214,100 @@ pub async fn run(options: DoctorOptions) -> Result<Report> {
             );
         }
     } else {
-        for (id, name, total, free) in &devices {
+        for d in &devices {
+            let (id, name) = (
+                d["id"].as_str().unwrap_or("?"),
+                d["name"].as_str().unwrap_or(""),
+            );
+            let (total, free) = (
+                d["total_mb"].as_u64().unwrap_or(0),
+                d["free_mb"].as_u64().unwrap_or(0),
+            );
             if run::is_integrated_gpu(name) {
                 report.say(
                     Verdict::Ok,
                     "gpu",
                     format!("{id} {name}: integrated GPU, {free} MiB of shared system RAM reported free; chosen only when no discrete GPU exists"),
                 );
+            } else if let Some(engine_free) = d["engine_free_mb"].as_u64() {
+                // A gap of a few hundred MiB is the desktop and driver reservations
+                // on a display card; from the stale-figure slack up it is another
+                // process holding the card, which the engine's figure hides.
+                let (os_used, os_total) = (
+                    d["os_used_mb"].as_u64().unwrap_or(0),
+                    d["os_total_mb"].as_u64().unwrap_or(0),
+                );
+                if engine_free.saturating_sub(free) >= STALE_VRAM_SLACK_MIB {
+                    report.say(
+                        Verdict::Warn,
+                        "gpu",
+                        format!("{id} {name}: {free} MiB usable; the engine reports {engine_free} MiB free but the OS accounts {os_used} MiB in use of {os_total} MiB on this card (another process holds it); the plan uses {free} MiB"),
+                    );
+                } else {
+                    report.say(
+                        Verdict::Ok,
+                        "gpu",
+                        format!("{id} {name}: {free} MiB usable (engine figure {engine_free} MiB; the OS accounts {os_used} MiB in use of {os_total} MiB on this card)"),
+                    );
+                }
+            } else if let Some(os_used) = d["os_used_mb"].as_u64() {
+                report.say(
+                    Verdict::Ok,
+                    "gpu",
+                    format!(
+                        "{id} {name}: {free} MiB free of {total} MiB (engine figure; the OS accounts {os_used} MiB in use of {} MiB on this card)",
+                        d["os_total_mb"].as_u64().unwrap_or(0)
+                    ),
+                );
             } else {
                 report.say(
                     Verdict::Ok,
                     "gpu",
-                    format!("{id} {name}: {free} MiB free of {total} MiB (engine figure)"),
+                    format!("{id} {name}: {free} MiB free of {total} MiB (engine figure; no OS adapter of this name to cross-check)"),
                 );
             }
         }
     }
-    match &os_used {
-        Ok(list) if !list.is_empty() => {
-            let shown: Vec<String> = list.iter().map(|mib| format!("{mib} MiB")).collect();
-            report.note(format!(
-                "OS dedicated VRAM in use per adapter: {}",
-                shown.join(", ")
-            ));
-            let pairs: Vec<(u64, u64)> = devices.iter().map(|(_, _, t, f)| (*t, *f)).collect();
-            if let Some(gap) = stale_vram_mib(&pairs, list) {
-                report.say(
-                    Verdict::Warn,
-                    "gpu",
-                    format!("the engine's free-VRAM figure does not reflect at least {gap} MiB another process holds; a plan computed from it can be too optimistic and the native allocation is the final check"),
-                );
+    let pairs: Vec<(u64, u64)> = devices
+        .iter()
+        .map(|d| {
+            (
+                d["total_mb"].as_u64().unwrap_or(0),
+                d["engine_free_mb"]
+                    .as_u64()
+                    .or(d["free_mb"].as_u64())
+                    .unwrap_or(0),
+            )
+        })
+        .collect();
+    match (&os_adapters, &os_used) {
+        (Ok(adapters), Ok(list)) if !adapters.is_empty() => {
+            let shown: Vec<String> = adapters
+                .iter()
+                .map(|a| format!("{} MiB of {} MiB on {}", a.used_mib, a.total_mib, a.name))
+                .collect();
+            report.note(format!("OS dedicated VRAM in use: {}", shown.join("; ")));
+            // Names that match no OS adapter fall back to the aggregate check.
+            if !mapped {
+                if let Some(gap) = stale_vram_mib(&pairs, list) {
+                    report.say(
+                        Verdict::Warn,
+                        "gpu",
+                        format!("the engine's free-VRAM figure does not reflect at least {gap} MiB another process holds; a plan computed from it can be too optimistic and the native allocation is the final check"),
+                    );
+                }
             }
         }
-        Ok(_) => {}
-        Err(error) => report.note(format!("OS VRAM counters unavailable: {error:#}")),
+        (Ok(_), _) => {}
+        (Err(error), _) => report.note(format!("OS VRAM counters unavailable: {error:#}")),
     }
     report.sections.insert(
         "gpu".into(),
         json!({
-            "engine_devices": devices.iter().map(|(id, name, total, free)| json!({"id": id, "name": name, "total_mb": total, "free_mb": free})).collect::<Vec<_>>(),
+            "engine_devices": devices,
+            "os_adapters": os_adapters.as_ref().ok().map(|list| list.iter().map(|a| json!({"name": a.name, "total_mb": a.total_mib, "used_mb": a.used_mib})).collect::<Vec<_>>()),
             "os_dedicated_used_mib": os_used.as_ref().ok().cloned(),
-            "stale_engine_free_mib": os_used.as_ref().ok().and_then(|list| {
-                let pairs: Vec<(u64, u64)> = devices.iter().map(|(_, _, t, f)| (*t, *f)).collect();
-                stale_vram_mib(&pairs, list)
-            }),
+            "stale_engine_free_mib": os_used.as_ref().ok().and_then(|list| if mapped { None } else { stale_vram_mib(&pairs, list) }),
         }),
     );
 
@@ -534,16 +583,6 @@ async fn upstream_section(report: &mut Report, upstream: &str) {
             );
         }
     }
-}
-
-#[cfg(windows)]
-fn os_vram_used_mib() -> Result<Vec<u64>> {
-    crate::windows_gpu::adapters_dedicated_usage_mib()
-}
-
-#[cfg(not(windows))]
-fn os_vram_used_mib() -> Result<Vec<u64>> {
-    anyhow::bail!("OS VRAM accounting is read from Windows adapter counters only")
 }
 
 #[cfg(test)]

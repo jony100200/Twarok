@@ -9,12 +9,92 @@
 //! `--fit` tiered profile places it. Nothing here allocates GPU memory.
 use crate::{memory_profile::MemoryProfile, probe::BackendKind};
 use anyhow::{bail, Context, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const MIB: u64 = 1024 * 1024;
 /// VRAM kept free beyond the weights for a fully resident dense model.
 const DENSE_RESIDENT_RESERVE_MIB: u64 = 2048;
+/// Engine and OS free figures within this distance are the same figure
+/// (driver reservations differ by a few hundred MiB); beyond it the engine's
+/// number is taken as stale.
+const OS_FREE_SLACK_MIB: u64 = 256;
+
+/// One physical adapter as the operating system accounts it: its name, the
+/// dedicated VRAM it has, and the dedicated VRAM in use across every process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsAdapter {
+    pub name: String,
+    pub total_mib: u64,
+    pub used_mib: u64,
+}
+
+/// The OS view of the adapters, where the platform offers one (Windows: the
+/// DirectX adapter registry joined to the WDDM adapter memory counter).
+#[cfg(windows)]
+pub fn os_adapters() -> Result<Vec<OsAdapter>> {
+    crate::windows_gpu::adapters()
+}
+
+#[cfg(not(windows))]
+pub fn os_adapters() -> Result<Vec<OsAdapter>> {
+    bail!("OS VRAM accounting is read from Windows adapter counters only")
+}
+
+/// Engine device names and OS adapter descriptions differ in trademark marks
+/// and spacing only ("Intel(R) Arc(TM) Pro B60 Graphics" on both sides here).
+fn adapter_key(name: &str) -> String {
+    name.to_ascii_lowercase()
+        .replace("(r)", "")
+        .replace("(tm)", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Correct each discrete device's free figure with the OS accounting of the
+/// same card. The engine's `--list-devices` free VRAM comes from the driver
+/// and, on the Intel Vulkan driver measured 2026-11-04, ignores memory other
+/// processes hold (23,613 MiB "free" while another server held 20.9 GB). Where
+/// exactly one OS adapter carries the device's name, the planning figure
+/// becomes the smaller of the two; the engine's number stays as
+/// `engine_free_mb` and the OS pair as `os_used_mb`/`os_total_mb`. Integrated
+/// GPUs are left alone: their usable memory is shared system RAM, which the
+/// dedicated counter does not cover. Returns one line per corrected device.
+pub fn reconcile_free_with_os(report: &mut Value, adapters: &[OsAdapter]) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Some(devices) = report["devices"].as_array_mut() else {
+        return notes;
+    };
+    for device in devices {
+        let name = device["name"].as_str().unwrap_or("").to_string();
+        if name.is_empty() || is_integrated_gpu(&name) {
+            continue;
+        }
+        let key = adapter_key(&name);
+        let matches: Vec<&OsAdapter> = adapters
+            .iter()
+            .filter(|adapter| adapter_key(&adapter.name) == key)
+            .collect();
+        let [adapter] = matches.as_slice() else {
+            continue;
+        };
+        let os_free = adapter.total_mib.saturating_sub(adapter.used_mib);
+        let engine_free = device["free_mb"].as_u64().unwrap_or(0);
+        let id = device["id"].as_str().unwrap_or("?").to_string();
+        device["os_used_mb"] = json!(adapter.used_mib);
+        device["os_total_mb"] = json!(adapter.total_mib);
+        if engine_free > os_free.saturating_add(OS_FREE_SLACK_MIB) {
+            device["engine_free_mb"] = json!(engine_free);
+            device["free_mb"] = json!(os_free);
+            notes.push(format!(
+                "device {id} ({name}): the engine reports {engine_free} MiB free but the OS accounts {} MiB in use of {}; planning with {os_free} MiB",
+                adapter.used_mib, adapter.total_mib
+            ));
+        }
+    }
+    notes
+}
 pub const DEFAULT_CONTEXT: u32 = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,7 +465,69 @@ pub fn is_integrated_gpu(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn os(name: &str, total: u64, used: u64) -> OsAdapter {
+        OsAdapter {
+            name: name.to_string(),
+            total_mib: total,
+            used_mib: used,
+        }
+    }
+
+    #[test]
+    fn os_accounting_corrects_a_stale_engine_free_figure_per_card() {
+        // Live machine 2026-11-04: the engine listed the Arc card as nearly empty while
+        // another server held 19.2 GB of it; the RTX figures agreed within slack.
+        let mut r = report(
+            json!([{"id":"Vulkan0","name":"NVIDIA GeForce RTX 4060 Ti","total_mb":16107,"free_mb":14475},
+                   {"id":"Vulkan1","name":"AMD Radeon(TM) Graphics","total_mb":15930,"free_mb":15376},
+                   {"id":"Vulkan2","name":"Intel(R) Arc(TM) Pro B60 Graphics","total_mb":23894,"free_mb":23613}]),
+            full_caps(),
+        );
+        let adapters = [
+            os("Intel(R) Arc(TM) Pro B60 Graphics", 24382, 19199),
+            os("NVIDIA GeForce RTX 4060 Ti", 16107, 1534),
+            os("AMD Radeon(TM) Graphics", 486, 0),
+        ];
+        let notes = reconcile_free_with_os(&mut r, &adapters);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("device Vulkan2 (Intel(R) Arc(TM) Pro B60 Graphics): the engine reports 23613 MiB free but the OS accounts 19199 MiB in use of 24382; planning with 5183 MiB"));
+        let arc = &r["devices"][2];
+        assert_eq!(arc["free_mb"], 5183);
+        assert_eq!(arc["engine_free_mb"], 23613);
+        assert_eq!(arc["os_used_mb"], 19199);
+        // Agreeing figures keep the engine's number and still record the OS pair.
+        let rtx = &r["devices"][0];
+        assert_eq!(rtx["free_mb"], 14475);
+        assert!(rtx.get("engine_free_mb").is_none());
+        assert_eq!(rtx["os_total_mb"], 16107);
+        // The integrated GPU is untouched: its memory is shared system RAM.
+        assert_eq!(r["devices"][1]["free_mb"], 15376);
+        assert!(r["devices"][1].get("os_total_mb").is_none());
+        // The corrected figure drives the choice: a 15 GB dense model now goes to the RTX.
+        let plan = decide(&r, &dense(), 12_000 * MIB, BackendKind::Auto, None).unwrap();
+        assert_eq!(plan.device.as_deref(), Some("Vulkan0"));
+    }
+
+    #[test]
+    fn os_accounting_is_skipped_for_unknown_or_ambiguous_names() {
+        let mut r = report(
+            json!([{"id":"Vulkan0","name":"NVIDIA GeForce RTX 4060 Ti","total_mb":16107,"free_mb":14475},
+                   {"id":"Vulkan1","name":"Some Other Card","total_mb":8000,"free_mb":7000}]),
+            full_caps(),
+        );
+        // Two identical cards cannot be told apart by name: neither is corrected.
+        let twins = [
+            os("NVIDIA GeForce RTX 4060 Ti", 16107, 15000),
+            os("NVIDIA GeForce RTX 4060 Ti", 16107, 100),
+        ];
+        assert!(reconcile_free_with_os(&mut r, &twins).is_empty());
+        assert_eq!(r["devices"][0]["free_mb"], 14475);
+        assert!(r["devices"][0].get("os_total_mb").is_none());
+        assert_eq!(r["devices"][1]["free_mb"], 7000);
+        // No adapters at all: nothing changes.
+        assert!(reconcile_free_with_os(&mut r, &[]).is_empty());
+    }
 
     fn report(devices: Value, caps: Value) -> Value {
         json!({"devices": devices, "capabilities": caps})
