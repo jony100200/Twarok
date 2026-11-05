@@ -1,0 +1,49 @@
+{
+  "archive": "twarok-0.1.0-windows-x86_64-vulkan.zip",
+  "archive_sha256": "67dc0fef9a865b22349b8257cc26a0ac9ca35c7c576d0659734e036419a692f7",
+  "elapsed_seconds": 5.344,
+  "first_token_verified": true,
+  "model_free": false,
+  "note": "Archive integrity, bootstrap and first token: the bundle's own engine served the model once directly and once through the gateway with matching output. Fresh-machine evidence only when run on one.",
+  "platform": "windows-x86_64",
+  "revision": "0b4653b225672faea80b66e7b10551f0c879a31a",
+  "schema": "twarok.bootstrap_acceptance.v1",
+  "steps": [
+    {
+      "exit_code": 0,
+      "seconds": 0.125,
+      "status": "PASS",
+      "stderr": "",
+      "stdout": "Standalone Rust transport for local inference\n\nUsage: twarok.exe <COMMAND>\n\nCommands:\n  memory       Observe Windows/Linux RAM, commit and disk-backed paging without loading a model\n  serve        \n  grant-check  Validate a trusted controller grant without serving or loading weights\n  doctor       Check what this machine can run: engine, GPUs (with an OS VRAM cross-check), host RAM, and optionally the plan for one model. Loads nothing\n  inspect      \n  bench        Compare the same selected model through a direct local server and a separate gateway. This command sends actual inference requests; no server is started\n  smoke        Launch and test one explicitly selected local model, without touching live services\n  probe        \n  check        \n  run          Serve one GGUF with the backend, device, placement and profile chosen from the engine probe and the model headers; prints the decisions first\n  managed      \n  help         Print this message or the help of the given subcommand(s)\n",
+      "step": "host_help"
+    },
+    {
+      "exit_code": 0,
+      "seconds": 0.204,
+      "status": "PASS",
+      "stderr": "version: 0.8.0-dev (build 142, commit 9e64ab9)\nbuilt with MSVC 19.44.35228.0 for x64\n",
+      "stdout": "",
+      "step": "engine_version"
+    },
+    {
+      "backend": "vulkan",
+      "exit_code": 0,
+      "seconds": 4.64,
+      "smoke": {
+        "all_output_pairs_match": true,
+        "backend_kind": "vulkan",
+        "model_bytes": 590057728,
+        "native_process_stopped": true,
+        "positive_gpu_allocation_measured": true,
+        "positive_gpu_offload_reported": false,
+        "schema": "twarok.managed_smoke.v1",
+        "startup_ms": 1757.3946
+      },
+      "status": "PASS",
+      "stderr": "",
+      "step": "first_token"
+    }
+  ],
+  "variant": "vulkan",
+  "verdict": "PASS"
+}

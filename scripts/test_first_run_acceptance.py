@@ -1,4 +1,4 @@
-"""Model-free release bootstrap tests: never execute a model or start a server."""
+"""Release bootstrap tests: never execute a model or start a server (the first-token gate is driven by a fake runner)."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from first_run_acceptance import bootstrap, scrubbed_env
+from first_run_acceptance import bootstrap, first_token_command, scrubbed_env
 from package_release import inventory, write_bundle
 
 
@@ -45,6 +45,69 @@ class FirstRunAcceptanceTests(unittest.TestCase):
                                              "ONEAPI_ROOT": "C:\\third-party-sdk"}):
                 receipt = bootstrap(self.bundle, runner=fake_run)
         return receipt, calls
+
+    def smoke_receipt(self, **overrides) -> dict:
+        receipt = {"schema": "twarok.managed_smoke.v1", "backend_kind": "vulkan", "model_bytes": 590_000_000,
+                   "startup_ms": 1200, "all_output_pairs_match": True, "native_process_stopped": True,
+                   "native_gpu_offload": {"positive_gpu_offload_reported": True},
+                   "gpu_process_memory": {"positive_gpu_allocation_measured": False}}
+        receipt.update(overrides)
+        return receipt
+
+    def run_gate(self, receipt: dict, backend: str = "vulkan", returncode: int = 0):
+        model = self.root / "tiny.gguf"
+        model.write_bytes(b"GGUF")
+        calls: list[list[str]] = []
+
+        def fake_run(args, **kwargs):
+            calls.append(list(args))
+            if "smoke" in args:
+                return subprocess.CompletedProcess(args, returncode, json.dumps(receipt), "smoke stderr")
+            return subprocess.CompletedProcess(args, 0, "OK", "")
+
+        with mock.patch("first_run_acceptance.host_target", return_value="windows-x86_64"):
+            with mock.patch.dict(os.environ, {"SystemRoot": "C:\\Windows", "PATH": "C:\\x"}):
+                out = bootstrap(self.bundle, runner=fake_run, model=model, backend=backend, device="Vulkan0")
+        return out, calls
+
+    def test_first_token_gate_passes_on_a_matching_receipt_with_gpu_evidence(self):
+        receipt, calls = self.run_gate(self.smoke_receipt())
+        self.assertEqual(receipt["verdict"], "PASS", receipt)
+        self.assertTrue(receipt["first_token_verified"])
+        self.assertFalse(receipt["model_free"])
+        smoke = calls[-1]
+        self.assertEqual(smoke[1], "smoke")
+        self.assertIn("--require-gpu-evidence", smoke)
+        self.assertIn("--execute", smoke)
+        self.assertEqual(smoke[smoke.index("--gpu-layers") + 1], "99")
+        self.assertEqual(smoke[smoke.index("--device") + 1], "Vulkan0")
+        step = receipt["steps"][-1]
+        self.assertEqual(step["status"], "PASS")
+        self.assertNotIn("tiny.gguf", json.dumps(receipt))
+
+    def test_first_token_gate_fails_without_gpu_evidence_on_a_gpu_backend(self):
+        receipt, _ = self.run_gate(self.smoke_receipt(native_gpu_offload={"positive_gpu_offload_reported": False}))
+        self.assertEqual(receipt["verdict"], "FAIL")
+        self.assertFalse(receipt["first_token_verified"])
+        self.assertIn("no GPU evidence", receipt["error"])
+
+    def test_first_token_gate_fails_on_mismatched_outputs_or_nonzero_exit(self):
+        receipt, _ = self.run_gate(self.smoke_receipt(all_output_pairs_match=False))
+        self.assertIn("did not match", receipt["error"])
+        receipt, _ = self.run_gate(self.smoke_receipt(), returncode=3)
+        self.assertIn("exit code 3", receipt["error"])
+        self.assertEqual(receipt["steps"][-1]["stderr"], "smoke stderr")
+
+    def test_cpu_gate_needs_no_gpu_evidence_and_offloads_nothing(self):
+        cpu = self.smoke_receipt(backend_kind="cpu", native_gpu_offload={}, gpu_process_memory={})
+        receipt, calls = self.run_gate(cpu, backend="cpu")
+        self.assertEqual(receipt["verdict"], "PASS", receipt)
+        self.assertNotIn("--require-gpu-evidence", calls[-1])
+        self.assertEqual(calls[-1][calls[-1].index("--gpu-layers") + 1], "0")
+
+    def test_first_token_command_rejects_unknown_backend(self):
+        with self.assertRaises(ValueError):
+            first_token_command(self.root, ".exe", self.root / "m.gguf", "metal", None, None, 4096, "x")
 
     def test_verified_bundle_bootstraps_both_executables_without_model(self):
         receipt, calls = self.run_mock()

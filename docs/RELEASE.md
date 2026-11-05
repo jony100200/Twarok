@@ -68,13 +68,29 @@ Those proofs require build receipts and a clean-machine execution test.
 
 ## Candidate smoke and public release conditions
 
-On a fresh Windows/Linux CPU machine, first verify `twarok --help` and
-`llama-server --version` without loading a model. Then, with a deliberately
-selected small owned GGUF and sufficient memory, perform a bounded
-Twarok-native CPU inference smoke with direct-versus-gateway visible output
-and exact-answer correctness. Verify owned-child cleanup, timeouts, and no
-listener left on loopback. Record model digest, target OS and build commit in
-the **private** engineering record, not in the public package.
+On a fresh Windows/Linux machine, first verify `twarok --help` and
+`llama-server --version` without loading a model:
+
+```
+python scripts/first_run_acceptance.py dist/twarok-<version>-<platform>-<variant>.zip
+```
+
+Then, with a deliberately selected small owned GGUF and sufficient memory, run
+the first-token gate from the same extracted bundle. It drives the bundle's own
+`twarok smoke --execute` in the scrubbed environment: one bounded generation
+directly and one through the gateway, exact-match output, owned-child cleanup,
+no listener left on loopback, and for a GPU backend the strict GPU-evidence
+gate (a bundle that silently fell back to the CPU fails):
+
+```
+python scripts/first_run_acceptance.py dist/<bundle>.zip --model path/to/small.gguf --execute-model
+python scripts/first_run_acceptance.py dist/<bundle>.zip --model path/to/small.gguf --execute-model --backend vulkan --device Vulkan0
+```
+
+The receipt carries `first_token_verified: true` only when every check held;
+nothing about the model but its size is recorded. Record model digest, target
+OS and build commit in the **private** engineering record, not in the public
+package. The receipt is fresh-machine evidence only when produced on one.
 
 Before publication, validate artifact provenance, all runtime libraries,
 full repository history privacy, dependency scanning, Windows and Linux

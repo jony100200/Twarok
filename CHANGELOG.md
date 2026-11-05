@@ -9,6 +9,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 - Windows: the DirectX adapter registry (`AdapterLuid`, `Description`, `DedicatedVideoMemory`) is joined to the WDDM `GPU Adapter Memory` counter on the LUID, which stays inside the module, and each engine device is matched to its OS adapter by name. Where the engine's free figure exceeds the OS's by more than 256 MiB the plan uses the OS figure; the engine's number stays in the JSON as `engine_free_mb`. Integrated GPUs, unmatched names and twin cards are left alone.
 - Why: with the agent server holding 19.2 GB of the Arc Pro B60 the engine still listed 23,613 MiB free; `doctor` now prints `5183 MiB usable` for that card and `run` plans from it instead of discovering the shortfall at allocation. Verified on the live machine (two cards and the iGPU); 100 library tests, formatting and strict Clippy pass.
 
+### First-token release gate from the bundle itself
+
+- `scripts/first_run_acceptance.py --model PATH --execute-model [--backend vulkan --device Vulkan0]` follows the model-free bootstrap with the bundle's own `twarok smoke --execute`: one generation directly and one through the gateway, exact match required, GPU evidence required for a GPU backend, owned child stopped. The receipt gains `first_token_verified` and a `first_token` step with the smoke summary; model-free runs are unchanged.
+- Why: the audit's last open item was that the release check only proved `--help` and `--version`. Verified live from the Vulkan bundle with a 0.8B model: PASS on the CPU (startup 7.7 s) and on the RTX 4060 Ti with measured GPU allocation (startup 1.8 s); receipts in `receipts/2026-11-04/`. 15 checker tests.
+
 ### The SYCL dense default now says what it trades
 
 - When `run` picks SYCL for a dense model and a Vulkan device also exists, the plan prints that SYCL output was not bit-stable across 256-token repeats on the Arc (measured 2026-11-04) and that `--backend vulkan` is the reproducible path. The default is unchanged: SYCL won the dense speed rows. The divergence bisect stays open until a free Arc window.
