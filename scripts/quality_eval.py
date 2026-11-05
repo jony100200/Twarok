@@ -207,6 +207,7 @@ def ask(server: str, model_id: str, settings: dict, prompt: dict, timeout: float
 def run(args: argparse.Namespace) -> int:
     data = load_prompt_set(args.prompt_set)
     rows = []
+    capture = args.capture.open("a", encoding="utf-8") if getattr(args, "capture", None) else None
     with args.out.open("a", encoding="utf-8") as out:
         for prompt in data["prompts"]:
             for run_index in range(1, args.runs + 1):
@@ -229,7 +230,20 @@ def run(args: argparse.Namespace) -> int:
                 }
                 rows.append(row)
                 out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                if capture is not None:
+                    # Full text for a private training-data store; receipts keep hashes only.
+                    capture.write(json.dumps({
+                        "schema": "twarok.quality_capture.v1", "label": args.label, "model_id": args.model_id,
+                        "set_version": data["version"], "id": prompt["id"], "category": prompt["category"],
+                        "run": run_index, "system": data["settings"]["system"], "prompt": prompt["prompt"],
+                        "response": content, "tool_calls": calls, "pass": ok, "note": note,
+                        "completion_tokens": usage.get("completion_tokens"), "latency_s": round(latency, 3),
+                        "timestamp_epoch_s": int(time.time()),
+                    }, ensure_ascii=False) + "\n")
+                    capture.flush()
                 print(f"{'PASS' if ok else 'FAIL'} {prompt['id']:10s} run {run_index} {latency:6.2f}s  {note}")
+    if capture is not None:
+        capture.close()
     print_summary(rows)
     return 0
 
@@ -319,6 +333,8 @@ def main() -> int:
     runner.add_argument("--out", type=Path, required=True, help="JSONL receipts (appended)")
     runner.add_argument("--runs", type=int, default=1)
     runner.add_argument("--timeout", type=float, default=300.0)
+    runner.add_argument("--capture", type=Path,
+                        help="also append the full prompt and response of every run to this private JSONL (not a receipt)")
     runner.add_argument("--exec-untrusted", action="store_true",
                         help="execute model-generated Python for code prompts (NOT sandboxed; isolated machine only)")
     comparer = sub.add_parser("compare", help="Compare two receipt files prompt by prompt")
