@@ -930,6 +930,8 @@ mod tests {
                 chunk_bytes: 4096,
                 workers: 1,
                 budget_bytes: 4096,
+                unbuffered: false,
+                volume_read_bytes: None,
             },
         )
         .unwrap();

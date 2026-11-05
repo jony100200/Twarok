@@ -116,6 +116,12 @@ enum Command {
         /// Evict the file from the OS page cache before probing (cold run).
         #[arg(long, visible_alias = "cold", default_value_t = false)]
         evict_page_cache: bool,
+        /// Windows: bypass the OS cache with FILE_FLAG_NO_BUFFERING, sector-aligned reads.
+        #[arg(long, default_value_t = false)]
+        unbuffered: bool,
+        /// Caller-measured volume Disk Read Bytes delta, reported as physical bytes.
+        #[arg(long)]
+        volume_read_bytes: Option<u64>,
     },
     /// Compare the same selected model through a direct local server and a separate gateway.
     /// This command sends actual inference requests; no server is started.
@@ -441,6 +447,8 @@ async fn dispatch(command: Command) -> Result<()> {
             budget_mib,
             execute,
             evict_page_cache,
+            unbuffered,
+            volume_read_bytes,
         } => {
             anyhow::ensure!(
                 execute,
@@ -473,6 +481,8 @@ async fn dispatch(command: Command) -> Result<()> {
                     chunk_bytes,
                     workers,
                     budget_bytes,
+                    unbuffered,
+                    volume_read_bytes,
                 },
             )?;
             println!("{}", serde_json::to_string_pretty(&report)?);
