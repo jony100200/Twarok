@@ -7,6 +7,7 @@ Twarok remains in **private development**. This is a concise record of verified 
 ### `doctor` and `run` plan from the OS's per-card VRAM figure, not the engine's
 
 - Windows: the DirectX adapter registry (`AdapterLuid`, `Description`, `DedicatedVideoMemory`) is joined to the WDDM `GPU Adapter Memory` counter on the LUID, which stays inside the module, and each engine device is matched to its OS adapter by name. Where the engine's free figure exceeds the OS's by more than 256 MiB the plan uses the OS figure; the engine's number stays in the JSON as `engine_free_mb`. Integrated GPUs, unmatched names and twin cards are left alone.
+- The launch preflight (`managed`, `smoke`, `run`) selects the device and runs its free-VRAM gate on the same corrected figure, so a card another process holds is not chosen by its stale engine number.
 - Why: with the agent server holding 19.2 GB of the Arc Pro B60 the engine still listed 23,613 MiB free; `doctor` now prints `5183 MiB usable` for that card and `run` plans from it instead of discovering the shortfall at allocation. Verified on the live machine (two cards and the iGPU); 100 library tests, formatting and strict Clippy pass.
 
 ### First-token release gate from the bundle itself
