@@ -1,6 +1,9 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 use twarok::{
     backend::{self, Backend},
     config::Config,
@@ -75,11 +78,28 @@ enum Command {
         #[arg(value_name = "MODEL.GGUF")]
         model: PathBuf,
     },
+    /// Header-only map of routed-expert tensors to file byte ranges. With
+    /// --layer and --expert it prints the exact bytes of one expert; nothing is read.
+    ExpertMap {
+        #[arg(value_name = "MODEL.GGUF")]
+        model: PathBuf,
+        #[arg(long, requires = "expert")]
+        layer: Option<u64>,
+        #[arg(long, requires = "layer")]
+        expert: Option<u64>,
+        /// up, gate or down; all three when omitted.
+        #[arg(long)]
+        kind: Option<String>,
+    },
     /// Model-free, bounded buffered file-read calibration for the future expert store.
     /// Does not load model weights into an inference engine or touch any server.
     IoProbe {
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
+        /// Read the exact bytes of these experts (LAYER:EXPERT, repeatable; up,
+        /// gate and down) instead of --offset-mib/--read-mib. FILE must be a GGUF.
+        #[arg(long, value_name = "LAYER:EXPERT", conflicts_with_all = ["offset_mib", "read_mib"])]
+        expert: Vec<String>,
         #[arg(long, default_value_t = 0)]
         offset_mib: u64,
         #[arg(long, default_value_t = 64)]
@@ -374,8 +394,36 @@ async fn main() -> Result<()> {
         Command::Inspect { model } => {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);
         }
+        Command::ExpertMap {
+            model,
+            layer,
+            expert,
+            kind,
+        } => {
+            let index = gguf::expert_index(&model)?;
+            let mut report = index.to_json();
+            if let (Some(layer), Some(expert)) = (layer, expert) {
+                let kinds = match kind.as_deref() {
+                    None => gguf::ExpertKind::ALL.to_vec(),
+                    Some(text) => vec![gguf::ExpertKind::parse(text)
+                        .ok_or_else(|| anyhow::anyhow!("--kind must be up, gate or down"))?],
+                };
+                let mut ranges = serde_json::Map::new();
+                for kind in kinds {
+                    let range = index.expert_range(layer, kind, expert)?;
+                    ranges.insert(
+                        kind.name().to_string(),
+                        serde_json::json!({"offset": range.offset, "bytes": range.bytes}),
+                    );
+                }
+                report["selected"] =
+                    serde_json::json!({"layer": layer, "expert": expert, "ranges": ranges});
+            }
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::IoProbe {
             file,
+            expert,
             offset_mib,
             read_mib,
             chunk_kib,
@@ -387,12 +435,17 @@ async fn main() -> Result<()> {
                 execute,
                 "I/O probe reads file bytes; pass --execute explicitly"
             );
-            let offset = offset_mib
-                .checked_mul(1024 * 1024)
-                .ok_or_else(|| anyhow::anyhow!("offset overflow"))?;
-            let bytes = read_mib
-                .checked_mul(1024 * 1024)
-                .ok_or_else(|| anyhow::anyhow!("read length overflow"))?;
+            let spans = if expert.is_empty() {
+                let offset = offset_mib
+                    .checked_mul(1024 * 1024)
+                    .ok_or_else(|| anyhow::anyhow!("offset overflow"))?;
+                let bytes = read_mib
+                    .checked_mul(1024 * 1024)
+                    .ok_or_else(|| anyhow::anyhow!("read length overflow"))?;
+                vec![twarok::expert_io::ReadSpan { offset, bytes }]
+            } else {
+                expert_spans(&file, &expert)?
+            };
             let chunk_bytes = chunk_kib
                 .checked_mul(1024)
                 .ok_or_else(|| anyhow::anyhow!("chunk overflow"))?;
@@ -401,7 +454,7 @@ async fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("budget overflow"))?;
             let report = twarok::expert_io::probe(
                 &file,
-                &[twarok::expert_io::ReadSpan { offset, bytes }],
+                &spans,
                 twarok::expert_io::IoConfig {
                     chunk_bytes,
                     workers,
@@ -663,4 +716,32 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Resolve `LAYER:EXPERT` selectors to the up, gate and down byte ranges of
+/// each expert from the GGUF headers. Nothing is read here.
+fn expert_spans(model: &Path, selectors: &[String]) -> Result<Vec<twarok::expert_io::ReadSpan>> {
+    let index = gguf::expert_index(model)?;
+    let mut spans = Vec::with_capacity(selectors.len() * 3);
+    for selector in selectors {
+        let (layer, expert) = selector
+            .split_once(':')
+            .and_then(|(l, e)| Some((l.parse::<u64>().ok()?, e.parse::<u64>().ok()?)))
+            .ok_or_else(|| anyhow::anyhow!("--expert takes LAYER:EXPERT, got {selector:?}"))?;
+        for kind in gguf::ExpertKind::ALL {
+            if index.tensor(layer, kind).is_none() {
+                continue;
+            }
+            let range = index.expert_range(layer, kind, expert)?;
+            spans.push(twarok::expert_io::ReadSpan {
+                offset: range.offset,
+                bytes: range.bytes,
+            });
+        }
+    }
+    anyhow::ensure!(
+        !spans.is_empty(),
+        "no routed-expert tensors matched the selectors"
+    );
+    Ok(spans)
 }
