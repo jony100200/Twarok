@@ -13,6 +13,7 @@ Windows first · Intel Arc, NVIDIA and plain CPU · OpenAI-compatible API · eve
 <p>
   <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="#speed">Speed</a> ·
+  <a href="#linux-cpu-and-what-is-not-there-yet">Linux</a> ·
   <a href="#why-twarok">Why Twarok</a> ·
   <a href="#hardware">Hardware</a> ·
   <a href="#quality">Quality</a> ·
@@ -47,6 +48,7 @@ curl.exe http://127.0.0.1:8098/v1/chat/completions -H "Content-Type: application
 | --- | --- | --- |
 | `twarok-<version>-windows-x86_64-vulkan.zip` | Intel Arc, NVIDIA, AMD through the Vulkan driver you already have | `twarok.exe`, `llama-server.exe`, engine libraries (21 MB) |
 | `twarok-<version>-windows-x86_64-sycl.zip` | Intel Arc through Level Zero; fastest for dense models and speculative decoding | the same plus the fifteen oneAPI 2026.1 runtime libraries it needs (150 MB, nothing to install) |
+| `twarok-<version>-linux-x86_64.zip` | Linux x86_64 CPU-only host | `twarok`, `llama-server`, 20 native CPU engine libraries (25.5 MB) |
 
 Both bundles were extracted to an empty folder and run with nothing but `System32` on `PATH`. If `doctor` says `FAIL`, the line beside it says what to change. Building from source is in the [reference](docs/REFERENCE.md#quick-start).
 
@@ -97,6 +99,29 @@ Read it the same way as the speed table. The IQ4_XS expert cut keeps the full ag
 | plus native MTP speculative decoding | **133 to 153 tok/s** |
 
 Speculation on this card is a speed story, not a parity story: one run in three produced a different 256-token continuation with or without it, because the SYCL backend is not bit-stable at that length. The quality set below is how that gets judged.
+
+## Linux (CPU, and what is not there yet)
+
+The Linux build is CPU-only today (`twarok-<version>-linux-x86_64.zip`, 25.5 MB, containing `twarok`, `llama-server` and 20 native CPU engine libraries). It unpacks offline with executable permissions intact:
+
+```bash
+unzip twarok-0.1.0-linux-x86_64.zip
+./bin/twarok doctor --model path/to/model.gguf
+./bin/twarok run path/to/model.gguf
+```
+
+**Measured on a 4-core CPU host (24 GB RAM, Ubuntu 24.04, no GPU), 2026-11-05:**
+
+- **Model**: Ornith-1.5-35B-A3B IQ2_S / Q6_K (12.9 GB GGUF, 256 experts, 8 active).
+- **Speed**: **5.0 tok/s** decode on 4 physical CPU threads (`-t 4`); 3.2 tok/s sustained over a long agent run.
+- **First-token latency**: 1.84 s in the managed first-token gate (Qwen 0.5B control); 1.8 to 2.2 s warm on the 35B MoE.
+- **RAM footprint**: 14.8 GB allocated for the 12.9 GB file, leaving > 8 GB free headroom on a 24 GB host.
+
+**What is not there yet on Linux:**
+
+1. **GPU acceleration archives**: No Vulkan or SYCL packages are distributed for Linux yet. The bundled engine uses `libggml-cpu.so`.
+2. **GPU memory counters**: Host GPU enumeration on Linux reads sysfs DRM cards (`/sys/class/drm/card*/device`) and `vulkaninfo` when present, but does not read live per-process VRAM allocations or operating-system counters like the Windows DXGI/D3D12 monitor.
+3. **MoE GPU cache**: Because inference runs on CPU on Linux today, the GPU expert cache is disabled and all active expert layers execute in system RAM.
 
 ## Why Twarok
 
