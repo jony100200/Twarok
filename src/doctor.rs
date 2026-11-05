@@ -282,20 +282,29 @@ pub async fn run(options: DoctorOptions) -> Result<Report> {
         .collect();
     match (&os_adapters, &os_used) {
         (Ok(adapters), Ok(list)) if !adapters.is_empty() => {
-            let shown: Vec<String> = adapters
-                .iter()
-                .map(|a| format!("{} MiB of {} MiB on {}", a.used_mib, a.total_mib, a.name))
-                .collect();
-            report.note(format!("OS dedicated VRAM in use: {}", shown.join("; ")));
-            // Names that match no OS adapter fall back to the aggregate check.
-            if !mapped {
-                if let Some(gap) = stale_vram_mib(&pairs, list) {
-                    report.say(
-                        Verdict::Warn,
-                        "gpu",
-                        format!("the engine's free-VRAM figure does not reflect at least {gap} MiB another process holds; a plan computed from it can be too optimistic and the native allocation is the final check"),
-                    );
+            let has_accounting = adapters.iter().any(|a| a.total_mib > 0);
+            if has_accounting {
+                let shown: Vec<String> = adapters
+                    .iter()
+                    .map(|a| format!("{} MiB of {} MiB on {}", a.used_mib, a.total_mib, a.name))
+                    .collect();
+                report.note(format!("OS dedicated VRAM in use: {}", shown.join("; ")));
+                // Names that match no OS adapter fall back to the aggregate check.
+                if !mapped {
+                    if let Some(gap) = stale_vram_mib(&pairs, list) {
+                        report.say(
+                            Verdict::Warn,
+                            "gpu",
+                            format!("the engine's free-VRAM figure does not reflect at least {gap} MiB another process holds; a plan computed from it can be too optimistic and the native allocation is the final check"),
+                        );
+                    }
                 }
+            } else {
+                let names: Vec<&str> = adapters.iter().map(|a| a.name.as_str()).collect();
+                report.note(format!(
+                    "OS devices: {} (dedicated VRAM counters unavailable on Linux)",
+                    names.join(", ")
+                ));
             }
         }
         (Ok(_), _) => {}

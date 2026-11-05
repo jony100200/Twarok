@@ -38,7 +38,55 @@ pub fn os_adapters() -> Result<Vec<OsAdapter>> {
 
 #[cfg(not(windows))]
 pub fn os_adapters() -> Result<Vec<OsAdapter>> {
-    bail!("OS VRAM accounting is read from Windows adapter counters only")
+    let mut adapters = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("card") && !name.contains('-') {
+                let uevent = entry.path().join("device/uevent");
+                let driver = std::fs::read_to_string(uevent)
+                    .ok()
+                    .and_then(|s| {
+                        s.lines()
+                            .find(|l| l.starts_with("DRIVER="))
+                            .map(|l| l.trim_start_matches("DRIVER=").to_string())
+                    })
+                    .unwrap_or_else(|| "drm".to_string());
+                adapters.push(OsAdapter {
+                    name: format!("{driver} ({name})"),
+                    total_mib: 0,
+                    used_mib: 0,
+                });
+            }
+        }
+    }
+    if adapters.is_empty() {
+        if let Ok(output) = std::process::Command::new("vulkaninfo")
+            .arg("--summary")
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("deviceName") {
+                        if let Some((_, dev_name)) = trimmed.split_once('=') {
+                            adapters.push(OsAdapter {
+                                name: dev_name.trim().to_string(),
+                                total_mib: 0,
+                                used_mib: 0,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if adapters.is_empty() {
+        bail!("unavailable on Linux")
+    } else {
+        Ok(adapters)
+    }
 }
 
 /// Engine device names and OS adapter descriptions differ in trademark marks
