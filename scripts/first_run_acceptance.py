@@ -175,6 +175,13 @@ def bootstrap(
             # missing files and unmatched hashes before this extraction.
             with zipfile.ZipFile(bundle) as archive:
                 archive.extractall(stage)
+                if os.name != "nt":
+                    for info in archive.infolist():
+                        mode = (info.external_attr >> 16) & 0o777
+                        if mode & 0o111:
+                            target_file = stage / info.filename
+                            if target_file.is_file():
+                                target_file.chmod(target_file.stat().st_mode | mode)
             bin_dir = stage / "bin"
             suffix = ".exe" if target.startswith("windows") else ""
             commands = [
