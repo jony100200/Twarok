@@ -265,6 +265,7 @@ fn configure_child_command(command: &mut Command) {
         .kill_on_drop(true);
     #[cfg(unix)]
     {
+        command.process_group(0);
         unsafe {
             command.pre_exec(|| {
                 if prctl(1, 9, 0, 0, 0) != 0 {
