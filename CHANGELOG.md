@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Setu-connected Linux checkout preflight (R3E8)
+
+- Confirmed real Linux worker connectivity and read-only Git access. A Windows linked worktree was not Git-portable to Linux; a separate LF checkout with its own Git metadata passed clean status on both systems. Added the minimal reusable checkout procedure rather than another build wrapper.
+- The Linux worker's trusted-command policy blocked Cargo build checks, so **no Linux binary or model-free startup has been verified**. Native Linux build, dependencies and first-token inference remain open.
+
 ### Strict first-token engine-variant binding (R3E7)
 
 - Reject CPU first-token acceptance against a non-CPU release ZIP before executing any bundled program; the existing GPU mismatch rejection remains in place. A new Rust fake-program regression test verifies fail-closed status and model-path redaction. Real inference and clean-machine acceptance remain open.
