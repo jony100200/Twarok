@@ -78,6 +78,15 @@ runtime imports. These are **not** bundled by the Rust ZIP packager. The
 matching Visual C++ runtime must be present on the destination system; only
 a real fresh-machine acceptance can close that dependency gate.
 
+Run `twarok release-pe-imports <release.zip>` to inspect the **direct PE
+import tables** of every x86-64 executable and DLL in an integrity-verified
+Windows archive, without executing or loading any binary. The R3E12 CPU ZIP
+inventory found seven bundled native DLLs and four **external** vendor runtime
+imports: `msvcp140.dll`, `vcomp140.dll`, `vcruntime140.dll`, and
+`vcruntime140_1.dll`. All four were present in System32 on the development
+machine. The report is `INVENTORY_ONLY`: it does not certify versions,
+transitive OS dependencies, delay-load imports, or any clean-machine runtime.
+
 ## Create and verify an offline candidate
 
 Pass the actual build paths; the following Windows command is illustrative.

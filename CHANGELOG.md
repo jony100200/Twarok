@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Static Windows runtime dependency inventory (R3E12)
+
+- Added Rust `release-pe-imports` to inspect x86-64 PE DLL imports from a hash-verified release ZIP with no execution or new dependencies. The existing CPU bundle imports four external MSVC/OpenMP runtime DLLs, all observed on the development PC. This does not substitute for clean-machine or transitive dependency acceptance.
+
 ### Real Windows CPU release-bundle first-token acceptance (R3E11)
 
 - An explicitly selected small GGUF was loaded and tested by the verified Windows AVX2 CPU ZIP's own native engine and Rust smoke runner. The strict first-token gate passed matching and correct direct/gateway arithmetic responses, confirmed owned process cleanup, and reported `first_token_verified: true`. The pre-existing model service stayed healthy.

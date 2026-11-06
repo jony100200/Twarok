@@ -118,6 +118,8 @@ enum Command {
     },
     /// Validate offline release ZIP hashes, manifest, runtime allowlist and archive safety.
     ReleaseVerify { archive: PathBuf },
+    /// Inventory direct Windows DLL imports from an integrity-verified release ZIP without running binaries.
+    ReleasePeImports { archive: PathBuf },
     /// Verify a bundled release; loads a model only with --model and --execute-model.
     ReleaseFirstRun {
         archive: PathBuf,
@@ -639,6 +641,12 @@ async fn dispatch(command: Command) -> Result<()> {
             if require_complete && report["source_parity"] != "PASS" {
                 anyhow::bail!("native source parity incomplete");
             }
+        }
+        Command::ReleasePeImports { archive } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&twarok::windows_imports::audit_release(&archive)?)?
+            );
         }
         Command::RepositoryPrivacy { root, history } => {
             let mut findings = twarok::repository_privacy::verify(&root)?;
