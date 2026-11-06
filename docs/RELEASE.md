@@ -98,8 +98,20 @@ On a fresh Windows/Linux machine, first verify `twarok --help` and
 `llama-server --version` without loading a model:
 
 ```
-python scripts/first_run_acceptance.py dist/twarok-<version>-<platform>-<variant>.zip
+cargo run --locked -- release-first-run dist/twarok-<version>-<platform>-<variant>.zip
 ```
+
+The Rust command reuses the release ZIP verifier, extracts only verified regular
+members into a disposable private directory, scrubs inherited environment
+variables, and runs two bounded subprocesses. It records a model-free JSON
+receipt, fails on an empty/nonzero/timeout result, and cleans temporary files.
+Use it only for a bundle whose origin you trust: internal SHA-256 manifests
+alone are not signed build provenance. It performs no model inference.
+
+The existing Python first-token wrapper remains available while its optional
+model/GPU gate is audited for complete Rust parity. The authoritative real-model
+check is the Rust `twarok smoke --execute` command, which requires an explicitly
+selected model and engine. Do not invoke that gate in the default release CI.
 
 Then, with a deliberately selected small owned GGUF and sufficient memory, run
 the first-token gate from the same extracted bundle. It drives the bundle's own

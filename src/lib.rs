@@ -14,6 +14,7 @@ pub mod native_recover;
 pub mod probe;
 pub mod proxy;
 pub mod release_bundle;
+pub mod release_first_run;
 pub mod repository_privacy;
 pub mod routing_trace;
 pub mod run;
