@@ -150,6 +150,66 @@ fn main() {
 }
 "###;
 
+// The mock claims success at the process level but sends untrustworthy smoke
+// output. Every case must fail closed without publishing the child output.
+const ADVERSARIAL_SMOKE_HOST: &str = r###"
+use std::{env, path::Path};
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--help") => println!("mock host help"),
+        Some("smoke") => {
+            if !args.iter().any(|s| s == "--execute") {
+                std::process::exit(5);
+            }
+            let i = args.iter().position(|s| s == "--model").unwrap();
+            let model = Path::new(&args[i + 1]);
+            let bytes = std::fs::metadata(model).unwrap().len();
+            match model.file_name().unwrap().to_str().unwrap() {
+                "wrong-answer.gguf" => println!(r#"{{"schema":"twarok.managed_smoke.v1","workload":"arithmetic","backend_kind":"cpu","model_bytes":{},"startup_ms":5.0,"all_output_pairs_match":true,"arithmetic_fixture":{{"all_correct":false}},"native_process_stopped":true,"secret":"PRIVATE_MODEL_OUTPUT"}}"#, bytes),
+                "invalid-json.gguf" => println!("{{ PRIVATE_MODEL_OUTPUT not JSON"),
+                "oversized.gguf" => println!("{}PRIVATE_MODEL_OUTPUT", "X".repeat(1024 * 1024)),
+                _ => std::process::exit(8),
+            }
+        }
+        _ => std::process::exit(9),
+    }
+}
+"###;
+
+#[test]
+fn first_token_cli_rejects_deceptive_smoke_output_without_leaking_it() {
+    let (root, archive) = fixture_with_host(GOOD_SERVER, Some(ADVERSARIAL_SMOKE_HOST));
+    for (name, expected_error) in [
+        ("wrong-answer.gguf", "correct"),
+        ("invalid-json.gguf", "valid bounded JSON"),
+        ("oversized.gguf", "output too large"),
+    ] {
+        let model = root.0.join(name);
+        fs::write(&model, vec![17_u8; 8192]).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
+            .arg("release-first-run")
+            .arg(&archive)
+            .arg("--model")
+            .arg(&model)
+            .arg("--execute-model")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{name} must fail closed");
+        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipt["verdict"], "FAIL", "{name}");
+        assert_eq!(receipt["first_token_verified"], false, "{name}");
+        assert_eq!(receipt["steps"][2]["step"], "first_token", "{name}");
+        assert_eq!(receipt["steps"][2]["status"], "FAIL", "{name}");
+        assert!(
+            receipt["error"].as_str().unwrap().contains(expected_error),
+            "unexpected {name} error: {receipt}"
+        );
+        assert!(!receipt.to_string().contains("PRIVATE_MODEL_OUTPUT"));
+        assert!(!receipt.to_string().contains(name));
+    }
+}
+
 #[test]
 fn explicit_first_token_cli_accepts_only_strict_redacted_owned_smoke() {
     let (root, archive) = fixture_with_host(GOOD_SERVER, Some(MOCK_SMOKE_HOST));
