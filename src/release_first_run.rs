@@ -190,6 +190,96 @@ struct ProcessResult {
     stdout: String,
     stderr: String,
 }
+
+/// Owns an entire bootstrap subprocess tree, not just its root PID.
+/// Windows: suspended-create Job Object assignment before the first instruction.
+/// Unix: spawn-time isolated process group and group-wide SIGKILL.
+/// This guard never adopts or stops an unrelated process.
+struct OwnedChild {
+    child: std::process::Child,
+    #[cfg(windows)]
+    job: Option<subc_jobobject::JobObject>,
+    #[cfg(unix)]
+    pgid: i32,
+    stopped: bool,
+}
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+impl OwnedChild {
+    fn spawn(mut command: Command) -> Result<Self> {
+        #[cfg(windows)]
+        {
+            // Job membership must precede all child execution. A post-spawn
+            // AssignProcessToJobObject has a real grandchild-escape race.
+            let contained = subc_jobobject::spawn_contained(&mut command)
+                .context("cannot contain bootstrap process in a Windows Job Object")?;
+            Ok(Self {
+                child: contained.child,
+                job: Some(contained.job),
+                stopped: false,
+            })
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+            let child = command
+                .spawn()
+                .context("cannot launch isolated bootstrap process group")?;
+            let pgid = i32::try_from(child.id()).context("bootstrap child PID overflow")?;
+            ensure!(pgid > 1, "invalid bootstrap process group");
+            Ok(Self {
+                child,
+                pgid,
+                stopped: false,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = command;
+            bail!("owned bootstrap process containment unsupported on this platform")
+        }
+    }
+
+    fn stop_tree(&mut self) -> Result<()> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        #[cfg(windows)]
+        {
+            // KILL_ON_JOB_CLOSE terminates job members, including grandchildren.
+            // The owned child is then always reaped via wait().
+            drop(self.job.take());
+        }
+        #[cfg(unix)]
+        {
+            // The group is created by CommandExt::process_group(0), never by
+            // adopting another process. ESRCH means all members already exited.
+            let result = unsafe { kill(-self.pgid, 9) };
+            if result != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(3) {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    return Err(error).context("cannot terminate bootstrap process group");
+                }
+            }
+        }
+        let _ = self.child.kill();
+        self.child
+            .wait()
+            .context("cannot reap owned bootstrap child")?;
+        Ok(())
+    }
+}
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let _ = self.stop_tree();
+    }
+}
 fn isolated_command(
     executable: &Path,
     argument: &str,
@@ -242,36 +332,35 @@ fn run_executable(
 ) -> Result<ProcessResult> {
     let mut command = isolated_command(exe, arg, root, bin, platform)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .context("bootstrap executable cannot start")?;
-    let stdout = child.stdout.take().context("missing stdout")?;
-    let stderr = child.stderr.take().context("missing stderr")?;
+    let mut owner = OwnedChild::spawn(command)
+        .context("bootstrap executable could not start with process-tree containment")?;
+    let stdout = owner.child.stdout.take().context("missing stdout")?;
+    let stderr = owner.child.stderr.take().context("missing stderr")?;
     let stdout_reader = thread::spawn(move || capture(stdout));
     let stderr_reader = thread::spawn(move || capture(stderr));
     let started = Instant::now();
     let status = loop {
-        match child.try_wait() {
+        match owner.child.try_wait() {
             Ok(Some(s)) => break Ok(s),
             Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
                 break Err(anyhow::anyhow!("bootstrap child exceeded timeout"));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
                 break Err(e.into());
             }
         }
     };
+    // Shut down the whole owned group BEFORE joining pipes: a grandchild may
+    // inherit stdout/stderr and otherwise keep a reader blocked indefinitely.
+    let stopped = owner.stop_tree();
     let stdout = stdout_reader
         .join()
         .map_err(|_| anyhow::anyhow!("stdout reader panicked"))??;
     let stderr = stderr_reader
         .join()
         .map_err(|_| anyhow::anyhow!("stderr reader panicked"))??;
+    stopped?;
     let status = status?;
     ensure!(
         !stdout.excessive && !stderr.excessive,
@@ -392,11 +481,135 @@ where
     report["elapsed_seconds"] = json!(seconds(began));
     report
 }
+/// Strict path-free validation for the existing Rust smoke --execute output.
+/// The release wrapper must use this on its owned smoke subprocess stdout.
+/// Validating arbitrary JSON alone cannot establish model/GPU provenance.
+pub fn validate_first_token_smoke(
+    smoke: &Value,
+    backend: &str,
+    expected_model_bytes: u64,
+) -> Result<Value> {
+    ensure!(
+        matches!(backend, "cpu" | "vulkan" | "sycl" | "cuda"),
+        "release gate backend must be cpu, vulkan, sycl or cuda"
+    );
+    ensure!(expected_model_bytes > 0, "release model must not be empty");
+    ensure!(
+        smoke["schema"] == "twarok.managed_smoke.v1",
+        "first-token receipt has an unexpected schema"
+    );
+    ensure!(smoke["backend_kind"] == backend, "smoke backend mismatch");
+    ensure!(
+        smoke["model_bytes"].as_u64() == Some(expected_model_bytes),
+        "smoke model size does not match the selected file"
+    );
+    ensure!(
+        smoke["startup_ms"]
+            .as_f64()
+            .is_some_and(|ms| ms.is_finite() && ms > 0.0),
+        "smoke startup duration absent or invalid"
+    );
+    ensure!(
+        smoke["native_process_stopped"] == true,
+        "smoke native process cleanup was not confirmed"
+    );
+    // Reuse Twarok's canonical direct/gateway arithmetic correctness contract:
+    // matching two wrong answers is not a first-token acceptance.
+    crate::acceptance::enforce_correctness(smoke)?;
+    let offload = smoke["native_gpu_offload"]["positive_gpu_offload_reported"] == true;
+    let allocation = smoke["gpu_process_memory"]["positive_gpu_allocation_measured"] == true;
+    if backend != "cpu" {
+        ensure!(
+            offload || allocation,
+            "first-token smoke has no positive GPU evidence"
+        );
+    }
+    Ok(json!({
+        "schema":"twarok.managed_smoke.v1",
+        "backend_kind":backend,
+        "model_bytes":expected_model_bytes,
+        "startup_ms":smoke["startup_ms"],
+        "all_output_pairs_match":true,
+        "arithmetic_fixture_correct":true,
+        "positive_gpu_offload_reported":offload,
+        "positive_gpu_allocation_measured":allocation,
+        "native_process_stopped":true,
+        "note":"Strict structural acceptance of an owned smoke receipt; model execution and GPU provenance require the owned runner."
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::release_bundle::BuildRequest;
     use std::process::Command;
+
+    fn successful_smoke() -> Value {
+        json!({
+            "schema":"twarok.managed_smoke.v1",
+            "workload":"arithmetic",
+            "backend_kind":"cpu",
+            "model_bytes":8192,
+            "startup_ms":15.0,
+            "all_output_pairs_match":true,
+            "arithmetic_fixture":{"all_correct":true},
+            "native_process_stopped":true,
+            "native_gpu_offload":{"positive_gpu_offload_reported":false},
+            "gpu_process_memory":{"positive_gpu_allocation_measured":false},
+            "model_path":"SHOULD_NEVER_LEAK",
+            "samples":[{"content":"SHOULD_NEVER_LEAK"}]
+        })
+    }
+
+    #[test]
+    fn accepted_cpu_smoke_summary_is_strict_and_redacted() {
+        let smoke = successful_smoke();
+        let result = validate_first_token_smoke(&smoke, "cpu", 8192).unwrap();
+        assert_eq!(result["all_output_pairs_match"], true);
+        assert_eq!(result["arithmetic_fixture_correct"], true);
+        assert_eq!(result["native_process_stopped"], true);
+        assert!(!result.to_string().contains("SHOULD_NEVER_LEAK"));
+    }
+
+    #[test]
+    fn gpu_acceptance_needs_positive_observed_evidence() {
+        let mut smoke = successful_smoke();
+        smoke["backend_kind"] = json!("sycl");
+        assert!(validate_first_token_smoke(&smoke, "sycl", 8192).is_err());
+        smoke["native_gpu_offload"]["positive_gpu_offload_reported"] = json!(true);
+        assert!(validate_first_token_smoke(&smoke, "sycl", 8192).is_ok());
+        smoke["native_gpu_offload"]["positive_gpu_offload_reported"] = json!(false);
+        smoke["gpu_process_memory"]["positive_gpu_allocation_measured"] = json!(true);
+        assert!(validate_first_token_smoke(&smoke, "sycl", 8192).is_ok());
+    }
+
+    #[test]
+    fn first_token_rejects_mismatch_wrong_answer_and_unstopped_server() {
+        let mut smoke = successful_smoke();
+        smoke["all_output_pairs_match"] = json!(false);
+        assert!(validate_first_token_smoke(&smoke, "cpu", 8192).is_err());
+        smoke["all_output_pairs_match"] = json!(true);
+        smoke["arithmetic_fixture"]["all_correct"] = json!(false);
+        assert!(validate_first_token_smoke(&smoke, "cpu", 8192).is_err());
+        smoke["arithmetic_fixture"]["all_correct"] = json!(true);
+        smoke["native_process_stopped"] = json!(false);
+        assert!(validate_first_token_smoke(&smoke, "cpu", 8192).is_err());
+    }
+
+    #[test]
+    fn first_token_rejects_forged_schema_backend_model_size_and_timing() {
+        let mut smoke = successful_smoke();
+        assert!(validate_first_token_smoke(&smoke, "cpu", 9000).is_err());
+        assert!(validate_first_token_smoke(&smoke, "cuda", 8192).is_err());
+        assert!(validate_first_token_smoke(&smoke, "auto", 8192).is_err());
+        smoke["schema"] = json!("not_a_managed_smoke");
+        assert!(validate_first_token_smoke(&smoke, "cpu", 8192).is_err());
+        smoke["schema"] = json!("twarok.managed_smoke.v1");
+        smoke["startup_ms"] = json!(-1.0);
+        assert!(validate_first_token_smoke(&smoke, "cpu", 8192).is_err());
+        smoke["startup_ms"] = json!(null);
+        assert!(validate_first_token_smoke(&smoke, "cpu", 8192).is_err());
+    }
 
     fn fixture(label: &str) -> (PathBuf, PathBuf) {
         let root = env::temp_dir().join(format!("twarok-firstrun-{label}-{}", std::process::id()));

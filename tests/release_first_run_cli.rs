@@ -173,6 +173,91 @@ fn main(){
     );
 }
 #[test]
+fn first_run_cleans_inherited_grandchild_pipes() {
+    // The fake engine returns from --version but leaves a descendant with its
+    // inherited stdout/stderr handles open. A single-PID kill cannot end the
+    // reader threads; whole-tree containment must make this finish promptly.
+    let grandchild = r#"
+use std::{process::{Command,Stdio},time::Duration};
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--hold") => std::thread::sleep(Duration::from_secs(10)),
+        Some("--version") => {
+            let _child = Command::new(std::env::current_exe().unwrap())
+                .arg("--hold")
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn().unwrap();
+            println!("mock server spawned an owned descendant");
+        }
+        _ => std::process::exit(2),
+    }
+}
+"#;
+    let (_root, archive) = fixture(grandchild);
+    let start = Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
+        .arg("release-first-run")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "contained bootstrap failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["verdict"], "PASS");
+    assert_eq!(receipt["steps"][1]["status"], "PASS");
+    assert!(
+        start.elapsed().as_secs() < 7,
+        "grandchild held bootstrap pipes open after parent exited"
+    );
+}
+
+#[test]
+fn first_run_timeout_terminates_parent_and_descendant() {
+    // Both generations inherit stdout/stderr. Timeout must kill the whole Job
+    // or process group *before* the capture readers join.
+    let spawning_timeout = r#"
+use std::{process::{Command,Stdio},time::Duration};
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--hold") => std::thread::sleep(Duration::from_secs(12)),
+        Some("--version") => {
+            let _child=Command::new(std::env::current_exe().unwrap())
+                .arg("--hold")
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn().unwrap();
+            println!("spawned owned descendant");
+            std::thread::sleep(Duration::from_secs(12));
+        }
+        _ => std::process::exit(2),
+    }
+}
+"#;
+    let (_root, archive) = fixture(spawning_timeout);
+    let started = Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
+        .arg("release-first-run")
+        .arg(&archive)
+        .args(["--timeout-seconds", "1"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["verdict"], "FAIL");
+    assert_eq!(receipt["steps"][1]["step"], "engine_version");
+    assert_eq!(receipt["steps"][1]["status"], "FAIL");
+    assert!(receipt["error"].as_str().unwrap().contains("timeout"));
+    assert!(
+        started.elapsed().as_secs() < 7,
+        "timed-out process descendants kept output pipes open"
+    );
+}
+
+#[test]
 fn first_run_cli_rejects_tampering_before_running_a_binary() {
     let (_root, archive) = fixture(GOOD_SERVER);
     fs::write(&archive, b"not a valid ZIP").unwrap();
