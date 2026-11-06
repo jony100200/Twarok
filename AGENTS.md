@@ -2,6 +2,13 @@
 
 Twarok is a standalone Rust (edition 2021) inference-host and transport crate. Keep its dependencies independent of Kolpona, Ongon and Kathamo.
 
+## Rust-only development requirement
+
+- Implement all new Twarok-owned features, prototypes intended for integration, data-processing tools, cache-policy experiments, diagnostics, tests and benchmarks in **Rust**. Use Cargo and Rust test/benchmark binaries rather than adding Python, JavaScript or other-language implementations.
+- Existing non-Rust research scripts are reference material only. When a technique is useful, port the smallest validated functionality into the existing Rust modules instead of duplicating or extending another implementation.
+- Preserve the pinned C/C++ llama.cpp-compatible inference backend as an existing compatibility boundary until a working Rust replacement passes numerical, performance and hardware acceptance. Do not describe Twarok as a fully Rust-native inference engine before that is true.
+- Cargo commands/configuration may orchestrate builds and verification, but do not introduce new Python or shell-script toolchains as dependencies for these capabilities.
+
 ## Engineering boundaries
 
 - Keep serving, request admission, cancellation, backend preflight and bounded diagnostics in Twarok.
