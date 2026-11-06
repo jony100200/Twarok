@@ -3,13 +3,17 @@
 //! public-guide pattern checks without adding Rust dependencies.
 //!
 //! The tool prints only rule identifiers, never offending file contents.
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
+use regex::bytes::Regex;
+use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
+    sync::OnceLock,
+    thread,
 };
 
 const PRIVATE_NAMES: &[&str] = &[
@@ -318,9 +322,227 @@ pub fn verify_history_paths(root: &Path) -> Result<Vec<String>> {
     Ok(flagged.into_iter().collect())
 }
 
+/// High-confidence signatures only. No match text or surrounding context is
+/// ever returned. This does not certify the absence of other credential types.
+fn secret_rules() -> &'static [(&'static str, Regex)] {
+    static RULES: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        [
+            (
+                "private_key_pem",
+                r"-----BEGIN (?:OPENSSH |RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----",
+            ),
+            ("github_classic_token", r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
+            (
+                "github_fine_grained_token",
+                r"\bgithub_pat_[A-Za-z0-9_]{40,}\b",
+            ),
+            ("aws_access_key_id", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+            ("google_api_key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
+            ("openai_api_key", r"\bsk-(?:proj-)?[A-Za-z0-9_-]{25,}\b"),
+            ("slack_token", r"\bxox[baprs]-[0-9A-Za-z-]{20,}\b"),
+            (
+                "database_url_with_password",
+                r"(?i)\b(?:mongodb|postgres(?:ql)?|mysql|redis)://[^\s:/@]{1,60}:[^\s@]{8,}@",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, expression)| {
+            (
+                name,
+                Regex::new(expression).expect("static secret detector"),
+            )
+        })
+        .collect()
+    })
+}
+
+fn secret_rule_matches(payload: &[u8]) -> BTreeSet<&'static str> {
+    secret_rules()
+        .iter()
+        .filter_map(|(name, regex)| regex.is_match(payload).then_some(*name))
+        .collect()
+}
+
+/// One audited upstream TypeScript documentation blob contains a literal
+/// example DB URL with the username and password placeholder. The exception
+/// is tied to that exact immutable Git blob *and* that single exact match;
+/// it does not exempt any other secret shape in the same blob.
+fn audited_vendor_placeholder(oid: &str, payload: &[u8]) -> bool {
+    const VENDOR_BLOB: &str = "b3b1c24835921d0a579149905366e8e579da0c73";
+    if oid != VENDOR_BLOB {
+        return false;
+    }
+    let expected = [b"postgresql://".as_slice(), b"user:", b"password@"].concat();
+    let Some((_, regex)) = secret_rules()
+        .iter()
+        .find(|(name, _)| *name == "database_url_with_password")
+    else {
+        return false;
+    };
+    let mut matches = regex.find_iter(payload);
+    matches
+        .next()
+        .is_some_and(|found| found.as_bytes().eq_ignore_ascii_case(&expected))
+        && matches.next().is_none()
+}
+
+/// Scan actual blob CONTENTS reachable from all refs, including deleted files.
+/// Git's own batch protocol avoids one process per object. A hard per-object
+/// and total byte cap makes incomplete scans fail closed. Only rule IDs/counts
+/// are returned; never expose credential values, paths, or Git object IDs.
+pub fn verify_history_secrets(root: &Path) -> Result<Value> {
+    const MAX_OBJECTS: usize = 15_000;
+    const MAX_BLOB_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 384 * 1024 * 1024;
+    let inventory = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-list", "--objects", "--all", "--no-object-names"])
+        .output()
+        .context("reachable Git object inventory unavailable")?;
+    ensure!(
+        inventory.status.success(),
+        "cannot enumerate reachable Git objects"
+    );
+    ensure!(
+        inventory.stdout.len() <= MAX_OBJECTS * 41,
+        "Git history inventory exceeds limit"
+    );
+    let identifiers: Vec<String> = std::str::from_utf8(&inventory.stdout)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    ensure!(
+        !identifiers.is_empty() && identifiers.len() <= MAX_OBJECTS,
+        "Git history object count outside bounded audit limits"
+    );
+    ensure!(
+        identifiers
+            .iter()
+            .all(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())),
+        "Git object identifier invalid or unexpected"
+    );
+
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Git batch reader unavailable")?;
+    let mut stdin = child.stdin.take().context("Git batch stdin unavailable")?;
+    let requests = inventory.stdout;
+    let writer = thread::spawn(move || stdin.write_all(&requests));
+    let stdout = child
+        .stdout
+        .take()
+        .context("Git batch stdout unavailable")?;
+    let mut reader = BufReader::new(stdout);
+    let scan = (|| -> Result<Value> {
+        let mut scanned_blobs = 0usize;
+        let mut scanned_bytes = 0u64;
+        let mut counts = BTreeMap::<&'static str, usize>::new();
+        let mut audited_examples = 0usize;
+        for expected in &identifiers {
+            let mut header = String::new();
+            ensure!(
+                reader.read_line(&mut header)? <= 128,
+                "invalid Git batch header length"
+            );
+            let parts: Vec<&str> = header.split_ascii_whitespace().collect();
+            ensure!(
+                parts.len() == 3 && parts[0] == expected,
+                "Git batch object identity mismatch"
+            );
+            let size = parts[2]
+                .parse::<u64>()
+                .context("invalid Git object byte count")?;
+            ensure!(
+                size <= MAX_BLOB_BYTES,
+                "Git historical object exceeds bounded scan size"
+            );
+            scanned_bytes = scanned_bytes
+                .checked_add(size)
+                .context("Git audit size overflow")?;
+            ensure!(
+                scanned_bytes <= MAX_TOTAL_BYTES,
+                "Git historical content exceeds audit budget"
+            );
+            if parts[1] == "blob" {
+                let mut payload = vec![0u8; usize::try_from(size)?];
+                reader.read_exact(&mut payload)?;
+                scanned_blobs += 1;
+                for rule in secret_rule_matches(&payload) {
+                    if rule == "database_url_with_password"
+                        && audited_vendor_placeholder(expected, &payload)
+                    {
+                        audited_examples += 1;
+                    } else {
+                        *counts.entry(rule).or_default() += 1;
+                    }
+                }
+            } else {
+                ensure!(
+                    matches!(parts[1], "commit" | "tree" | "tag"),
+                    "unexpected Git object type"
+                );
+                ensure!(
+                    std::io::copy(&mut reader.by_ref().take(size), &mut std::io::sink())? == size,
+                    "truncated Git non-blob object"
+                );
+            }
+            let mut ending = [0u8; 1];
+            reader.read_exact(&mut ending)?;
+            ensure!(ending[0] == b'\n', "invalid Git batch object terminator");
+        }
+        let findings = counts
+            .into_iter()
+            .map(|(rule, objects)| json!({"rule":rule,"objects":objects}))
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "schema":"twarok.history_secret_scan.v1",
+            "verdict":if findings.is_empty() { "PASS" } else { "HOLD" },
+            "reachable_objects": identifiers.len(),
+            "blobs_scanned":scanned_blobs,
+            "bytes_scanned":scanned_bytes,
+            "audited_vendor_examples":audited_examples,
+            "findings":findings,
+            "note":"Reachable Git blob contents, high-confidence signatures only. Not a full credential discovery guarantee, working-tree-only scan, or unreachable/reflog object scan."
+        }))
+    })();
+    if scan.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().context("Git batch reader did not exit")?;
+    writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("Git batch writer panicked"))??;
+    let report = scan?;
+    ensure!(status.success(), "Git batch reader failed");
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audited_vendor_exception_is_blob_and_match_specific() {
+        let exact = [b"postgresql://".as_slice(), b"user:", b"password@"].concat();
+        assert!(audited_vendor_placeholder(
+            "b3b1c24835921d0a579149905366e8e579da0c73",
+            &exact
+        ));
+        assert!(!audited_vendor_placeholder(&"0".repeat(40), &exact));
+        let altered = [exact.clone(), b" ".to_vec(), exact].concat();
+        assert!(!audited_vendor_placeholder(
+            "b3b1c24835921d0a579149905366e8e579da0c73",
+            &altered
+        ));
+    }
 
     #[test]
     fn private_and_safe_paths_match_legacy_cases() {
@@ -464,7 +686,9 @@ mod tests {
         };
         git(&["init", "-q"]);
         fs::write(root.join("secrets.json"), "private fixture").unwrap();
-        git(&["add", "--", "secrets.json"]);
+        let synthetic = format!("{}-{}", "sk", "A".repeat(40));
+        fs::write(root.join("notes.txt"), &synthetic).unwrap();
+        git(&["add", "--", "secrets.json", "notes.txt"]);
         git(&[
             "-c",
             "user.name=Test",
@@ -475,6 +699,7 @@ mod tests {
             "add",
         ]);
         fs::remove_file(root.join("secrets.json")).unwrap();
+        fs::remove_file(root.join("notes.txt")).unwrap();
         git(&["add", "-u"]);
         git(&[
             "-c",
@@ -490,6 +715,11 @@ mod tests {
             verify_history_paths(&root).unwrap(),
             ["historical_private_path:secrets.json"]
         );
+        let receipt = verify_history_secrets(&root).unwrap();
+        assert_eq!(receipt["verdict"], "HOLD");
+        assert_eq!(receipt["findings"][0]["rule"], "openai_api_key");
+        assert_eq!(receipt["findings"][0]["objects"], 1);
+        assert!(!receipt.to_string().contains(&synthetic));
         fs::remove_dir_all(root).unwrap();
     }
 }

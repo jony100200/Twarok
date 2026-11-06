@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Bounded reachable-history content screening (R3E13)
+
+- Add opt-in `twarok repository-privacy --history --secrets`: scan all reachable Git blobs through bounded `git cat-file --batch` with high-confidence credential patterns, redacted rule counts and an explicit HOLD on unresolved matches. A deleted synthetic credential fixture proves the content gate detects historical secrets. The repository scan passed after an exactly pinned upstream documentation placeholder was reviewed and narrowly exempted. This is not an exhaustive secrets guarantee or an unreachable-object scan.
+
 ### Static Windows runtime dependency inventory (R3E12)
 
 - Added Rust `release-pe-imports` to inspect x86-64 PE DLL imports from a hash-verified release ZIP with no execution or new dependencies. The existing CPU bundle imports four external MSVC/OpenMP runtime DLLs, all observed on the development PC. This does not substitute for clean-machine or transitive dependency acceptance.
