@@ -4,6 +4,12 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Rust release-process containment and strict smoke receipt checks (R3E1/R3E2)
+
+- The model-free `release-first-run` runner now keeps each spawned executable and its descendants in an owned process tree. Windows uses a suspended-create Job Object (assignment before execution); Unix uses a new process group. Normal exit, failure and timeout terminate the whole owned group before joining captured stdout/stderr, preventing a grandchild from indefinitely holding inherited pipes open. No models or GPU jobs are started by these changes.
+- Added a reusable Rust strict acceptance function for the *existing* `smoke --execute` JSON receipt: it rejects unexpected schema/backend/model size, invalid timing, unchecked process cleanup, differing or incorrect arithmetic answers, and GPU runs with neither positive native offload nor measured owned-GPU allocation. Only a path-free, whitelisted summary is returned. Actual opt-in model invocation from a bundled release remains a later gate; validating arbitrary JSON is not proof a model ran.
+- Black-box release tests now exercise both normal exit and timeout with an inherited-pipe-holding grandchild; existing release bootstrap checks remain unchanged in purpose. Full native-model, remote Linux and GPU acceptance are still separate.
+
 ### Rust model-free release first-run bootstrap (R3D)
 
 - Added explicit `twarok release-first-run ARCHIVE [--timeout-seconds N]` (1–120s). It reuses the already-written Rust ZIP verifier, then extracts only approved members to a private disposable directory with hash rechecks, launches bundled `twarok --help` and `llama-server --version` with a scrubbed process environment, bounded stdout/stderr and owned-child timeouts, and emits a fail-closed JSON receipt.

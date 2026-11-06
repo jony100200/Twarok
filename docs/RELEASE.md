@@ -103,10 +103,18 @@ cargo run --locked -- release-first-run dist/twarok-<version>-<platform>-<varian
 
 The Rust command reuses the release ZIP verifier, extracts only verified regular
 members into a disposable private directory, scrubs inherited environment
-variables, and runs two bounded subprocesses. It records a model-free JSON
+variables, and runs two bounded subprocesses. Its Rust-owned process-tree
+containment shuts down descendants before joining output pipes, including when
+the parent executable exits or times out (Windows Job Object; Unix process group). It records a model-free JSON
 receipt, fails on an empty/nonzero/timeout result, and cleans temporary files.
 Use it only for a bundle whose origin you trust: internal SHA-256 manifests
 alone are not signed build provenance. It performs no model inference.
+
+A Rust strict smoke-receipt acceptance function now checks schema, exact
+backend/model bytes, arithmetic correctness, owned-native cleanup and positive
+GPU evidence before accepting any later first-token report. It does not yet
+launch a model from the bundled release; a fabricated JSON receipt is not
+hardware proof.
 
 The existing Python first-token wrapper remains available while its optional
 model/GPU gate is audited for complete Rust parity. The authoritative real-model
