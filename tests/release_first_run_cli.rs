@@ -27,6 +27,9 @@ fn git(root: &Path, args: &[&str]) {
     assert!(output.status.success(), "git fixture failed");
 }
 fn fixture(server_code: &str) -> (Root, PathBuf) {
+    fixture_with_host(server_code, None)
+}
+fn fixture_with_host(server_code: &str, host_code: Option<&str>) -> (Root, PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "twarok-first-run-cli-{}-{}",
         std::process::id(),
@@ -37,7 +40,24 @@ fn fixture(server_code: &str) -> (Root, PathBuf) {
     let suffix = std::env::consts::EXE_SUFFIX;
     let host = root.join(format!("twarok{suffix}"));
     let server = root.join("native").join(format!("llama-server{suffix}"));
-    fs::copy(env!("CARGO_BIN_EXE_twarok"), &host).unwrap();
+    if let Some(source_code) = host_code {
+        let source = root.join("fixture_host.rs");
+        fs::write(&source, source_code).unwrap();
+        let result = Command::new("rustc")
+            .args(["-C", "opt-level=0", "--edition=2021"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&host)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "Rust mock host compile failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    } else {
+        fs::copy(env!("CARGO_BIN_EXE_twarok"), &host).unwrap();
+    }
     let source = root.join("fixture_server.rs");
     fs::write(&source, server_code).unwrap();
     let output = Command::new("rustc")
@@ -106,6 +126,93 @@ fn main() {
     println!("mock native server --version (not a real engine)");
 }
 "#;
+
+// Synthetic receipt: tests release transport/validation, never real inference.
+const MOCK_SMOKE_HOST: &str = r###"
+use std::env;
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--help") => println!("mock host help (not inference)"),
+        Some("smoke") => {
+            let model_at = args.iter().position(|s| s == "--model").unwrap();
+            let bytes = std::fs::metadata(&args[model_at + 1]).unwrap().len();
+            if !args.iter().any(|s| s == "--execute")
+                || !args.iter().any(|s| s == "--server")
+                || !args.windows(2).any(|p| p == ["--runs", "1"])
+                || !args.windows(2).any(|p| p == ["--backend", "cpu"]) {
+                std::process::exit(55);
+            }
+            println!(r#"{{"schema":"twarok.managed_smoke.v1","workload":"arithmetic","backend_kind":"cpu","model_bytes":{},"startup_ms":5.0,"all_output_pairs_match":true,"arithmetic_fixture":{{"all_correct":true}},"native_process_stopped":true,"native_gpu_offload":{{"positive_gpu_offload_reported":false}},"gpu_process_memory":{{"positive_gpu_allocation_measured":false}},"model_path":"SECRET_MUST_NOT_LEAK","padding":"{}"}}"#, bytes, "Q".repeat(1500));
+        }
+        _ => std::process::exit(9),
+    }
+}
+"###;
+
+#[test]
+fn explicit_first_token_cli_accepts_only_strict_redacted_owned_smoke() {
+    let (root, archive) = fixture_with_host(GOOD_SERVER, Some(MOCK_SMOKE_HOST));
+    let model = root.0.join("secret-model.gguf");
+    fs::write(&model, vec![17_u8; 8192]).unwrap();
+    let missing_opt_in = Command::new(env!("CARGO_BIN_EXE_twarok"))
+        .args(["release-first-run"])
+        .arg(&archive)
+        .arg("--model")
+        .arg(&model)
+        .output()
+        .unwrap();
+    assert!(
+        !missing_opt_in.status.success(),
+        "model flag must require explicit opt-in"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
+        .arg("release-first-run")
+        .arg(&archive)
+        .arg("--model")
+        .arg("secret-model.gguf")
+        .arg("--execute-model")
+        .current_dir(&root.0)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["verdict"], "PASS", "{receipt}");
+    assert_eq!(receipt["model_free"], false);
+    assert_eq!(receipt["first_token_verified"], true);
+    assert_eq!(receipt["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(receipt["steps"][2]["step"], "first_token");
+    assert_eq!(receipt["steps"][2]["status"], "PASS");
+    assert_eq!(receipt["steps"][2]["smoke"]["model_bytes"], 8192);
+    assert!(!receipt.to_string().contains("SECRET_MUST_NOT_LEAK"));
+    assert!(!receipt.to_string().contains("secret-model.gguf"));
+    assert!(!receipt.to_string().contains(&"Q".repeat(500)));
+}
+
+#[test]
+fn first_token_cli_refuses_gpu_variant_mismatch_before_launch() {
+    let (root, archive) = fixture_with_host(GOOD_SERVER, Some(MOCK_SMOKE_HOST));
+    let model = root.0.join("mock.gguf");
+    fs::write(&model, vec![1_u8; 8192]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
+        .arg("release-first-run")
+        .arg(&archive)
+        .arg("--model")
+        .arg(&model)
+        .args(["--execute-model", "--backend", "sycl"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["verdict"], "FAIL");
+    assert!(!receipt["first_token_verified"].as_bool().unwrap());
+    assert!(receipt["steps"].as_array().unwrap().is_empty());
+}
 #[test]
 fn first_run_cli_executes_exactly_two_sanitised_commands() {
     let (_root, archive) = fixture(GOOD_SERVER);
