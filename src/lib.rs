@@ -10,6 +10,7 @@ pub mod memory_profile;
 pub mod native_apply;
 pub mod native_bundle;
 pub mod native_integrity;
+pub mod native_recover;
 pub mod probe;
 pub mod proxy;
 pub mod repository_privacy;

@@ -9,16 +9,17 @@ use crate::{native_bundle, native_integrity};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
 
-const JOURNAL_PREFIX: &str = ".native-apply-";
-const APPLY_LOCK: &str = ".native-apply.lock";
+pub(crate) const JOURNAL_PREFIX: &str = ".native-apply-";
+pub(crate) const APPLY_LOCK: &str = ".native-apply.lock";
+const LOCK_MAGIC: &[u8] = b"TwarokSourceApplyLockV1\n";
 
-fn git_output(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git_output(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -29,7 +30,7 @@ fn git_output(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn ensure_regular_dir(path: &Path) -> Result<()> {
+pub(crate) fn ensure_regular_dir(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path).context("expected existing native directory")?;
     ensure!(
         metadata.file_type().is_dir(),
@@ -38,7 +39,7 @@ fn ensure_regular_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn ensure_regular_file(path: &Path) -> Result<()> {
+pub(crate) fn ensure_regular_file(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path).context("expected existing source manifest")?;
     ensure!(
         metadata.file_type().is_file(),
@@ -77,8 +78,8 @@ pub fn clean_checkout(root: &Path) -> Result<()> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         ensure!(
-            !name.starts_with(JOURNAL_PREFIX) && name != APPLY_LOCK,
-            "previous native apply staging or lock exists; inspect before retrying"
+            !name.starts_with(JOURNAL_PREFIX),
+            "previous native apply staging exists; inspect/recover before retrying"
         );
     }
     Ok(())
@@ -99,25 +100,76 @@ fn new_stage(engine: &Path) -> Result<PathBuf> {
     bail!("native import staging name exhausted")
 }
 
-struct Lock(PathBuf);
+/// The marker persists, but the OS-owned exclusive lock does not survive
+/// process termination. This avoids treating a crashed process as active.
+/// Unrecognised legacy markers fail closed rather than stealing old locks.
+pub(crate) struct Lock {
+    _file: File,
+}
 impl Lock {
-    fn acquire(engine: &Path) -> Result<Self> {
+    pub(crate) fn acquire(engine: &Path) -> Result<Self> {
         let path = engine.join(APPLY_LOCK);
-        OpenOptions::new()
+        let (mut file, created) = match OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&path)
-            .context("another native source import is active or stale lock exists")?
-            .sync_all()
-            .context("cannot sync native apply lock")?;
-        Ok(Self(path))
+        {
+            Ok(file) => (file, true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let metadata = fs::symlink_metadata(&path)?;
+                ensure!(
+                    metadata.file_type().is_file(),
+                    "native import lock must be regular"
+                );
+                (
+                    OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&path)
+                        .context("cannot open persistent native import lock")?,
+                    false,
+                )
+            }
+            Err(e) => return Err(e).context("cannot create native import lock"),
+        };
+        file.try_lock()
+            .context("another native import/recovery owns the OS lock")?;
+        if created {
+            file.write_all(LOCK_MAGIC)?;
+            file.sync_all()
+                .context("cannot sync native import lock marker")?;
+        } else {
+            let mut marker = Vec::new();
+            file.read_to_end(&mut marker)?;
+            ensure!(
+                marker == LOCK_MAGIC,
+                "unrecognised legacy native lock marker: inspect it before manual removal"
+            );
+        }
+        Ok(Self { _file: file })
     }
-}
-impl Drop for Lock {
-    fn drop(&mut self) {
-        // Safe to discard the lock: unfinished transaction directories persist
-        // and are refused by clean_checkout until explicitly recovered.
-        let _ = fs::remove_file(&self.0);
+
+    /// True for a held kernel lock or an invalid legacy marker; false for an
+    /// unlocked valid marker left by a crashed or completed Rust importer.
+    pub(crate) fn active_or_unrecognised(engine: &Path) -> Result<bool> {
+        let path = engine.join(APPLY_LOCK);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e).context("native import lock inaccessible"),
+        };
+        ensure!(
+            metadata.file_type().is_file(),
+            "native import lock is not regular"
+        );
+        let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+        if file.try_lock().is_err() {
+            return Ok(true);
+        }
+        let mut marker = Vec::new();
+        file.read_to_end(&mut marker)?;
+        Ok(marker != LOCK_MAGIC)
     }
 }
 
@@ -308,6 +360,25 @@ mod tests {
     }
 
     #[test]
+    fn persistent_os_lock_blocks_active_importer_and_reopens_after_exit() {
+        let root = std::env::temp_dir().join(format!("twarok-apply-lock-{}", std::process::id()));
+        assert!(
+            !root.exists(),
+            "refusing to replace an existing lock test root"
+        );
+        fs::create_dir(&root).unwrap();
+        let first = Lock::acquire(&root).unwrap();
+        assert!(Lock::active_or_unrecognised(&root).unwrap());
+        assert!(Lock::acquire(&root).is_err());
+        drop(first);
+        assert!(root.join(APPLY_LOCK).is_file());
+        assert!(!Lock::active_or_unrecognised(&root).unwrap());
+        let second = Lock::acquire(&root).unwrap();
+        drop(second);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn successful_transaction_replaces_both_files_and_cleans_backup() {
         let path = fixture("success");
         let stage = path.join("engine/.native-apply-test");
@@ -423,7 +494,7 @@ mod tests {
         assert_eq!(verified["source_complete"], true);
         assert_eq!(verified["imported_file_count"], 3517);
         assert_eq!(verified["source_digest_verified"], true);
-        assert!(!repo.join("engine/.native-apply.lock").exists());
+        assert!(!Lock::active_or_unrecognised(&repo.join("engine")).unwrap());
         assert!(!fs::read_dir(repo.join("engine")).unwrap().any(|e| {
             e.as_ref()
                 .unwrap()
