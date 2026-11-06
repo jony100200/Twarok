@@ -11,8 +11,8 @@ use ring::digest::{digest, Context as ShaContext, SHA256};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
-    io::Read,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
     path::Path,
 };
 use tar::Archive;
@@ -37,6 +37,20 @@ struct Scanned {
 /// Verify the bundle manifest, then scan each archive entry without extracting.
 /// This is deliberately not an apply/replace operation.
 pub fn verify(root: &Path, folder: &Path) -> Result<Value> {
+    verify_into(root, folder, None)
+}
+
+/// Stage the bytes only inside a newly created, caller-owned empty directory.
+/// Every entry is revalidated before it is written; no destination tree is touched.
+pub(crate) fn stage_verified(root: &Path, folder: &Path, stage: &Path) -> Result<Value> {
+    ensure!(
+        stage.is_dir() && fs::read_dir(stage)?.next().is_none(),
+        "stage must be an empty directory"
+    );
+    verify_into(root, folder, Some(stage))
+}
+
+fn verify_into(root: &Path, folder: &Path, stage: Option<&Path>) -> Result<Value> {
     let lock = read_lock(&root.join("engine/source-lock.json"))?;
     let manifest_file = folder.join("source-bundle-manifest.json");
     let archive_file = folder.join("native-source.tar.gz");
@@ -55,7 +69,7 @@ pub fn verify(root: &Path, folder: &Path) -> Result<Value> {
         "native archive is not a bounded regular file"
     );
     let gz = GzDecoder::new(File::open(&archive_file)?);
-    let scanned = scan_archive(gz.take(MAX_DECOMPRESSED_TAR_BYTES), &expected)?;
+    let scanned = scan_archive_into(gz.take(MAX_DECOMPRESSED_TAR_BYTES), &expected, stage)?;
     ensure!(
         scanned.bytes == usize_field(&manifest, "bundle_file_bytes")? as u64,
         "native bundle byte count differs from manifest"
@@ -168,7 +182,16 @@ fn validate_manifest(lock: &SourceLock, manifest: &Value) -> Result<BTreeMap<Str
     Ok(out)
 }
 
+#[cfg(test)]
 fn scan_archive<R: Read>(reader: R, expected: &BTreeMap<String, Expected>) -> Result<Scanned> {
+    scan_archive_into(reader, expected, None)
+}
+
+fn scan_archive_into<R: Read>(
+    reader: R,
+    expected: &BTreeMap<String, Expected>,
+    stage: Option<&Path>,
+) -> Result<Scanned> {
     let mut archive = Archive::new(reader);
     let mut found = BTreeMap::<String, [u8; 32]>::new();
     let mut bytes = 0u64;
@@ -182,7 +205,10 @@ fn scan_archive<R: Read>(reader: R, expected: &BTreeMap<String, Expected>) -> Re
             .to_str()
             .context("non-UTF8 transfer tar name")?
             .replace('\\', "/");
-        ensure!(valid_rel_name(&name), "unsafe native tar path");
+        ensure!(
+            !entry.header().path_bytes().contains(&b'\\') && valid_rel_name(&name),
+            "unsafe native tar path"
+        );
         ensure!(
             entry.header().entry_type().is_file(),
             "native tar includes link or non-file"
@@ -218,6 +244,34 @@ fn scan_archive<R: Read>(reader: R, expected: &BTreeMap<String, Expected>) -> Re
             "native tar blob hash mismatch"
         );
         native_privacy_check(&name, &content)?;
+        if let Some(stage) = stage {
+            let dest = stage.join(&name);
+            let parent = dest.parent().context("staged file lacks parent")?;
+            fs::create_dir_all(parent).context("cannot create native staging subdirectory")?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dest)
+                .context("cannot create staged native file")?;
+            output
+                .write_all(&content)
+                .context("cannot write staged native file")?;
+            output
+                .sync_all()
+                .context("cannot sync staged native file")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(
+                    &dest,
+                    fs::Permissions::from_mode(if wanted.mode == "100755" {
+                        0o755
+                    } else {
+                        0o644
+                    }),
+                )?;
+            }
+        }
         let mut sha = [0u8; 32];
         sha.copy_from_slice(digest(&SHA256, &content).as_ref());
         found.insert(name, sha);
@@ -250,7 +304,7 @@ fn scan_archive<R: Read>(reader: R, expected: &BTreeMap<String, Expected>) -> Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::native_integrity::pinned_bytes;
     use flate2::{write::GzEncoder, Compression};
@@ -351,9 +405,6 @@ mod tests {
     #[test]
     #[ignore = "large 3,517-file acceptance fixture; run explicitly, no model required"]
     fn full_pinned_native_transfer_roundtrip() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let lock = read_lock(&root.join("engine/source-lock.json")).unwrap();
-        let lock_json: Value = serde_json::from_slice(&lock.raw).unwrap();
         let chosen = std::env::var_os("TWAROK_TRANSFER_FIXTURE_DIR");
         let folder = chosen
             .as_ref()
@@ -361,11 +412,24 @@ mod tests {
             .unwrap_or_else(|| {
                 std::env::temp_dir().join(format!("twarok-transfer-test-{}", std::process::id()))
             });
+        let report = generate_full_fixture(&folder);
+        assert_eq!(report["status"], "validated_dry_run");
+        assert_eq!(report["imported_file_count"], 3517);
+        if chosen.is_none() {
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    /// Shared full-size Rust fixture, used by R3A read-only and R3B apply tests.
+    pub(crate) fn generate_full_fixture(folder: &Path) -> Value {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let lock = read_lock(&root.join("engine/source-lock.json")).unwrap();
+        let lock_json: Value = serde_json::from_slice(&lock.raw).unwrap();
         assert!(
             !folder.exists(),
-            "refusing to replace a pre-existing fixture"
+            "refusing to replace an existing bundle fixture"
         );
-        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(folder).unwrap();
         let gz = GzEncoder::new(
             File::create(folder.join("native-source.tar.gz")).unwrap(),
             Compression::fast(),
@@ -428,14 +492,12 @@ mod tests {
             serde_json::to_vec_pretty(&manifest).unwrap(),
         )
         .unwrap();
-        let report = verify(root, &folder).unwrap();
+        let report = verify(root, folder).unwrap();
         assert_eq!(report["imported_file_count"], 3517);
         assert_eq!(report["status"], "validated_dry_run");
         assert_eq!(report["content_manifest_sha256"], expected_digest);
         assert_eq!(report["imported_bytes"], sum);
-        if chosen.is_none() {
-            fs::remove_dir_all(folder).unwrap();
-        }
+        report
     }
 
     #[test]

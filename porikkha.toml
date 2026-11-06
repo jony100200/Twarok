@@ -24,5 +24,13 @@ commands = [
 ]
 timeout_seconds = 600
 
+# Heavy, isolated end-to-end staged Rust apply/verify on disposable Git repo.
+# No writes to the checked-out engine, and no GPU/model activity.
+[profiles.apply]
+commands = [
+  ["cargo", "test", "--locked", "-j", "1", "native_apply::tests::full_bundle_apply_to_disposable_git_checkout", "--", "--ignored", "--exact", "--test-threads=1"],
+]
+timeout_seconds = 600
+
 [projects.twarok]
 root = "."
