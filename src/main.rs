@@ -161,6 +161,9 @@ enum Command {
         /// Also inspect filename history across all reachable Git refs.
         #[arg(long)]
         history: bool,
+        /// With --history, scan reachable historical Git blob contents for high-confidence credential patterns.
+        #[arg(long, requires = "history")]
+        secrets: bool,
     },
     Inspect {
         #[arg(value_name = "MODEL.GGUF")]
@@ -648,10 +651,22 @@ async fn dispatch(command: Command) -> Result<()> {
                 serde_json::to_string_pretty(&twarok::windows_imports::audit_release(&archive)?)?
             );
         }
-        Command::RepositoryPrivacy { root, history } => {
+        Command::RepositoryPrivacy {
+            root,
+            history,
+            secrets,
+        } => {
             let mut findings = twarok::repository_privacy::verify(&root)?;
             if history {
                 findings.extend(twarok::repository_privacy::verify_history_paths(&root)?);
+            }
+            if secrets {
+                let report = twarok::repository_privacy::verify_history_secrets(&root)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                anyhow::ensure!(
+                    report["verdict"] == "PASS",
+                    "Historical secret-content gate HOLD: redacted rule counts above"
+                );
             }
             if findings.is_empty() {
                 println!(
