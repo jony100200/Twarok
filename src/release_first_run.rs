@@ -519,6 +519,22 @@ where
                 meta.len() <= gate.max_model_mib * 1024 * 1024,
                 "model exceeds explicit first-token size budget"
             );
+            // Reuse the bounded GGUF header parser before any bundled binary
+            // runs. A nonempty file (or a tokenizer-only GGUF) is not a model.
+            let inspected = crate::gguf::inspect(&gate.model)
+                .context("selected model failed GGUF header validation")?;
+            ensure!(
+                inspected["tensor_count"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0),
+                "selected model GGUF has no tensors"
+            );
+            ensure!(
+                inspected["metadata"]["general.architecture"]
+                    .as_str()
+                    .is_some_and(|architecture| !architecture.is_empty()),
+                "selected model GGUF has no architecture"
+            );
             Some(meta.len())
         } else {
             None

@@ -123,6 +123,12 @@ model paths, prompt/output text and arbitrary native logs are not copied into
 the first-token receipt. The Python wrapper remains a comparison/rollback tool.
 Do not enable the model gate in default CI.
 
+Before launching any archive executable for an opt-in model gate, Rust reuses
+the existing bounded GGUF header inspector and rejects invalid headers,
+missing architecture metadata and models with no tensors. This checks only
+headers, not tensor payload integrity or inference correctness; a successful
+header check is never first-token proof.
+
 Then, with a deliberately selected small owned GGUF and sufficient memory, run
 the first-token gate from the same extracted bundle. It drives the bundle's own
 `twarok smoke --execute` in the scrubbed environment: one bounded generation
