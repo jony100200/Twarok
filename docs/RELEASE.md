@@ -25,6 +25,14 @@ Rust uses a persistent, Git-ignored `engine/.native-apply.lock` with an operatin
 
 ## Acceptance prerequisites
 
+Before preparing a public repository, run `twarok repository-privacy --history`
+on the reviewed checkout. The opt-in check reuses the existing private-path
+rules for files introduced, copied, renamed or modified anywhere in reachable
+Git history (all local and remote refs). It can catch a private file deleted
+from the working tree. This is **filename-only** historical coverage: it does
+not scan past blob contents, credentials, commit messages, or unreachable
+objects; run a separate full historical secret review before publication.
+
 1. Use a clean, reviewed commit. Run native inventory checks:
    `cargo run --locked -- native-snapshot`,
    `cargo run --locked -- native-parity --require-complete`, and

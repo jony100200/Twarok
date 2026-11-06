@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Historical private-file path gate (R3E10)
+
+- Add opt-in `twarok repository-privacy --history` to check private filenames across reachable Git history, including deleted files, reusing the Rust path rules. A Git-backed regression proves deleted sensitive paths still fail. This is not a historical blob-content or credential scan; that separate release gate remains open.
+
 ### Existing-server live gateway acceptance (R3E9)
 
 - The release-mode Rust gateway forwarded live requests through an already-loaded external llama.cpp-compatible server: three non-streaming and two streaming arithmetic pairs matched direct-server responses and passed the exact-answer check. No second model was loaded; the temporary gateway was stopped and the existing service stayed healthy.

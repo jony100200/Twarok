@@ -156,6 +156,9 @@ enum Command {
     RepositoryPrivacy {
         #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
         root: PathBuf,
+        /// Also inspect filename history across all reachable Git refs.
+        #[arg(long)]
+        history: bool,
     },
     Inspect {
         #[arg(value_name = "MODEL.GGUF")]
@@ -637,10 +640,20 @@ async fn dispatch(command: Command) -> Result<()> {
                 anyhow::bail!("native source parity incomplete");
             }
         }
-        Command::RepositoryPrivacy { root } => {
-            let findings = twarok::repository_privacy::verify(&root)?;
+        Command::RepositoryPrivacy { root, history } => {
+            let mut findings = twarok::repository_privacy::verify(&root)?;
+            if history {
+                findings.extend(twarok::repository_privacy::verify_history_paths(&root)?);
+            }
             if findings.is_empty() {
-                println!("Repository privacy gate PASS: tracked paths and public guides verified");
+                println!(
+                    "Repository privacy gate PASS: tracked paths, public guides{} verified",
+                    if history {
+                        ", reachable Git history filenames"
+                    } else {
+                        ""
+                    }
+                );
             } else {
                 for finding in &findings {
                     eprintln!("{finding}");
