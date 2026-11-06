@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Fresh pinned-source Windows CPU release-bundle inference (R3E15)
+
+- The new R3E14 Windows AVX2 ZIP (native engine explicitly built from pinned source `ffa301955ea07820b6bb238b04ebe8b25f21d877`) passed a real 1.27 GB GGUF first-token acceptance test: CPU-only load, correct and matching native direct/gateway arithmetic outputs, owned process cleanup, and `first_token_verified: true`. A memory preflight initially held the load when free RAM fell below 6 GiB; the later admitted single test passed while the separately managed Ornith service remained healthy.
+- The extracted ZIP's own Rust host also passed 2/2 non-streaming and 1/1 streaming correctness pairs through the already-running compatible model server. These checks do not prove clean-Windows dependencies, other CPUs or architectures, independent reproducibility, model quality or a throughput speedup.
+
 ### Fresh pinned-source Windows native build provenance (R3E14)
 
 - Rebuilt the Windows AVX2 CPU native engine in an isolated CMake directory after strict source snapshot/parity acceptance, using an explicit commit identity from `engine/source-lock.json`. Confirmed the resulting server reports the pinned native commit rather than the older binary's mismatched version. The build recipe now requires `LLAMA_BUILD_TOOLS=ON` and a pinned native version override; local build receipts do not constitute independent reproducible-build proof.

@@ -89,6 +89,18 @@ directory with these checks; its `llama-server --version` reports the pinned
 binary's unrelated `74198da` version. The pinned snapshot includes two
 explicitly audited overrides. This is traceable **local** build provenance,
 not an independent bit-for-bit reproducible-build attestation.
+R3E15 verified the **fresh R3E14 ZIP**, SHA-256
+`827eebac17ce51b2144d1ebecc5b01629e78c26971ae0f9110e11dbc681710e0`,
+with a real 1.27 GB GGUF and `release-first-run --execute-model --backend cpu
+--gpu-layers 0`. The strict bootstrap reported `first_token_verified: true`,
+correct/matching native direct/gateway outputs, and owned native-process
+cleanup (8.968 s total, 6.539 s smoke, 3.302 s startup); the existing
+independently managed Ornith service stayed healthy. A preflight rejected an
+earlier attempt with less than 6 GiB free RAM before loading any model.
+The extracted ZIP's Rust gateway separately passed 2/2 non-streaming and 1/1
+streaming correctness comparisons using Ornith, without loading a new model.
+These are development-machine tests. Fresh Windows/MSVC/OpenMP dependencies,
+CPU ISA portability and independent reproducibility are not certified.
 `GGML_NATIVE=OFF` is also essential here: when enabled on an AVX-512-capable
 build machine it can silently produce an AVX-512-only CPU engine. This recipe
 explicitly targets **AVX2** as its minimum supported CPU instruction set;
