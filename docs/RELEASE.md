@@ -47,12 +47,12 @@ Pass the actual build paths; the following Windows command is illustrative.
 The native output location depends on your CMake generator.
 
 ```powershell
-python scripts/package_release.py build `
+cargo run --locked -- release-build `
   --platform windows-x86_64 `
   --host target/release/twarok.exe `
   --native-dir build/native-cpu/bin/Release `
   --output-dir dist
-python scripts/package_release.py verify dist/twarok-0.1.0-windows-x86_64.zip
+cargo run --locked -- release-verify dist/twarok-0.1.0-windows-x86_64.zip
 ```
 
 For a GPU engine build pass `--variant vulkan`, `--variant sycl` or
@@ -63,7 +63,7 @@ check that the build commit matches the native tree pinned in
 tell a stale build from a current one. A SYCL engine also needs the vendor
 runtime DLLs it imports placed beside it; stage them in **one** directory and
 request each by name with `--runtime-dir DIR --runtime-lib NAME` (the
-approved names are listed in `package_release.py`). Walk the PE import tables
+approved names are enforced by the Rust `release_bundle.rs` allowlist). Walk the PE import tables
 of `llama-server`, `ggml-sycl.dll` and the Unified Runtime adapters to find
 the set for a given oneAPI release rather than copying a whole `bin` folder.
 
@@ -72,6 +72,14 @@ and a native output directory containing `llama-server` and the
 appropriate `.so` files. Unsupported platforms fail explicitly rather than
 being relabelled.
 
+The Rust release builder is the default; the previous `scripts/package_release.py`
+remains available as a parity oracle/rollback until remote Windows and Linux
+release gates are accepted. The Rust and Python ZIP writers can emit different
+compressed archive bytes and thus different whole-ZIP SHA-256 values. Their
+member bytes, manifest, fixed timestamps and permissions are compared instead;
+each Rust writer build is reproducible under the same dependency/toolchain
+configuration. Re-run release verification after moving an archive.
+
 The archive includes `bin/twarok`, `bin/llama-server`, only recognised
 native libraries, `README.txt`, and `MANIFEST.json`. It excludes GGUF,
 model projectors, weights, keys, credentials and account configuration.
@@ -79,7 +87,7 @@ All files have recorded SHA-256 checksums and deterministic archive ordering.
 The tool refuses an existing archive and refuses packaging from a dirty
 tracked checkout.
 
-A successful `verify` means the archive matches its internal manifest.
+A successful `release-verify` means the archive matches its internal manifest.
 It does **not** prove that the binaries were built from the stated commit,
 that DLL/SO dependencies are complete, or that hardware inference works.
 Those proofs require build receipts and a clean-machine execution test.

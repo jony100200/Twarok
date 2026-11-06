@@ -4,6 +4,12 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Rust offline release ZIP builder and verifier (R3C)
+
+- Added Rust `twarok release-build` and `twarok release-verify` (pinned `zip` 9.3.0, avoiding the older versions covered by 2026 extraction advisories): offline deterministic ZIP creation from explicit compiled host/native files and allowlisted vendor runtime DLLs, with bounded inputs, streaming SHA-256, stable 1980 ZIP timestamps and permissions, deterministic member order, case/path/symlink rejection, and manifest/digest verification. Refuses an existing output or staged archive. No model, native engine or GPU is executed.
+- Actual Windows CPU and SYCL Rust-generated release ZIPs matched the legacy Python packager on **every ZIP member's bytes, name, manifest, timestamp and permissions**, and each implementation verified the other's output. A Linux-format archive generated on Windows also matched Python's file/metadata semantics. Whole ZIP SHA-256 values may differ between compression implementations; Rust ZIP output is reproducible within its own writer.
+- A larger bounded Rust entry stack preserves `twarok --help` and the full CLI in Windows debug builds after adding release commands; separate release workers isolate blocking archive I/O. Black-box Rust CLI tests cover build/verify, reproducibility, refusal to overwrite and dirty-source guards. The legacy Python package script remains for rollback and comparison; first-run native-model acceptance is a separate gate.
+
 ### Rust native import recovery (R3B.1)
 
 - Added explicit `twarok native-recover --journal NAME [--restore]`: inspect and restore only Git-index-verified original native files/manifest after an interrupted import. Recovery quarantines partially installed content instead of overwriting it and leaves journal evidence for manual review. Repeated or tampered recovery, unexpected Git changes and unknown journal paths fail closed.

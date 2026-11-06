@@ -97,6 +97,27 @@ enum Command {
         #[arg(long)]
         restore: bool,
     },
+    /// Create a deterministic offline release ZIP from already-built, explicitly supplied executables.
+    ReleaseBuild {
+        #[arg(long)]
+        host: PathBuf,
+        #[arg(long)]
+        native_dir: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        platform: String,
+        #[arg(long, default_value = "cpu")]
+        variant: String,
+        #[arg(long, value_name = "PATH")]
+        runtime_dir: Vec<PathBuf>,
+        #[arg(long, value_name = "NAME")]
+        runtime_lib: Vec<String>,
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+    /// Validate offline release ZIP hashes, manifest, runtime allowlist and archive safety.
+    ReleaseVerify { archive: PathBuf },
     /// Verify the pinned native engine snapshot without compiling or running models.
     NativeSnapshot {
         #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
@@ -379,11 +400,21 @@ fn backend(
     }
 }
 
+// Large multi-command dispatch futures can exceed the Windows 1 MiB main
+// thread stack in unoptimised builds. Run the existing Tokio entry point on a
+// bounded Rust-owned stack, including --help paths that construct the parser.
+fn main() -> Result<()> {
+    let worker = std::thread::Builder::new()
+        .name("twarok-entry".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(run_main)?;
+    worker
+        .join()
+        .map_err(|_| anyhow::anyhow!("Twarok entry thread panicked"))?
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
-    // Parse before entering the large dispatch future, and keep that future on
-    // the heap: unoptimised builds give every arm's locals their own slot, which
-    // overflows the 1 MiB main-thread stack on Windows.
+async fn run_main() -> Result<()> {
     Box::pin(dispatch(Cli::parse().command)).await
 }
 
@@ -483,6 +514,48 @@ async fn dispatch(command: Command) -> Result<()> {
             } else {
                 twarok::native_recover::inspect(&root, &journal)?
             };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::ReleaseBuild {
+            host,
+            native_dir,
+            output_dir,
+            platform,
+            variant,
+            runtime_dir,
+            runtime_lib,
+            root,
+        } => {
+            let req = twarok::release_bundle::BuildRequest {
+                root,
+                host,
+                native_dir,
+                output_dir,
+                platform,
+                variant,
+                runtime_dirs: runtime_dir,
+                runtime_libs: runtime_lib,
+            };
+            // The ZIP codec has deeper stacks than the standard Windows main
+            // thread reserve. Keep the blocking, bounded archive operation on
+            // an explicit Rust worker without blocking an async executor thread.
+            let worker = std::thread::Builder::new()
+                .name("twarok-release-builder".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || twarok::release_bundle::build(&req))?;
+            let report = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("release worker panicked"))??;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::ReleaseVerify { archive } => {
+            let worker = std::thread::Builder::new()
+                .name("twarok-release-verifier".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || twarok::release_bundle::verify_summary(&archive))?;
+            let report = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("verification worker panicked"))??;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::NativeSnapshot { root } => {
