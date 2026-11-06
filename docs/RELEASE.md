@@ -110,16 +110,18 @@ receipt, fails on an empty/nonzero/timeout result, and cleans temporary files.
 Use it only for a bundle whose origin you trust: internal SHA-256 manifests
 alone are not signed build provenance. It performs no model inference.
 
-A Rust strict smoke-receipt acceptance function now checks schema, exact
+A Rust strict smoke-receipt acceptance function checks schema, exact
 backend/model bytes, arithmetic correctness, owned-native cleanup and positive
-GPU evidence before accepting any later first-token report. It does not yet
-launch a model from the bundled release; a fabricated JSON receipt is not
-hardware proof.
+GPU evidence before accepting first-token reports. A fabricated JSON receipt
+is not hardware proof; run this only with a trusted, provenance-checked bundle.
 
-The existing Python first-token wrapper remains available while its optional
-model/GPU gate is audited for complete Rust parity. The authoritative real-model
-check is the Rust `twarok smoke --execute` command, which requires an explicitly
-selected model and engine. Do not invoke that gate in the default release CI.
+The Rust first-run command now supports an explicitly selected model/GPU
+gate using the bundle's own existing `twarok smoke --execute`, with the
+bounded owned-process tree and scrubbed runtime environment. Its smoke
+receipt is parsed and validated before only an allowlisted summary is emitted;
+model paths, prompt/output text and arbitrary native logs are not copied into
+the first-token receipt. The Python wrapper remains a comparison/rollback tool.
+Do not enable the model gate in default CI.
 
 Then, with a deliberately selected small owned GGUF and sufficient memory, run
 the first-token gate from the same extracted bundle. It drives the bundle's own
@@ -129,8 +131,8 @@ no listener left on loopback, and for a GPU backend the strict GPU-evidence
 gate (a bundle that silently fell back to the CPU fails):
 
 ```
-python scripts/first_run_acceptance.py dist/<bundle>.zip --model path/to/small.gguf --execute-model
-python scripts/first_run_acceptance.py dist/<bundle>.zip --model path/to/small.gguf --execute-model --backend vulkan --device Vulkan0
+cargo run --locked -- release-first-run dist/<bundle>.zip --model path/to/small.gguf --execute-model
+cargo run --locked -- release-first-run dist/<bundle>.zip --model path/to/small.gguf --execute-model --backend vulkan --device Vulkan0
 ```
 
 The receipt carries `first_token_verified: true` only when every check held;

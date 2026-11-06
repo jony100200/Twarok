@@ -1,5 +1,5 @@
-//! Rust model-free first-run bootstrap for an offline Twarok release.
-//! The model/GPU first-token gate remains the existing explicit smoke command.
+//! Rust first-run acceptance for an offline Twarok release.
+//! Model inference is opt-in and uses the existing bundled smoke command.
 use crate::release_bundle;
 use anyhow::{bail, ensure, Context, Result};
 use ring::digest::{Context as Sha, SHA256};
@@ -30,6 +30,65 @@ fn digest_hex(bytes: &[u8]) -> String {
         out.push(DIGITS[(b & 15) as usize] as char);
     }
     out
+}
+
+/// Explicit options for running the archive's own smoke command. Paths and
+/// generated text must never be copied into the public first-run receipt.
+#[derive(Clone, Debug)]
+pub struct FirstTokenOptions {
+    pub model: PathBuf,
+    pub backend: String,
+    pub device: Option<String>,
+    pub gpu_layers: Option<u32>,
+    pub max_model_mib: u64,
+    pub model_timeout_seconds: u64,
+}
+
+fn run_smoke_executable(
+    exe: &Path,
+    root: &Path,
+    bin: &Path,
+    platform: &str,
+    options: &FirstTokenOptions,
+) -> Result<ProcessResult> {
+    let suffix = if platform == "windows-x86_64" {
+        ".exe"
+    } else {
+        ""
+    };
+    let mut command = isolated_command(exe, "smoke", root, bin, platform)?;
+    command
+        .arg("--server")
+        .arg(bin.join(format!("llama-server{suffix}")))
+        .arg("--model")
+        .arg(&options.model)
+        .args([
+            "--model-id",
+            "first-token-gate",
+            "--backend",
+            &options.backend,
+            "--gpu-layers",
+        ])
+        .arg(
+            options
+                .gpu_layers
+                .unwrap_or(if options.backend == "cpu" { 0 } else { 99 })
+                .to_string(),
+        )
+        .args(["--context-size", "2048", "--max-model-mib"])
+        .arg(options.max_model_mib.to_string())
+        .args(["--runs", "1", "--execute"]);
+    if let Some(device) = &options.device {
+        command.arg("--device").arg(device);
+    }
+    if options.backend != "cpu" {
+        command.arg("--require-gpu-evidence");
+    }
+    run_command(
+        command,
+        Duration::from_secs(options.model_timeout_seconds),
+        OUTPUT_LIMIT as usize,
+    )
 }
 fn copy_hash<R: Read, W: Write>(mut input: R, mut output: W, max: u64) -> Result<(String, u64)> {
     let mut hash = Sha::new(&SHA256);
@@ -165,8 +224,8 @@ struct Captured {
     text: String,
     excessive: bool,
 }
-fn capture<R: Read>(mut input: R) -> Result<Captured> {
-    let mut shown = Vec::with_capacity(PRINT_LIMIT);
+fn capture<R: Read>(mut input: R, shown_limit: usize) -> Result<Captured> {
+    let mut shown = Vec::with_capacity(shown_limit.min(OUTPUT_LIMIT as usize));
     let mut size = 0_u64;
     let mut buffer = [0_u8; 4096];
     loop {
@@ -175,8 +234,8 @@ fn capture<R: Read>(mut input: R) -> Result<Captured> {
             break;
         }
         size = size.saturating_add(n as u64);
-        if shown.len() < PRINT_LIMIT {
-            shown.extend_from_slice(&buffer[..n.min(PRINT_LIMIT - shown.len())]);
+        if shown.len() < shown_limit {
+            shown.extend_from_slice(&buffer[..n.min(shown_limit - shown.len())]);
         }
     }
     Ok(Captured {
@@ -330,14 +389,22 @@ fn run_executable(
     platform: &str,
     timeout: Duration,
 ) -> Result<ProcessResult> {
-    let mut command = isolated_command(exe, arg, root, bin, platform)?;
+    let command = isolated_command(exe, arg, root, bin, platform)?;
+    run_command(command, timeout, PRINT_LIMIT)
+}
+
+fn run_command(
+    mut command: Command,
+    timeout: Duration,
+    shown_limit: usize,
+) -> Result<ProcessResult> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut owner = OwnedChild::spawn(command)
         .context("bootstrap executable could not start with process-tree containment")?;
     let stdout = owner.child.stdout.take().context("missing stdout")?;
     let stderr = owner.child.stderr.take().context("missing stderr")?;
-    let stdout_reader = thread::spawn(move || capture(stdout));
-    let stderr_reader = thread::spawn(move || capture(stderr));
+    let stdout_reader = thread::spawn(move || capture(stdout, shown_limit));
+    let stderr_reader = thread::spawn(move || capture(stderr, PRINT_LIMIT));
     let started = Instant::now();
     let status = loop {
         match owner.child.try_wait() {
@@ -380,9 +447,35 @@ fn seconds(start: Instant) -> f64 {
 pub fn bootstrap(archive: &Path, timeout_seconds: u64) -> Value {
     with_runner(archive, timeout_seconds, run_executable)
 }
+pub fn bootstrap_with_model(
+    archive: &Path,
+    timeout_seconds: u64,
+    options: FirstTokenOptions,
+) -> Value {
+    with_runners(
+        archive,
+        timeout_seconds,
+        Some(options),
+        run_executable,
+        run_smoke_executable,
+    )
+}
 fn with_runner<F>(archive: &Path, timeout_seconds: u64, runner: F) -> Value
 where
     F: Fn(&Path, &str, &Path, &Path, &str, Duration) -> Result<ProcessResult>,
+{
+    with_runners(archive, timeout_seconds, None, runner, run_smoke_executable)
+}
+fn with_runners<F, G>(
+    archive: &Path,
+    timeout_seconds: u64,
+    mut options: Option<FirstTokenOptions>,
+    runner: F,
+    smoke_runner: G,
+) -> Value
+where
+    F: Fn(&Path, &str, &Path, &Path, &str, Duration) -> Result<ProcessResult>,
+    G: Fn(&Path, &Path, &Path, &str, &FirstTokenOptions) -> Result<ProcessResult>,
 {
     let began = Instant::now();
     let name = archive
@@ -392,7 +485,7 @@ where
     let mut report = json!({
         "schema":"twarok.bootstrap_acceptance.v1","archive":name,
         "archive_sha256":null,"platform":null,"variant":null,"revision":null,
-        "model_free":true,"first_token_verified":false,
+        "model_free":options.is_none(),"first_token_verified":false,
         "steps":[],"verdict":"FAIL",
     });
     let result = (|| -> Result<()> {
@@ -400,6 +493,36 @@ where
             (1..=120).contains(&timeout_seconds),
             "bootstrap timeout must be in 1..=120 seconds"
         );
+        let model_bytes = if let Some(gate) = options.as_mut() {
+            if gate.model.is_relative() {
+                gate.model = env::current_dir()
+                    .context("cannot resolve selected model location")?
+                    .join(&gate.model);
+            }
+            ensure!(
+                (1..=1800).contains(&gate.model_timeout_seconds),
+                "model timeout must be in 1..=1800 seconds"
+            );
+            ensure!(
+                matches!(gate.backend.as_str(), "cpu" | "vulkan" | "sycl" | "cuda"),
+                "invalid model backend"
+            );
+            ensure!(
+                (1..=65_536).contains(&gate.max_model_mib),
+                "invalid model size budget"
+            );
+            let meta = fs::symlink_metadata(&gate.model)
+                .context("cannot inspect explicitly selected model")?;
+            ensure!(meta.file_type().is_file(), "model must be a regular file");
+            ensure!(meta.len() > 0, "model must not be empty");
+            ensure!(
+                meta.len() <= gate.max_model_mib * 1024 * 1024,
+                "model exceeds explicit first-token size budget"
+            );
+            Some(meta.len())
+        } else {
+            None
+        };
         let metadata = fs::symlink_metadata(archive)?;
         ensure!(
             metadata.file_type().is_file() && metadata.len() <= MAX_ARCHIVE,
@@ -416,6 +539,14 @@ where
             manifest["platform"] == platform,
             "archive platform differs from current host"
         );
+        if let Some(gate) = options.as_ref() {
+            if gate.backend != "cpu" {
+                ensure!(
+                    manifest["variant"] == gate.backend,
+                    "GPU backend does not match the packaged engine variant"
+                );
+            }
+        }
         report["archive_sha256"] = json!(sha);
         report["platform"] = json!(platform);
         report["variant"] = manifest["variant"].clone();
@@ -468,15 +599,58 @@ where
                 }
             }
         }
+        if let Some(gate) = options.as_ref() {
+            let began_step = Instant::now();
+            let mut step = json!({"step":"first_token", "status":"FAIL", "backend":gate.backend});
+            let result = (|| -> Result<Value> {
+                let exe = bin.join(format!("twarok{suffix}"));
+                let output = smoke_runner(&exe, &stage.0, &bin, platform, gate)
+                    .context("owned first-token smoke failed")?;
+                step["exit_code"] = json!(output.code);
+                ensure!(output.code == 0, "first-token smoke exited unsuccessfully");
+                let smoke: Value = serde_json::from_str(&output.stdout)
+                    .context("first-token smoke did not produce valid bounded JSON")?;
+                validate_first_token_smoke(
+                    &smoke,
+                    &gate.backend,
+                    model_bytes.context("missing selected model size")?,
+                )
+            })();
+            step["seconds"] = json!(seconds(began_step));
+            match result {
+                Ok(summary) => {
+                    step["status"] = json!("PASS");
+                    step["smoke"] = summary;
+                    report["first_token_verified"] = json!(true);
+                }
+                Err(error) => {
+                    report["steps"]
+                        .as_array_mut()
+                        .expect("known receipt")
+                        .push(step);
+                    return Err(error);
+                }
+            }
+            report["steps"]
+                .as_array_mut()
+                .expect("known receipt")
+                .push(step);
+        }
         report["verdict"] = json!("PASS");
-        report["note"] = json!("Model-free archive integrity and bootstrap only. Not fresh-machine, first-token, or GPU acceptance.");
+        report["note"] = if options.is_some() {
+            json!("Archive bootstrap and owned bundled smoke passed strict first-token checks. Fresh-machine, build provenance and independent hardware acceptance remain separate.")
+        } else {
+            json!("Model-free archive integrity and bootstrap only. Not fresh-machine, first-token, or GPU acceptance.")
+        };
         Ok(())
     })();
     if let Err(error) = result {
         report["error"] = json!(format!("{error:#}"));
-        report["note"] = json!(
-            "Bootstrap failed. No model loaded. Inspect bundled native runtime dependencies."
-        );
+        report["note"] = if options.is_some() {
+            json!("Release acceptance failed. An explicitly selected model may have been launched; the owned process tree was terminated.")
+        } else {
+            json!("Bootstrap failed. No model loaded. Inspect bundled native runtime dependencies.")
+        };
     }
     report["elapsed_seconds"] = json!(seconds(began));
     report

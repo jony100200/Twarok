@@ -118,11 +118,27 @@ enum Command {
     },
     /// Validate offline release ZIP hashes, manifest, runtime allowlist and archive safety.
     ReleaseVerify { archive: PathBuf },
-    /// Execute only --help/--version from an isolated, verified bundle. Never loads a model.
+    /// Verify a bundled release; loads a model only with --model and --execute-model.
     ReleaseFirstRun {
         archive: PathBuf,
         #[arg(long, default_value_t = 20)]
         timeout_seconds: u64,
+        /// Explicit GGUF to test using the bundle's own smoke runner.
+        #[arg(long, requires = "execute_model", value_name = "MODEL.GGUF")]
+        model: Option<PathBuf>,
+        /// Explicit opt-in: authorizes loading the selected model.
+        #[arg(long, requires = "model")]
+        execute_model: bool,
+        #[arg(long, default_value = "cpu")]
+        backend: String,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        gpu_layers: Option<u32>,
+        #[arg(long, default_value_t = 4096)]
+        max_model_mib: u64,
+        #[arg(long, default_value_t = 300)]
+        model_timeout_seconds: u64,
     },
     /// Verify the pinned native engine snapshot without compiling or running models.
     NativeSnapshot {
@@ -567,11 +583,35 @@ async fn dispatch(command: Command) -> Result<()> {
         Command::ReleaseFirstRun {
             archive,
             timeout_seconds,
+            model,
+            execute_model: _,
+            backend,
+            device,
+            gpu_layers,
+            max_model_mib,
+            model_timeout_seconds,
         } => {
             let worker = std::thread::Builder::new()
                 .name("twarok-first-run".into())
                 .stack_size(8 * 1024 * 1024)
-                .spawn(move || twarok::release_first_run::bootstrap(&archive, timeout_seconds))?;
+                .spawn(move || {
+                    if let Some(model) = model {
+                        twarok::release_first_run::bootstrap_with_model(
+                            &archive,
+                            timeout_seconds,
+                            twarok::release_first_run::FirstTokenOptions {
+                                model,
+                                backend,
+                                device,
+                                gpu_layers,
+                                max_model_mib,
+                                model_timeout_seconds,
+                            },
+                        )
+                    } else {
+                        twarok::release_first_run::bootstrap(&archive, timeout_seconds)
+                    }
+                })?;
             let receipt = worker
                 .join()
                 .map_err(|_| anyhow::anyhow!("bootstrap worker panicked"))?;

@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Rust opt-in bundled first-token release acceptance (R3E3)
+
+- Added an explicit `release-first-run --model MODEL.GGUF --execute-model` gate that invokes the verified release archive's own existing `twarok smoke --execute`; the default two-step model-free bootstrap is unchanged. The first-token subprocess uses the existing bounded owned-process tree and scrubbed environment, and strict receipt validation emits only allowlisted fields.
+- Added Rust mock-program black-box coverage for explicit model opt-in, relative model paths, GPU variant mismatch before launch, and output redaction. Local model-free verification: 169 Rust library tests and 7 first-run CLI tests passed, with locked all-target check, formatting and strict Clippy. Real model, fresh-machine Windows/Linux and GPU backend acceptance remain unverified.
+
 ### Rust release-process containment and strict smoke receipt checks (R3E1/R3E2)
 
 - The model-free `release-first-run` runner now keeps each spawned executable and its descendants in an owned process tree. Windows uses a suspended-create Job Object (assignment before execution); Unix uses a new process group. Normal exit, failure and timeout terminate the whole owned group before joining captured stdout/stderr, preventing a grandchild from indefinitely holding inherited pipes open. No models or GPU jobs are started by these changes.
