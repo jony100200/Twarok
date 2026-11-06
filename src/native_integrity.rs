@@ -12,9 +12,9 @@ use std::{
     sync::OnceLock,
 };
 
-const MAX_FILES: usize = 8_000;
-const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_SOURCE_BYTES: u64 = 160 * 1024 * 1024;
+pub(crate) const MAX_FILES: usize = 8_000;
+pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_SOURCE_BYTES: u64 = 160 * 1024 * 1024;
 const REQUIRED: &[&str] = &[
     "CMakeLists.txt",
     "cmake/common.cmake",
@@ -62,11 +62,11 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(digest::digest(&SHA256, bytes).as_ref())
 }
 
-fn git_blob_sha(payload: &[u8]) -> String {
+pub(crate) fn git_blob_sha(payload: &[u8]) -> String {
     let mut context = DigestContext::new(&SHA1_FOR_LEGACY_USE_ONLY);
     context.update(format!("blob {}\0", payload.len()).as_bytes());
     context.update(payload);
@@ -111,7 +111,7 @@ pub fn lock_hash_matches(bytes: &[u8], expected: &str) -> bool {
 }
 
 /// Returns canonical original Git blob bytes, allowing an exact checkout CRLF projection.
-fn pinned_bytes<'a>(
+pub(crate) fn pinned_bytes<'a>(
     name: &str,
     bytes: &'a [u8],
     expected: &str,
@@ -134,7 +134,7 @@ fn valid_sha1(s: &str) -> bool {
             .all(|x| x.is_ascii_hexdigit() && !x.is_ascii_uppercase())
 }
 
-fn valid_rel_name(name: &str) -> bool {
+pub(crate) fn valid_rel_name(name: &str) -> bool {
     let parts: Vec<&str> = name.split('/').collect();
     if name.is_empty()
         || name.starts_with('/')
@@ -155,14 +155,14 @@ fn valid_rel_name(name: &str) -> bool {
     }
 }
 
-fn str_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+pub(crate) fn str_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
     value
         .get(field)
         .and_then(Value::as_str)
         .with_context(|| format!("missing or invalid {field}"))
 }
 
-fn usize_field(value: &Value, field: &str) -> Result<usize> {
+pub(crate) fn usize_field(value: &Value, field: &str) -> Result<usize> {
     value
         .get(field)
         .and_then(Value::as_u64)
@@ -171,19 +171,20 @@ fn usize_field(value: &Value, field: &str) -> Result<usize> {
 }
 
 #[derive(Clone)]
-struct LockedFile {
-    blob: String,
-    len: u64,
+pub(crate) struct LockedFile {
+    pub(crate) blob: String,
+    pub(crate) len: u64,
+    pub(crate) mode: String,
 }
 
-struct SourceLock {
-    raw: Vec<u8>,
-    commit: String,
-    files: BTreeMap<String, LockedFile>,
-    overrides: BTreeMap<String, String>,
+pub(crate) struct SourceLock {
+    pub(crate) raw: Vec<u8>,
+    pub(crate) commit: String,
+    pub(crate) files: BTreeMap<String, LockedFile>,
+    pub(crate) overrides: BTreeMap<String, String>,
 }
 
-fn read_lock(path: &Path) -> Result<SourceLock> {
+pub(crate) fn read_lock(path: &Path) -> Result<SourceLock> {
     let raw = fs::read(path).context("reading native source lock")?;
     ensure!(
         raw.len() <= 4 * 1024 * 1024,
@@ -237,7 +238,11 @@ fn read_lock(path: &Path) -> Result<SourceLock> {
                     name.to_owned(),
                     LockedFile {
                         blob: blob.to_owned(),
-                        len
+                        len,
+                        mode: row[3]
+                            .as_str()
+                            .context("locked file mode invalid")?
+                            .to_owned()
                     }
                 )
                 .is_none(),
@@ -336,7 +341,7 @@ fn safe_source_markers(name: &str) -> &'static [&'static str] {
     }
 }
 
-fn native_privacy_check(name: &str, payload: &[u8]) -> Result<()> {
+pub(crate) fn native_privacy_check(name: &str, payload: &[u8]) -> Result<()> {
     let text =
         std::str::from_utf8(payload).with_context(|| format!("source encoding invalid: {name}"))?;
     let marker = safe_source_markers(name);

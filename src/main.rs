@@ -74,6 +74,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Validate a pinned native source transfer bundle (gzip/tar + manifest) in Rust.
+    /// Always read-only: never replaces engine/native.
+    NativeBundle {
+        #[arg(long, value_name = "BUNDLE_DIRECTORY")]
+        bundle: PathBuf,
+        #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
+        root: PathBuf,
+    },
     /// Verify the pinned native engine snapshot without compiling or running models.
     NativeSnapshot {
         #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
@@ -437,6 +445,10 @@ async fn dispatch(command: Command) -> Result<()> {
             if report.worst == Some(twarok::doctor::Verdict::Fail) {
                 std::process::exit(1);
             }
+        }
+        Command::NativeBundle { bundle, root } => {
+            let report = twarok::native_bundle::verify(&root, &bundle)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::NativeSnapshot { root } => {
             println!(

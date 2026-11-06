@@ -4,6 +4,12 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 5 November 2026
 
+### Rust native-source transfer bundle validation (R3A)
+
+- Added `twarok native-bundle --bundle DIR`: a read-only Rust validator for pinned gzip/tar native-source transfer bundles. It reuses Twarok's existing Git-blob/SHA-256 and source privacy verification, checks signed-off override identities, validates the complete manifest, and rejects archive traversal, links, duplicate/unpinned files, unsafe modes, wrong lengths and hashes before any extraction. The original Python import/apply path remains unchanged.
+- The Rust report matched all 15 fields of the original Python dry-run report on a disposable reconstructed 3,517-file transfer bundle. Seven fast Rust tests and a separate full-size acceptance test cover permitted and rejected cases; no native engine source was replaced and no model was loaded. Remote CI and Python-to-Rust import/apply replacement remain pending.
+
+
 ### Rust-native pinned source verification
 
 - Added `twarok native-snapshot` and `twarok native-parity --require-complete` with a checked Rust implementation of native source-lock validation, exact Git SHA-1 source blobs, SHA-256 aggregate manifest, approved privacy overrides, LF/CRLF checkout equivalence, full/partial inventories and fail-closed privacy review. The pinned C/C++ inference tree was not modified.
