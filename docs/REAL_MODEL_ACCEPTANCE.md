@@ -4,7 +4,7 @@ Twarok's pinned native source and its Rust transport have **separate** acceptanc
 
 ## 1. Prerequisites
 
-- Use a clean, verified Twarok checkout: `python scripts/verify_engine_snapshot.py` and `python scripts/engine_parity.py --require-complete`.
+- Use a clean, verified Twarok checkout: `cargo run --locked -- native-snapshot` and `cargo run --locked -- native-parity --require-complete`.
 - Build `llama-server` **from this repository's `engine/native/`**, rather than a separately installed llama.cpp or LM Studio executable. Keep the build output outside the tracked source tree.
 - Choose an existing, supported **text-generation** GGUF small enough for the test machine (do not mistake a multimodal projector `mmproj` for a language model).
 - Check the model's size and backend preflight before launching it. Do not change or stop any unrelated local model service.

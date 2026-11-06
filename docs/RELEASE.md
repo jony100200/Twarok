@@ -8,8 +8,8 @@ is not proof of executable provenance or inference correctness.
 ## Acceptance prerequisites
 
 1. Use a clean, reviewed commit. Run native inventory checks:
-   `python scripts/verify_engine_snapshot.py`,
-   `python scripts/engine_parity.py --require-complete`, and
+   `cargo run --locked -- native-snapshot`,
+   `cargo run --locked -- native-parity --require-complete`, and
    `python -m unittest discover -s scripts -p "test_*.py"`.
 2. Run `cargo fmt --all -- --check`,
    `cargo check --locked --all-targets`,

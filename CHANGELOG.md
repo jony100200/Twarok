@@ -4,11 +4,18 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 5 November 2026
 
+### Rust-native pinned source verification
+
+- Added `twarok native-snapshot` and `twarok native-parity --require-complete` with a checked Rust implementation of native source-lock validation, exact Git SHA-1 source blobs, SHA-256 aggregate manifest, approved privacy overrides, LF/CRLF checkout equivalence, full/partial inventories and fail-closed privacy review. The pinned C/C++ inference tree was not modified.
+- Rust and legacy Python reports matched exactly across all 9 snapshot and 17 parity fields on the 3,517-file native source checkout. Six new Rust tests include malformed lock, altered source, partial manifest and Git-blob/hash fixtures. Local Cargo verification: 132 library and 14 CLI/integration tests passed, formatting/check/strict Clippy passed. No model or GPU benchmarks performed.
+- Ordinary and native-transfer CI now invoke Rust source verification, while older Python scripts remain as rollback/reference and are still used by the native importer. Linux/Windows GitHub Actions acceptance is not yet verified.
+
+
 ### Rust-native repository privacy gate
 
 - Added `twarok repository-privacy` and its dependency-free Rust checks for tracked private paths, pinned native `.npmrc` identity, and public-guide path/address patterns. The original Python gate is retained temporarily as comparison evidence; both ordinary source CI and native-source-transfer CI now run the Rust gate instead.
 - Exact existing-checkout acceptance matches the Python baseline. Six original Rust tests plus one tracked-file Git fixture test passed; the complete model-free suite now has 126 library and 14 CLI/integration tests passing. No model was loaded and no inference or GPU performance was measured.
-- The native-source importer and snapshot parity remain Python-based pending separately verified replacements. Rust portability on Linux CI remains a separate acceptance gate.
+- The native-source importer remains Python-based pending a separately verified replacement. Snapshot and parity verification have subsequently moved to Rust (above). Rust CI on Linux remains a separate acceptance gate.
 
 
 ### Offline routing-consistency feasibility report

@@ -31,14 +31,14 @@ jobs:
       - name: Run offline native import safety tests
         run: python -m unittest discover -s scripts -p "test_*.py" -v
       - name: Verify pinned imported C++ source identity
-        run: python scripts/verify_engine_snapshot.py
+        run: cargo run --locked -- native-snapshot
       - name: Report source parity separately from inference parity
-        run: python scripts/engine_parity.py
+        run: cargo run --locked -- native-parity
       - name: Admit native CPU build only for complete verified source
         id: native_gate
         shell: bash
         run: |
-          if python scripts/engine_parity.py --require-complete > /dev/null; then
+          if cargo run --locked -- native-parity --require-complete > /dev/null; then
             echo "native_complete=true" >> "$GITHUB_OUTPUT"
           else
             echo "native_complete=false" >> "$GITHUB_OUTPUT"

@@ -74,6 +74,18 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Verify the pinned native engine snapshot without compiling or running models.
+    NativeSnapshot {
+        #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
+        root: PathBuf,
+    },
+    /// Compare verified native source inventory and pinning; not inference output parity.
+    NativeParity {
+        #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
+        root: PathBuf,
+        #[arg(long)]
+        require_complete: bool,
+    },
     /// Rust-native privacy gate for tracked paths and public guides.
     RepositoryPrivacy {
         #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
@@ -424,6 +436,22 @@ async fn dispatch(command: Command) -> Result<()> {
             }
             if report.worst == Some(twarok::doctor::Verdict::Fail) {
                 std::process::exit(1);
+            }
+        }
+        Command::NativeSnapshot { root } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&twarok::native_integrity::snapshot_report(&root)?)?
+            );
+        }
+        Command::NativeParity {
+            root,
+            require_complete,
+        } => {
+            let report = twarok::native_integrity::parity_report(&root)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if require_complete && report["source_parity"] != "PASS" {
+                anyhow::bail!("native source parity incomplete");
             }
         }
         Command::RepositoryPrivacy { root } => {

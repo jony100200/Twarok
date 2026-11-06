@@ -23,7 +23,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 python -m unittest discover -s scripts -p "test_*.py"
-python scripts/verify_engine_snapshot.py
+cargo run --locked -- native-snapshot
 cargo run --locked -- repository-privacy
 ```
 

@@ -8,5 +8,13 @@ commands = [
 ]
 timeout_seconds = 600
 
+# Independent, model-free verification of the pinned C++ source bytes via Rust.
+[profiles.source]
+commands = [
+  ["cargo", "run", "--locked", "--", "native-snapshot"],
+  ["cargo", "run", "--locked", "--", "native-parity", "--require-complete"],
+]
+timeout_seconds = 600
+
 [projects.twarok]
 root = "."
