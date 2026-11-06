@@ -147,6 +147,25 @@ packaged runtime DLLs when deploying a new runtime version. App-local
 dependencies reduce prerequisites but **do not prove** clean-Windows
 compatibility, CPU ISA support or complete transitive/delay-load closure.
 
+R3E17 tested the exact R3E16 app-local CPU archive at manifest revision
+`7ac6bc14aa190b433a05740ec451f066c09f5d0a`, SHA-256
+`cca219cebe5eb97a6ea166b7c2686d2238fd3fde341aed973ffc9cbc4d9f5e04`.
+`release-verify` and `release-pe-imports` passed (11 bundled DLLs and **zero**
+remaining direct external MSVC/OpenMP runtime imports). An explicitly admitted
+1.27 GB GGUF loaded through the archive's own CPU native server, produced
+correct/matching native direct and Rust-gateway arithmetic replies, and
+reported `first_token_verified: true`, `native_process_stopped: true`,
+`gpu_layers: 0` (10.968 seconds total; 8.584 seconds native smoke; 5.498
+seconds model startup). The existing external model server remained healthy.
+This completes development-machine CPU inference acceptance for the **app-local
+ZIP itself**. The only unresolved Windows portability check requires a
+different Windows environment: unpack this exact SHA-256-verified archive,
+confirm the bundled x64 CRT/OpenMP DLLs resolve locally, then perform bounded
+`release-first-run --execute-model --backend cpu --gpu-layers 0` with one
+authorized small GGUF. Record the actual OS/CPU AVX2 capability, outcome,
+native cleanup and bundle SHA-256; do not infer a clean-machine pass from
+this development-machine result.
+
 ## Create and verify an offline candidate
 
 Pass the actual build paths; the following Windows command is illustrative.

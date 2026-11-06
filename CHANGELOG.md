@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### App-local Windows CPU ZIP: real GGUF first token (R3E17)
+
+- The exact R3E16 app-local Windows AVX2 CPU ZIP, including the four explicitly bundled MSVC/OpenMP runtime DLLs, passed `release-first-run --execute-model --backend cpu --gpu-layers 0` with an existing 1.27 GB GGUF. The strict receipt reported `first_token_verified: true`, correct/matching direct-and-gateway arithmetic outputs, and owned-process cleanup (10.968 seconds total). Archive SHA-256 and static PE imports were independently checked before launch; zero direct MSVC/OpenMP runtime imports remained external. The original Ornith service stayed healthy.
+- This validates the current developer Windows machine, **not** a fresh Windows installation, older/non-AVX2 CPU, or complete transitive/delay-load Windows dependency compatibility. The archive remains an internal alpha candidate.
+
 ### Optional Windows app-local MSVC/OpenMP runtime packaging (R3E16)
 
 - Extended the existing explicit `release-build --runtime-dir/--runtime-lib` allowlist for exactly four x64 Visual Studio CRT/OpenMP DLLs and no arbitrary binaries. These inputs remain opt-in, hashed, and manifest-inventoried. A regression verifies default exclusion and explicit inclusion. The resulting ZIP still requires external-machine runtime/ISA testing; bundling alone is not clean-Windows acceptance.
