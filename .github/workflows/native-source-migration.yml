@@ -77,7 +77,7 @@ jobs:
         run: |
           cargo run --locked -- repository-privacy
           python -m unittest discover -s scripts -p "test_*.py" -v
-          python scripts/verify_engine_snapshot.py
+          cargo run --locked -- native-snapshot
 
       - name: Independently validate the sealed source bundle (read-only)
         run: |
@@ -86,8 +86,8 @@ jobs:
       - name: Apply complete privacy-sanitised native source in clean checkout
         run: |
           python scripts/import_native_bundle.py --bundle "${RUNNER_TEMP}/ks-native-bundle" --apply
-          python scripts/verify_engine_snapshot.py
-          python scripts/engine_parity.py --require-complete
+          cargo run --locked -- native-snapshot
+          cargo run --locked -- native-parity --require-complete
 
       - name: Configure isolated CPU-only native engine
         run: |
@@ -132,8 +132,8 @@ jobs:
           set -euo pipefail
           git add -A -- engine/native engine/source-manifest.json
           cargo run --locked -- repository-privacy
-          python scripts/verify_engine_snapshot.py
-          python scripts/engine_parity.py --require-complete
+          cargo run --locked -- native-snapshot
+          cargo run --locked -- native-parity --require-complete
           git diff --cached --check -- engine/source-manifest.json
           if git diff --cached --quiet; then
             echo "Native source already matches the pinned and audited source; no commit required." >> "$GITHUB_STEP_SUMMARY"

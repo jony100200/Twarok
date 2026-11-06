@@ -38,8 +38,8 @@ The source integrity check and import safety tests run without models, GPU acces
 user-specific paths or live services:
 
 ```sh
-python scripts/verify_engine_snapshot.py
-python scripts/engine_parity.py
+cargo run --locked -- native-snapshot
+cargo run --locked -- native-parity
 python -m unittest discover -s scripts -p "test_*.py"
 ```
 
