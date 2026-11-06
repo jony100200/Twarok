@@ -91,7 +91,7 @@ fn imported_dlls(bytes: &[u8]) -> Result<BTreeSet<String>> {
         return Ok(BTreeSet::new());
     }
     ensure!(
-        import_rva != 0 && import_size >= 20 && import_size <= 65_536,
+        import_rva != 0 && (20..=65_536).contains(&import_size),
         "invalid PE import directory"
     );
     let start = file_offset(bytes, &sections, import_rva)?;
