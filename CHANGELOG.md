@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Rust release model preflight and Windows artifact bootstrap (R3E5A)
+
+- The opt-in first-token gate now reuses the bounded GGUF header inspector before launching bundled executables; invalid GGUF magic, missing architecture and zero-tensor files fail closed. Rust fake-host CLI tests cover all three refusals without loading model weights.
+- Existing Windows Vulkan and SYCL ZIPs each passed Rust archive integrity and actual bundled host-help/engine-version startup on the development machine. This does **not** establish CPU first-token inference, GPU execution, build provenance or clean-machine compatibility.
+
 ### Rust opt-in bundled first-token release acceptance (R3E3)
 
 - Added an explicit `release-first-run --model MODEL.GGUF --execute-model` gate that invokes the verified release archive's own existing `twarok smoke --execute`; the default two-step model-free bootstrap is unchanged. The first-token subprocess uses the existing bounded owned-process tree and scrubbed environment, and strict receipt validation emits only allowlisted fields.

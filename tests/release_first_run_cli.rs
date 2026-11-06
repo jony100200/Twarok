@@ -114,6 +114,34 @@ fn fixture_with_host(server_code: &str, host_code: Option<&str>) -> (Root, PathB
     let archive = PathBuf::from(result["archive"].as_str().unwrap());
     (Root(root), archive)
 }
+
+fn gguf_text(buffer: &mut Vec<u8>, text: &str) {
+    buffer.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    buffer.extend_from_slice(text.as_bytes());
+}
+
+// Minimal header-valid GGUF used only with the Rust fake smoke executable.
+// It cannot run inference: the model gate is testing header rejection here.
+fn mock_gguf(path: &Path, has_tensors: bool, has_architecture: bool) {
+    let mut bytes = b"GGUF".to_vec();
+    bytes.extend_from_slice(&3_u32.to_le_bytes());
+    bytes.extend_from_slice(&(has_tensors as u64).to_le_bytes());
+    bytes.extend_from_slice(&(has_architecture as u64).to_le_bytes());
+    if has_architecture {
+        gguf_text(&mut bytes, "general.architecture");
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        gguf_text(&mut bytes, "llama");
+    }
+    if has_tensors {
+        gguf_text(&mut bytes, "token.weight");
+        bytes.extend_from_slice(&1_u32.to_le_bytes());
+        bytes.extend_from_slice(&4_i64.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u64.to_le_bytes());
+    }
+    bytes.resize(8192, 0);
+    fs::write(path, bytes).unwrap();
+}
 const GOOD_SERVER: &str = r#"
 fn main() {
     let arg=std::env::args().nth(1).unwrap_or_default();
@@ -186,7 +214,7 @@ fn first_token_cli_rejects_deceptive_smoke_output_without_leaking_it() {
         ("oversized.gguf", "output too large"),
     ] {
         let model = root.0.join(name);
-        fs::write(&model, vec![17_u8; 8192]).unwrap();
+        mock_gguf(&model, true, true);
         let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
             .arg("release-first-run")
             .arg(&archive)
@@ -214,7 +242,7 @@ fn first_token_cli_rejects_deceptive_smoke_output_without_leaking_it() {
 fn explicit_first_token_cli_accepts_only_strict_redacted_owned_smoke() {
     let (root, archive) = fixture_with_host(GOOD_SERVER, Some(MOCK_SMOKE_HOST));
     let model = root.0.join("secret-model.gguf");
-    fs::write(&model, vec![17_u8; 8192]).unwrap();
+    mock_gguf(&model, true, true);
     let missing_opt_in = Command::new(env!("CARGO_BIN_EXE_twarok"))
         .args(["release-first-run"])
         .arg(&archive)
@@ -258,7 +286,7 @@ fn explicit_first_token_cli_accepts_only_strict_redacted_owned_smoke() {
 fn first_token_cli_refuses_gpu_variant_mismatch_before_launch() {
     let (root, archive) = fixture_with_host(GOOD_SERVER, Some(MOCK_SMOKE_HOST));
     let model = root.0.join("mock.gguf");
-    fs::write(&model, vec![1_u8; 8192]).unwrap();
+    mock_gguf(&model, true, true);
     let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
         .arg("release-first-run")
         .arg(&archive)
@@ -272,6 +300,41 @@ fn first_token_cli_refuses_gpu_variant_mismatch_before_launch() {
     assert_eq!(receipt["verdict"], "FAIL");
     assert!(!receipt["first_token_verified"].as_bool().unwrap());
     assert!(receipt["steps"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn first_token_cli_rejects_invalid_gguf_before_any_bundle_executable_starts() {
+    let (root, archive) = fixture_with_host(GOOD_SERVER, Some(MOCK_SMOKE_HOST));
+    for (name, mode, expected_error) in [
+        ("bad-magic.gguf", 0, "invalid GGUF magic"),
+        ("no-tensors.gguf", 1, "GGUF has no tensors"),
+        ("no-architecture.gguf", 2, "GGUF has no architecture"),
+    ] {
+        let model = root.0.join(name);
+        match mode {
+            0 => fs::write(&model, vec![17_u8; 8192]).unwrap(),
+            1 => mock_gguf(&model, false, true),
+            _ => mock_gguf(&model, true, false),
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
+            .arg("release-first-run")
+            .arg(&archive)
+            .arg("--model")
+            .arg(&model)
+            .arg("--execute-model")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{name} must be rejected");
+        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipt["verdict"], "FAIL", "{name}");
+        assert_eq!(receipt["first_token_verified"], false, "{name}");
+        assert!(receipt["steps"].as_array().unwrap().is_empty(), "{name}");
+        assert!(
+            receipt["error"].as_str().unwrap().contains(expected_error),
+            "unexpected {name} error: {receipt}"
+        );
+        assert!(!receipt.to_string().contains(name));
+    }
 }
 #[test]
 fn first_run_cli_executes_exactly_two_sanitised_commands() {
