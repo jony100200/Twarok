@@ -168,6 +168,57 @@ this development-machine result.
 
 ## Create and verify an offline candidate
 
+### R3E18: portable clean-Windows acceptance without Rust/Python installed
+
+Windows PowerShell 5.1 on the **target** machine can run the repository's
+`scripts/windows_cpu_alpha_acceptance.ps1`. It checks the pinned ZIP SHA-256
+**before extraction**, Windows x64 and the OS's AVX2 feature bit, the bundled
+Rust archive verifier, PE import inventory, four app-local runtime DLLs,
+and the bundled model-free first-run. It emits a redacted, machine-readable
+receipt and fails closed with a nonzero exit code. A real CPU first-token check
+requires **both** an existing small GGUF and `-ExecuteModel` (never implicit).
+Only the model size reaches the receipt, not model paths or generated text.
+
+```powershell
+$zip = 'dist/r3e16/twarok-0.1.0-windows-x86_64.zip'
+$sha = 'cca219cebe5eb97a6ea166b7c2686d2238fd3fde341aed973ffc9cbc4d9f5e04'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows_cpu_alpha_acceptance.ps1 `
+  -Archive $zip -ExpectedSha256 $sha
+# For an explicitly approved model test on a separate Windows environment,
+# additionally provide -Model 'C:/some/small.gguf' -ExecuteModel.
+```
+
+On supported Windows 11 Education/Pro/Enterprise systems, the accompanying
+`scripts/new_windows_sandbox_acceptance.ps1` prepares a **private** `.wsb`
+file without starting the Sandbox or changing Windows features. It maps the
+exact verified ZIP and test script read-only, an optional approved GGUF folder
+read-only, and a separate receipts folder writable to the host. Networking,
+vGPU and clipboard sharing are disabled; memory defaults to 6144 MiB.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/new_windows_sandbox_acceptance.ps1 `
+  -Archive $zip -ExpectedSha256 $sha `
+  -OutputDirectory dist/r3e18-sandbox-acceptance `
+  -Model 'C:/path/to/approved-small.gguf' -ExecuteModel
+# Then, on a system with Windows Sandbox already enabled, open the generated
+# dist/r3e18-sandbox-acceptance/Twarok-CPU-Alpha.wsb file.
+# The acceptance receipt is written to its private receipts/ directory.
+```
+
+Enabling Windows Sandbox is an **administrator action** under Windows optional
+features (`Containers-DisposableClientVM`) and may require a reboot. The
+packaging scripts never request elevation, enable that feature, or launch a
+guest automatically. Before launching a 6144 MiB guest, check host memory
+and any running models; do not starve the existing inference service.
+
+R3E18 development-machine verification: the model-free portable runner
+passed against the exact R3E16 ZIP; SHA-mismatch and model-without-opt-in
+cases failed closed; both offline scripts executed and the generated `.wsb`
+parsed with networking and vGPU disabled. **A Windows Sandbox guest was not
+launched**, so clean-guest acceptance remains open. Windows Sandbox uses the
+host's OS build and virtualized CPU: even a successful run is not proof of
+different Windows versions, CPU models or bare-metal machines.
+
 Pass the actual build paths; the following Windows command is illustrative.
 The native output location depends on your CMake generator.
 
