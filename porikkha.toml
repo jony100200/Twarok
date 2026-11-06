@@ -32,5 +32,13 @@ commands = [
 ]
 timeout_seconds = 600
 
+# Rust-only release-packaging acceptance; fake binaries, never executable/model launch.
+[profiles.release]
+commands = [
+  ["cargo", "test", "--locked", "-j", "1", "release_bundle", "--", "--test-threads=1"],
+  ["cargo", "test", "--locked", "-j", "1", "--test", "release_cli", "--", "--test-threads=1"],
+]
+timeout_seconds = 600
+
 [projects.twarok]
 root = "."

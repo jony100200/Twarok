@@ -13,6 +13,7 @@ pub mod native_integrity;
 pub mod native_recover;
 pub mod probe;
 pub mod proxy;
+pub mod release_bundle;
 pub mod repository_privacy;
 pub mod routing_trace;
 pub mod run;
