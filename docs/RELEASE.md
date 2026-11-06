@@ -61,11 +61,13 @@ For a small, CPU-only Windows candidate, configure the pinned native tree in
 an **isolated** build directory, not an existing shared build directory:
 
 ```powershell
+$sourceLock = Get-Content engine/source-lock.json | ConvertFrom-Json
 cmake -S engine/native -B build/native-cpu -G "Visual Studio 17 2022" -A x64 `
   -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF `
   -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_SYCL=OFF `
-  -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF `
-  -DLLAMA_BUILD_UI=OFF -DLLAMA_CURL=OFF
+  -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_TESTS=OFF `
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_CURL=OFF `
+  "-DLLAMA_BUILD_COMMIT=$($sourceLock.source_commit)" -DLLAMA_BUILD_NUMBER=0
 cmake --build build/native-cpu --config Release --target llama-server --parallel 2
 cargo build --release --locked -j 1
 ```
@@ -74,6 +76,19 @@ Disabling the optional UI prevents this headless release build from fetching
 web assets during compilation. Check `llama-server --version` against the
 intended checkout before packaging: an old CPU build can pass archive hash
 checks while containing a different engine revision.
+`LLAMA_BUILD_TOOLS=ON` is required because upstream CMake nests the server
+target under `tools/`; disabling it silently omits the `llama-server` project.
+When the native source is vendored inside Twarok's Git checkout, CMake's
+automatic Git metadata can name Twarok's host commit instead of the pinned
+native commit. Set the version override from `engine/source-lock.json`,
+verify the exact `--version` output, and save the source-integrity results,
+CMake cache options, compiler identity and binary SHA-256 values as a private
+build receipt. R3E14 rebuilt the Windows AVX2 CPU engine in a new isolated
+directory with these checks; its `llama-server --version` reports the pinned
+`ffa301955ea07820b6bb238b04ebe8b25f21d877` commit instead of the older
+binary's unrelated `74198da` version. The pinned snapshot includes two
+explicitly audited overrides. This is traceable **local** build provenance,
+not an independent bit-for-bit reproducible-build attestation.
 `GGML_NATIVE=OFF` is also essential here: when enabled on an AVX-512-capable
 build machine it can silently produce an AVX-512-only CPU engine. This recipe
 explicitly targets **AVX2** as its minimum supported CPU instruction set;

@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Fresh pinned-source Windows native build provenance (R3E14)
+
+- Rebuilt the Windows AVX2 CPU native engine in an isolated CMake directory after strict source snapshot/parity acceptance, using an explicit commit identity from `engine/source-lock.json`. Confirmed the resulting server reports the pinned native commit rather than the older binary's mismatched version. The build recipe now requires `LLAMA_BUILD_TOOLS=ON` and a pinned native version override; local build receipts do not constitute independent reproducible-build proof.
+
 ### Bounded reachable-history content screening (R3E13)
 
 - Add opt-in `twarok repository-privacy --history --secrets`: scan all reachable Git blobs through bounded `git cat-file --batch` with high-confidence credential patterns, redacted rule counts and an explicit HOLD on unresolved matches. A deleted synthetic credential fixture proves the content gate detects historical secrets. The repository scan passed after an exactly pinned upstream documentation placeholder was reviewed and narrowly exempted. This is not an exhaustive secrets guarantee or an unreachable-object scan.
