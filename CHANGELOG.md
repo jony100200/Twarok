@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Offline clean-Windows acceptance harness (R3E18)
+
+- Added PowerShell 5.1 `windows_cpu_alpha_acceptance.ps1`: verify ZIP SHA-256 before extraction, target x64/AVX2 support, bundled release manifest and Windows PE runtime imports, then run model-free bootstrap or one explicitly opted-in CPU GGUF first-token check. Redacted JSON receipt and fail-closed behavior require no installed Rust/Python.
+- Added `new_windows_sandbox_acceptance.ps1`: stage a verified ZIP and create an offline Windows Sandbox `.wsb` using read-only inputs and optional GGUF mapping, separate receipt mapping, disabled network/vGPU/clipboard, and bounded guest RAM. On the development machine, model-free acceptance and both negative safety tests passed; generated XML parsed. Sandbox feature was unavailable to launch without administrator setup, so **no clean-guest result is claimed**.
+
 ### App-local Windows CPU ZIP: real GGUF first token (R3E17)
 
 - The exact R3E16 app-local Windows AVX2 CPU ZIP, including the four explicitly bundled MSVC/OpenMP runtime DLLs, passed `release-first-run --execute-model --backend cpu --gpu-layers 0` with an existing 1.27 GB GGUF. The strict receipt reported `first_token_verified: true`, correct/matching direct-and-gateway arithmetic outputs, and owned-process cleanup (10.968 seconds total). Archive SHA-256 and static PE imports were independently checked before launch; zero direct MSVC/OpenMP runtime imports remained external. The original Ornith service stayed healthy.
