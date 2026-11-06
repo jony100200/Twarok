@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::OnceLock,
@@ -470,6 +470,12 @@ pub fn verify(archive: &Path) -> Result<Value> {
         "release ZIP must be a regular bounded file"
     );
     let mut z = ZipArchive::new(File::open(archive)?)?;
+    verify_archive(&mut z)
+}
+
+/// Reuse the same strict verifier on the already-open ZIP before extracting.
+/// Keeping the open handle prevents a path-substitution between these phases.
+pub(crate) fn verify_archive<R: Read + Seek>(z: &mut ZipArchive<R>) -> Result<Value> {
     ensure!(
         (3..=MAX_MEMBERS).contains(&z.len()),
         "unsafe ZIP entry count"

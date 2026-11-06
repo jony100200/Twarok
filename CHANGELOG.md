@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Rust model-free release first-run bootstrap (R3D)
+
+- Added explicit `twarok release-first-run ARCHIVE [--timeout-seconds N]` (1–120s). It reuses the already-written Rust ZIP verifier, then extracts only approved members to a private disposable directory with hash rechecks, launches bundled `twarok --help` and `llama-server --version` with a scrubbed process environment, bounded stdout/stderr and owned-child timeouts, and emits a fail-closed JSON receipt.
+- Rust unit tests and black-box tests with Rust-compiled fake native programs cover happy path, platform mismatch, corrupt archive, empty output/nonzero exit, secret-environment scrubbing and timeouts. Legacy Python remains for opt-in model/GPU first-token acceptance; a verified ZIP or model-free launch is not executable provenance, first-token proof or GPU evidence.
+
 ### Rust offline release ZIP builder and verifier (R3C)
 
 - Added Rust `twarok release-build` and `twarok release-verify` (pinned `zip` 9.3.0, avoiding the older versions covered by 2026 extraction advisories): offline deterministic ZIP creation from explicit compiled host/native files and allowlisted vendor runtime DLLs, with bounded inputs, streaming SHA-256, stable 1980 ZIP timestamps and permissions, deterministic member order, case/path/symlink rejection, and manifest/digest verification. Refuses an existing output or staged archive. No model, native engine or GPU is executed.

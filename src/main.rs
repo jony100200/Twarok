@@ -118,6 +118,12 @@ enum Command {
     },
     /// Validate offline release ZIP hashes, manifest, runtime allowlist and archive safety.
     ReleaseVerify { archive: PathBuf },
+    /// Execute only --help/--version from an isolated, verified bundle. Never loads a model.
+    ReleaseFirstRun {
+        archive: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        timeout_seconds: u64,
+    },
     /// Verify the pinned native engine snapshot without compiling or running models.
     NativeSnapshot {
         #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
@@ -557,6 +563,23 @@ async fn dispatch(command: Command) -> Result<()> {
                 .join()
                 .map_err(|_| anyhow::anyhow!("verification worker panicked"))??;
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::ReleaseFirstRun {
+            archive,
+            timeout_seconds,
+        } => {
+            let worker = std::thread::Builder::new()
+                .name("twarok-first-run".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || twarok::release_first_run::bootstrap(&archive, timeout_seconds))?;
+            let receipt = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("bootstrap worker panicked"))?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+            anyhow::ensure!(
+                receipt["verdict"] == "PASS",
+                "release first-run bootstrap failed"
+            );
         }
         Command::NativeSnapshot { root } => {
             println!(

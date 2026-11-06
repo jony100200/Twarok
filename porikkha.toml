@@ -40,5 +40,14 @@ commands = [
 ]
 timeout_seconds = 600
 
+# Rust first-run bootstrap: verified ZIP + real Rust fake CLI processes only.
+# No model, network listener or GPU activity.
+[profiles.bootstrap]
+commands = [
+  ["cargo", "test", "--locked", "-j", "1", "release_first_run", "--", "--test-threads=1"],
+  ["cargo", "test", "--locked", "-j", "1", "--test", "release_first_run_cli", "--", "--test-threads=1"],
+]
+timeout_seconds = 600
+
 [projects.twarok]
 root = "."
