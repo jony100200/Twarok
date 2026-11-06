@@ -5,6 +5,24 @@ executables. It does not build or load a model, contact the network, install
 drivers, start a service, or publish anything. Passing an archive checksum
 is not proof of executable provenance or inference correctness.
 
+## Interrupted native source import recovery (Rust)
+
+The native transfer importer requires an explicit `--apply` flag and stages under `engine/.native-apply-PID-NN`. Replacing the native tree and manifest takes several filesystem renames; it is **not a crash-atomic transaction**.
+
+If an import is interrupted, preserve the original backup and inspect the exact journal directory under `engine/`:
+
+```sh
+cargo run --locked -- native-recover --journal .native-apply-PID-NN
+```
+
+Inspection validates every candidate original source file and manifest against the Git index and rejects unrecognised, modified or symlinked backups. To explicitly restore the verified pre-import tree:
+
+```sh
+cargo run --locked -- native-recover --journal .native-apply-PID-NN --restore
+```
+
+Rust uses a persistent, Git-ignored `engine/.native-apply.lock` with an operating-system-exclusive file lock. A concurrent Rust importer prevents recovery; an unlocked valid marker left after a process crash is reusable. Unrecognised legacy markers fail closed and require operator inspection. Recovery quarantines partially installed data inside the journal and preserves the journal itself for review. Verify the recovered Git checkout before explicitly cleaning the retained journal. A new `--apply` is refused while interrupted staging remains. This does not provide power-failure atomicity or protect against uncooperative external writers.
+
 ## Acceptance prerequisites
 
 1. Use a clean, reviewed commit. Run native inventory checks:

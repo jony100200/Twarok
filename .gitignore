@@ -34,6 +34,9 @@
 **/venv/
 **/node_modules/
 
+# Cooperative native import/recovery OS lock (persistent for crash recovery)
+/engine/.native-apply.lock
+
 # Python test caches
 **/__pycache__/
 **/*.pyc

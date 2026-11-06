@@ -2,7 +2,15 @@
 
 Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
 
-## Unreleased — 5 November 2026
+## Unreleased — 6 November 2026
+
+### Rust native import recovery (R3B.1)
+
+- Added explicit `twarok native-recover --journal NAME [--restore]`: inspect and restore only Git-index-verified original native files/manifest after an interrupted import. Recovery quarantines partially installed content instead of overwriting it and leaves journal evidence for manual review. Repeated or tampered recovery, unexpected Git changes and unknown journal paths fail closed.
+- Replaced the one-shot sentinel with a persistent Git-ignored lock file guarded by Rust's standard-library OS file lock; a valid unlocked marker can be reused after process termination, while concurrent Rust import/recovery is blocked. Unrecognised legacy markers still require manual inspection.
+- Model-free Rust tests cover interrupted rename phases, resuming partial recovery, malicious or corrupted originals, stale locks, quarantine collisions and path traversal. Rename sequences remain **non-crash-atomic**; this adds a recovery path, not a claim of durable multi-file transaction atomicity.
+
+## 5 November 2026
 
 ### Rust native-source staged apply (R3B)
 

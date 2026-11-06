@@ -86,6 +86,17 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Inspect or explicitly restore a prior Git-index-verifiable native source after an interrupted import.
+    NativeRecover {
+        #[arg(long, value_name = "JOURNAL_NAME")]
+        journal: String,
+        #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
+        root: PathBuf,
+        /// Restore only the original source/manifest verified against the Git index.
+        /// Quarantine new files and retain the journal for manual inspection.
+        #[arg(long)]
+        restore: bool,
+    },
     /// Verify the pinned native engine snapshot without compiling or running models.
     NativeSnapshot {
         #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
@@ -459,6 +470,18 @@ async fn dispatch(command: Command) -> Result<()> {
                 twarok::native_apply::apply(&root, &bundle)?
             } else {
                 twarok::native_bundle::verify(&root, &bundle)?
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::NativeRecover {
+            journal,
+            root,
+            restore,
+        } => {
+            let report = if restore {
+                twarok::native_recover::restore(&root, &journal)?
+            } else {
+                twarok::native_recover::inspect(&root, &journal)?
             };
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
