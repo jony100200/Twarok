@@ -32,9 +32,19 @@ fn library_pattern() -> &'static Regex {
 fn runtime_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:sycl\d+|mkl_[a-z0-9_]+(?:\.\d+)?|dnnl|tbb\d*|svml_dispmd|libmmd|libiomp5md|ur_[a-z0-9_]+|pi_[a-z0-9_]+|umf|libhwloc-\d+)\.dll$")
+        Regex::new(r"(?i)^(?:sycl\d+|mkl_[a-z0-9_]+(?:\.\d+)?|dnnl|tbb\d*|svml_dispmd|libmmd|libiomp5md|ur_[a-z0-9_]+|pi_[a-z0-9_]+|umf|libhwloc-\d+|msvcp140|vcomp140|vcruntime140|vcruntime140_1)\.dll$")
             .expect("static vendor library pattern")
     })
+}
+fn windows_app_local_runtime(name: &str) -> bool {
+    [
+        "msvcp140.dll",
+        "vcomp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+    ]
+    .iter()
+    .any(|allowed| name.eq_ignore_ascii_case(allowed))
 }
 fn version_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -300,6 +310,10 @@ fn collect(request: &BuildRequest, revision: &str, version: &str) -> Result<Bund
             "unapproved vendor runtime library"
         );
         ensure!(
+            request.platform == "windows-x86_64" || !windows_app_local_runtime(name),
+            "MSVC app-local runtime is permitted only in Windows x86-64 bundles"
+        );
+        ensure!(
             requested.insert(name.to_ascii_lowercase()),
             "duplicate requested runtime library"
         );
@@ -559,6 +573,10 @@ pub(crate) fn verify_archive<R: Read + Seek>(z: &mut ZipArchive<R>) -> Result<Va
             "unapproved runtime library in manifest"
         );
         ensure!(
+            platform == "windows-x86_64" || !windows_app_local_runtime(name),
+            "MSVC app-local runtime is permitted only in Windows x86-64 bundles"
+        );
+        ensure!(
             !runtimes.keys().any(|key| key.eq_ignore_ascii_case(name)),
             "duplicate runtime manifest library"
         );
@@ -710,6 +728,43 @@ mod tests {
             .items
             .values()
             .any(|x| x.sha == hash(b"NEVER_PACKAGE")));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn explicit_windows_app_local_msvc_runtime_is_exact_and_opt_in() {
+        let (root, mut request) = fixture("msvc-local");
+        let allowed = [
+            "msvcp140.dll",
+            "vcomp140.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
+        ];
+        for name in allowed {
+            fs::write(root.join("runtime").join(name), b"MZ-TEST-FIXTURE").unwrap();
+            assert!(runtime_pattern().is_match(name));
+            assert!(windows_app_local_runtime(name));
+        }
+        let default = collect(&request, &"a".repeat(40), "0.1.0").unwrap();
+        assert!(default.manifest["runtime_libraries"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        request.runtime_libs = allowed.iter().map(|v| (*v).to_owned()).collect();
+        let with_local = collect(&request, &"a".repeat(40), "0.1.0").unwrap();
+        assert_eq!(
+            with_local.manifest["runtime_libraries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        for name in allowed {
+            assert!(with_local.items.contains_key(&format!("bin/{name}")));
+        }
+        assert!(!runtime_pattern().is_match("msvcp140_custom.dll"));
+        assert!(!runtime_pattern().is_match("vcruntime140_2.dll"));
+        request.runtime_libs.push("msvcp140_custom.dll".into());
+        assert!(collect(&request, &"a".repeat(40), "0.1.0").is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Optional Windows app-local MSVC/OpenMP runtime packaging (R3E16)
+
+- Extended the existing explicit `release-build --runtime-dir/--runtime-lib` allowlist for exactly four x64 Visual Studio CRT/OpenMP DLLs and no arbitrary binaries. These inputs remain opt-in, hashed, and manifest-inventoried. A regression verifies default exclusion and explicit inclusion. The resulting ZIP still requires external-machine runtime/ISA testing; bundling alone is not clean-Windows acceptance.
+
 ### Fresh pinned-source Windows CPU release-bundle inference (R3E15)
 
 - The new R3E14 Windows AVX2 ZIP (native engine explicitly built from pinned source `ffa301955ea07820b6bb238b04ebe8b25f21d877`) passed a real 1.27 GB GGUF first-token acceptance test: CPU-only load, correct and matching native direct/gateway arithmetic outputs, owned process cleanup, and `first_token_verified: true`. A memory preflight initially held the load when free RAM fell below 6 GiB; the later admitted single test passed while the separately managed Ornith service remained healthy.
