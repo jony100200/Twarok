@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Isolated Windows CPU release-candidate bootstrap (R3E5B)
+
+- Rebuilt the CPU-only native `llama-server` and release-mode Rust host from the same checked-out Twarok revision, rather than packaging an older prebuilt native executable. Native source snapshot and complete source parity passed; the server version reported the intended Git revision. The candidate's build disables the optional UI asset download.
+- The ten-file Windows CPU ZIP passed Rust archive verification and real bundled host-help/native-version startup. This is **model-free development-machine** acceptance only; real-GGUF CPU first-token, fresh-machine dependencies, Linux and GPU hardware verification remain open. The candidate remains private and unmerged.
+
 ### Rust release model preflight and Windows artifact bootstrap (R3E5A)
 
 - The opt-in first-token gate now reuses the bounded GGUF header inspector before launching bundled executables; invalid GGUF magic, missing architecture and zero-tensor files fail closed. Rust fake-host CLI tests cover all three refusals without loading model weights.

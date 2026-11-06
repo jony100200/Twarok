@@ -41,6 +41,23 @@ Rust uses a persistent, Git-ignored `engine/.native-apply.lock` with an operatin
    does not automatically discover system or vendor runtime dependencies.
    Verify any remaining dependency on a clean target system.
 
+For a small, CPU-only Windows candidate, configure the pinned native tree in
+an **isolated** build directory, not an existing shared build directory:
+
+```powershell
+cmake -S engine/native -B build/native-cpu -G "Visual Studio 17 2022" -A x64 `
+  -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_SYCL=OFF `
+  -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF `
+  -DLLAMA_BUILD_UI=OFF -DLLAMA_CURL=OFF
+cmake --build build/native-cpu --config Release --target llama-server --parallel 2
+cargo build --release --locked -j 1
+```
+
+Disabling the optional UI prevents this headless release build from fetching
+web assets during compilation. Check `llama-server --version` against the
+intended checkout before packaging: an old CPU build can pass archive hash
+checks while containing a different engine revision.
+
 ## Create and verify an offline candidate
 
 Pass the actual build paths; the following Windows command is illustrative.
