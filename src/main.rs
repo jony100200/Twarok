@@ -74,6 +74,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Rust-native privacy gate for tracked paths and public guides.
+    RepositoryPrivacy {
+        #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
+        root: PathBuf,
+    },
     Inspect {
         #[arg(value_name = "MODEL.GGUF")]
         model: PathBuf,
@@ -419,6 +424,17 @@ async fn dispatch(command: Command) -> Result<()> {
             }
             if report.worst == Some(twarok::doctor::Verdict::Fail) {
                 std::process::exit(1);
+            }
+        }
+        Command::RepositoryPrivacy { root } => {
+            let findings = twarok::repository_privacy::verify(&root)?;
+            if findings.is_empty() {
+                println!("Repository privacy gate PASS: tracked paths and public guides verified");
+            } else {
+                for finding in &findings {
+                    eprintln!("{finding}");
+                }
+                anyhow::bail!("Repository privacy gate FAILED (rule identifiers only)");
             }
         }
         Command::Inspect { model } => {

@@ -9,6 +9,7 @@ pub mod memory;
 pub mod memory_profile;
 pub mod probe;
 pub mod proxy;
+pub mod repository_privacy;
 pub mod routing_trace;
 pub mod run;
 pub mod serving;

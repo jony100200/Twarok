@@ -14,7 +14,7 @@ Thank you for looking. Twarok is small enough that one person can read all of it
 - **Fail closed.** A flag the engine does not advertise is refused, not dropped. A plan that cannot fit says why, with the numbers.
 - **No hidden rules.** Every floor, reserve and threshold is a named constant with a comment that says what measurement justified it. If you cannot name the measurement, do not add the rule.
 - **The native tree is pinned.** `engine/native` is imported from a locked source list; do not edit it by hand. Engine changes go to the fork and arrive through `scripts/relock_native_engine.py`.
-- **Nothing private.** No machine paths, no personal data, no model weights in the repository. `scripts/verify_repository_privacy.py` runs in CI and must pass.
+- **Nothing private.** No machine paths, no personal data, no model weights in the repository. The Rust `cargo run --locked -- repository-privacy` gate runs in CI and must pass.
 
 ## Before you open a pull request
 
@@ -24,7 +24,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 python -m unittest discover -s scripts -p "test_*.py"
 python scripts/verify_engine_snapshot.py
-python scripts/verify_repository_privacy.py
+cargo run --locked -- repository-privacy
 ```
 
 Keep the change focused, explain in the description what you measured, and put the evidence boundary in the changelog entry: what the change proves, and what it does not.
