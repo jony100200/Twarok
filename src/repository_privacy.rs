@@ -5,6 +5,7 @@
 //! The tool prints only rule identifiers, never offending file contents.
 use anyhow::{bail, Context, Result};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     path::Path,
@@ -277,6 +278,46 @@ pub fn verify(root: &Path) -> Result<Vec<String>> {
     Ok(findings)
 }
 
+/// Check filenames touched anywhere in reachable Git history (all refs).
+/// This is a PATH audit, not a historical blob-content/credential scan.
+/// A former private file must still block publication after deletion.
+pub fn verify_history_paths(root: &Path) -> Result<Vec<String>> {
+    let result = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "--no-pager",
+            "log",
+            "--all",
+            "--name-only",
+            "-z",
+            "--format=",
+            "--diff-filter=ACMRT",
+        ])
+        .output()
+        .context("git history path inventory unavailable")?;
+    if !result.status.success() {
+        bail!("cannot inspect Git history paths");
+    }
+    if result.stdout.len() > 32 * 1024 * 1024 {
+        bail!("Git history path inventory too large for bounded audit");
+    }
+    let mut flagged = BTreeSet::new();
+    for raw in result
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|p| !p.is_empty())
+    {
+        let rel = std::str::from_utf8(raw).context("historical path is not valid UTF-8")?;
+        // The pinned vendor npmrc exemption is still checked against the
+        // current copy; historical contents require a separate blob audit.
+        if private_path(rel) && !approved_native_npmrc(root, rel)? {
+            flagged.insert(format!("historical_private_path:{rel}"));
+        }
+    }
+    Ok(flagged.into_iter().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +445,51 @@ mod tests {
         assert!(!approved_native_npmrc(&path, PINNED_NATIVE_NPMRC).unwrap());
         assert!(!approved_native_npmrc(&path, "another/.npmrc").unwrap());
         let _ = fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn deleted_private_path_remains_blocked_by_opt_in_history_gate() {
+        let root = std::env::temp_dir().join(format!(
+            "twarok-privacy-history-fixture-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "Git history fixture failed");
+        };
+        git(&["init", "-q"]);
+        fs::write(root.join("secrets.json"), "private fixture").unwrap();
+        git(&["add", "--", "secrets.json"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "add",
+        ]);
+        fs::remove_file(root.join("secrets.json")).unwrap();
+        git(&["add", "-u"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "delete",
+        ]);
+        assert!(verify(&root).unwrap().is_empty());
+        assert_eq!(
+            verify_history_paths(&root).unwrap(),
+            ["historical_private_path:secrets.json"]
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }
