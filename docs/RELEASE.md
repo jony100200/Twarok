@@ -122,6 +122,31 @@ imports: `msvcp140.dll`, `vcomp140.dll`, `vcruntime140.dll`, and
 machine. The report is `INVENTORY_ONLY`: it does not certify versions,
 transitive OS dependencies, delay-load imports, or any clean-machine runtime.
 
+For an **optional app-local Windows CPU ZIP**, the Rust packager can now
+include the four exact DLLs above through repeated `--runtime-dir` and
+`--runtime-lib` arguments. Source them from the matching **x64 Visual Studio
+Redist** directories (`VC/Redist/MSVC/<toolset>/x64/Microsoft.VC143.CRT`
+and `.../x64/Microsoft.VC143.OpenMP`), not from the running Windows
+`System32` installation. Example, after locating the installed x64 folders:
+
+```powershell
+twarok release-build --root . --platform windows-x86_64 --variant cpu `
+  --host target/release/twarok.exe `
+  --native-dir build/native-cpu/bin/Release --output-dir dist/cpu-app-local `
+  --runtime-dir $crtDir --runtime-dir $openMpDir `
+  --runtime-lib msvcp140.dll --runtime-lib vcomp140.dll `
+  --runtime-lib vcruntime140.dll --runtime-lib vcruntime140_1.dll
+twarok release-verify dist/cpu-app-local/twarok-0.1.0-windows-x86_64.zip
+twarok release-pe-imports dist/cpu-app-local/twarok-0.1.0-windows-x86_64.zip
+```
+
+The runtime file names are allowlisted, explicitly requested, hashed and
+listed in `MANIFEST.json`; the default bundle remains unchanged. Confirm the
+PE-import report's remaining external imports after bundling, and update
+packaged runtime DLLs when deploying a new runtime version. App-local
+dependencies reduce prerequisites but **do not prove** clean-Windows
+compatibility, CPU ISA support or complete transitive/delay-load closure.
+
 ## Create and verify an offline candidate
 
 Pass the actual build paths; the following Windows command is illustrative.
