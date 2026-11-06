@@ -101,6 +101,32 @@ and a native output directory containing `llama-server` and the
 appropriate `.so` files. Unsupported platforms fail explicitly rather than
 being relabelled.
 
+### Linux acceptance from a Windows-connected Setu node
+
+Setu's Windows-to-Linux path mapping gives the Linux worker access to the
+same files, but **does not translate Git worktree metadata**. A linked Windows
+worktree can have a `.git` file pointing at an absolute Windows path, which
+Linux Git cannot resolve. Do not edit that pointer or repurpose another
+agent's checkout. Also avoid interpreting cross-OS line-ending changes in a
+shared Windows checkout as real source changes.
+
+Instead prepare a separate reviewed checkout with its own `.git` directory
+and LF files, then verify its cleanliness from **both** hosts:
+
+```sh
+git -c core.autocrlf=false clone --local --branch <reviewed-branch> <source-repo> <isolated-checkout>
+git -C <isolated-checkout> config core.autocrlf false
+git -C <isolated-checkout> status --short
+```
+
+Use the actual paths permitted by the existing Setu worker. Prefer an
+isolated Linux-native filesystem checkout for compilation. Setu's Linux
+worker may permit a narrow set of read-only commands but reject Cargo or
+CMake commands under its trusted-command policy. A successful `pwd`, `uname`
+or Git status proves **transport/checkout access only**, never a Linux
+binary build or release acceptance. Obtain an approved build/test command
+profile before running Linux compilation; do not bypass the worker allowlist.
+
 The Rust release builder is the default; the previous `scripts/package_release.py`
 remains available as a parity oracle/rollback until remote Windows and Linux
 release gates are accepted. The Rust and Python ZIP writers can emit different
