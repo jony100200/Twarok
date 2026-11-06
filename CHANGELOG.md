@@ -4,6 +4,13 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 5 November 2026
 
+### Rust-native repository privacy gate
+
+- Added `twarok repository-privacy` and its dependency-free Rust checks for tracked private paths, pinned native `.npmrc` identity, and public-guide path/address patterns. The original Python gate is retained temporarily as comparison evidence; both ordinary source CI and native-source-transfer CI now run the Rust gate instead.
+- Exact existing-checkout acceptance matches the Python baseline. Six original Rust tests plus one tracked-file Git fixture test passed; the complete model-free suite now has 126 library and 14 CLI/integration tests passing. No model was loaded and no inference or GPU performance was measured.
+- The native-source importer and snapshot parity remain Python-based pending separately verified replacements. Rust portability on Linux CI remains a separate acceptance gate.
+
+
 ### Offline routing-consistency feasibility report
 
 - Added `twarok route-trace --trace FILE --experts N --cache-entries K [--segment-callbacks 64]` and `src/routing_trace.rs`. It parses the existing native routing-trace format without loading models, deduplicates selected experts per callback and reports per-layer previous-callback recall and the best hindsight-fixed expert set within each bounded callback segment. Parameters are explicit; malformed traces and oversize files fail closed. This is an **offline upper bound**, not a live cache policy or a speedup claim.

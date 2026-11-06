@@ -25,8 +25,9 @@ jobs:
           python-version: "3.12"
       - name: Verify portable Python tooling syntax
         run: python -m py_compile scripts/import_native_engine.py scripts/import_native_bundle.py scripts/verify_engine_snapshot.py scripts/engine_parity.py scripts/test_import_native_engine.py scripts/test_import_native_bundle.py scripts/verify_repository_privacy.py scripts/test_verify_repository_privacy.py
-      - name: Reject tracked local settings and machine-specific public guides
-        run: python scripts/verify_repository_privacy.py
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Reject tracked local settings and machine-specific public guides (Rust)
+        run: cargo run --locked -- repository-privacy
       - name: Run offline native import safety tests
         run: python -m unittest discover -s scripts -p "test_*.py" -v
       - name: Verify pinned imported C++ source identity

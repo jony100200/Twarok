@@ -1,0 +1,408 @@
+//! Repository privacy acceptance. This replaces the Python privacy gate,
+//! preserving its tracked-file checks, pinned native npm configuration and
+//! public-guide pattern checks without adding Rust dependencies.
+//!
+//! The tool prints only rule identifiers, never offending file contents.
+use anyhow::{bail, Context, Result};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+const PRIVATE_NAMES: &[&str] = &[
+    ".env",
+    "settings.local.json",
+    "local_settings.py",
+    "credentials.json",
+    "secrets.json",
+    "id_rsa",
+    "id_ed25519",
+    "known_hosts",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "cookies.txt",
+    "token.json",
+    "tokens.json",
+];
+const PRIVATE_DIRS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".idea",
+    ".vscode",
+    ".cache",
+];
+const PRIVATE_SUFFIXES: &[&str] = &[".pem", ".p12", ".pfx", ".jks", ".keystore"];
+const PINNED_NATIVE_NPMRC: &str = "engine/native/tools/ui/.npmrc";
+const PINNED_NATIVE_NPMRC_SHA: &str = "0a690322a452d2da8990615bc9823cda6cd055c9";
+const PUBLIC_GUIDES: &[&str] = &["README.md", "engine/README.md"];
+
+/// Match the legacy gate's repository-relative private-file classification.
+pub fn private_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    let parts: Vec<&str> = normalized
+        .split('/')
+        .filter(|piece| !piece.is_empty() && *piece != ".")
+        .collect();
+    if parts.is_empty() || parts.contains(&"..") {
+        return true;
+    }
+    let lower: Vec<String> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
+    let Some(name) = lower.last() else {
+        return true;
+    };
+    lower[..lower.len() - 1]
+        .iter()
+        .any(|piece| PRIVATE_DIRS.contains(&piece.as_str()))
+        || PRIVATE_NAMES.contains(&name.as_str())
+        || PRIVATE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        || (name.starts_with(".env.") && name != ".env.example" && name != ".env.sample")
+        || matches!(
+            name.as_str(),
+            "settings.local.yaml" | "settings.local.yml" | "settings.local.toml"
+        )
+}
+
+fn ascii_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Python regex compatibility for drive-root syntax: (not word) Letter:/ or Letter:\.
+fn windows_absolute(text: &str) -> bool {
+    let data = text.as_bytes();
+    data.windows(3).enumerate().any(|(i, window)| {
+        window[0].is_ascii_alphabetic()
+            && window[1] == b':'
+            && matches!(window[2], b'/' | b'\\')
+            && (i == 0 || !ascii_word(data[i - 1]))
+    })
+}
+
+/// Python regex compatibility for /home/<user> and /Users/<user>.
+fn user_home(text: &str) -> bool {
+    let data = text.as_bytes();
+    for (i, _) in data.iter().enumerate() {
+        for prefix in [b"/home/".as_slice(), b"/Users/".as_slice()] {
+            if data[i..].starts_with(prefix)
+                && (i == 0 || (!ascii_word(data[i - 1]) && data[i - 1] != b'/'))
+            {
+                if let Some(&next) = data.get(i + prefix.len()) {
+                    if !next.is_ascii_whitespace() && !matches!(next, b'/' | b'<' | b'>') {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn parse_octet(data: &[u8], pos: &mut usize) -> bool {
+    let from = *pos;
+    while *pos < data.len() && data[*pos].is_ascii_digit() && *pos - from < 3 {
+        *pos += 1;
+    }
+    *pos > from
+}
+fn consume_dot(data: &[u8], pos: &mut usize) -> bool {
+    if data.get(*pos) == Some(&b'.') {
+        *pos += 1;
+        true
+    } else {
+        false
+    }
+}
+
+fn private_lan(text: &str) -> bool {
+    let data = text.as_bytes();
+    for i in 0..data.len() {
+        if i > 0 && (data[i - 1].is_ascii_digit() || data[i - 1] == b'.') {
+            continue;
+        }
+        let (mut pos, prefix) = if data[i..].starts_with(b"192.168.") {
+            (i + 8, 2)
+        } else if data[i..].starts_with(b"10.") {
+            (i + 3, 3)
+        } else if data[i..].starts_with(b"172.") {
+            let mut start = i + 4;
+            if !parse_octet(data, &mut start) {
+                continue;
+            }
+            let Ok(group) = text[i + 4..start].parse::<u8>() else {
+                continue;
+            };
+            if !(16..=31).contains(&group) || !consume_dot(data, &mut start) {
+                continue;
+            }
+            (start, 2)
+        } else {
+            continue;
+        };
+        let mut valid = true;
+        for n in 0..prefix {
+            if !parse_octet(data, &mut pos) {
+                valid = false;
+                break;
+            }
+            if n + 1 != prefix && !consume_dot(data, &mut pos) {
+                valid = false;
+                break;
+            }
+        }
+        if valid && (pos == data.len() || !(data[pos].is_ascii_digit() || data[pos] == b'.')) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Return only named findings. Never return or print the private matches.
+pub fn guide_findings(text: &str) -> Vec<&'static str> {
+    let mut findings = Vec::new();
+    if windows_absolute(text) {
+        findings.push("windows_absolute_path");
+    }
+    if user_home(text) {
+        findings.push("user_home_path");
+    }
+    if private_lan(text) {
+        findings.push("private_lan_address");
+    }
+    findings
+}
+
+fn tracked_paths(root: &Path) -> Result<Vec<String>> {
+    let result = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .context("git ls-files is unavailable")?;
+    if !result.status.success() {
+        bail!("cannot read tracked file list");
+    }
+    let mut paths = Vec::new();
+    for path in result
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|p| !p.is_empty())
+    {
+        paths.push(
+            std::str::from_utf8(path)
+                .context("tracked path is not valid UTF-8")?
+                .to_owned(),
+        );
+    }
+    Ok(paths)
+}
+
+fn git_blob_sha(root: &Path, bytes: &[u8]) -> Result<String> {
+    let mut child = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("git hash-object is unavailable")?;
+    child
+        .stdin
+        .take()
+        .context("hash-object stdin unavailable")?
+        .write_all(bytes)?;
+    let result = child.wait_with_output()?;
+    if !result.status.success() {
+        bail!("git hash-object failed");
+    }
+    let sha = std::str::from_utf8(&result.stdout)
+        .context("invalid hash-object output")?
+        .trim();
+    if sha.len() != 40 || !sha.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        bail!("invalid git object identifier");
+    }
+    Ok(sha.to_owned())
+}
+
+fn approved_native_npmrc(root: &Path, rel: &str) -> Result<bool> {
+    if rel != PINNED_NATIVE_NPMRC {
+        return Ok(false);
+    }
+    let bytes = fs::read(root.join(rel)).context("cannot read native npm configuration")?;
+    if bytes.len() > 1024 * 1024 {
+        return Ok(false);
+    }
+    if git_blob_sha(root, &bytes)? == PINNED_NATIVE_NPMRC_SHA {
+        return Ok(true);
+    }
+    let mut canonical = Vec::with_capacity(bytes.len());
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        if bytes[cursor..].starts_with(b"\r\n") {
+            canonical.push(b'\n');
+            cursor += 2;
+        } else {
+            canonical.push(bytes[cursor]);
+            cursor += 1;
+        }
+    }
+    Ok(git_blob_sha(root, &canonical)? == PINNED_NATIVE_NPMRC_SHA)
+}
+
+/// Reports rule identifiers only. Non-zero results must block release.
+pub fn verify(root: &Path) -> Result<Vec<String>> {
+    let mut findings = Vec::new();
+    for rel in tracked_paths(root)? {
+        if private_path(&rel) && !approved_native_npmrc(root, &rel)? {
+            findings.push(format!("tracked_private_path:{rel}"));
+        }
+    }
+    for guide in PUBLIC_GUIDES {
+        let path = root.join(guide);
+        if path.is_file() {
+            let content = fs::read_to_string(&path)
+                .with_context(|| format!("cannot read public guide: {guide}"))?;
+            for rule in guide_findings(&content) {
+                findings.push(format!("public_guide:{guide}:{rule}"));
+            }
+        }
+    }
+    Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_and_safe_paths_match_legacy_cases() {
+        for path in [
+            "UpStream/.claude/settings.local.json",
+            "settings.local.json",
+            ".env",
+            "local_settings.py",
+            "configs/credentials.json",
+            "data/.env.production",
+            ".ssh/id_rsa",
+            "work/.venv/lib/foo.py",
+            "certs/server.pem",
+            PINNED_NATIVE_NPMRC,
+        ] {
+            assert!(private_path(path), "{path}");
+        }
+        for path in [
+            "engine/native/common/ks-planner.cpp",
+            "engine/source-lock.json",
+            "Cargo.lock",
+            "Cargo.toml",
+            ".env.example",
+            ".env.sample",
+            "scripts/test_verify_repository_privacy.py",
+            "assets/brand/logo.png",
+        ] {
+            assert!(!private_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn sensitive_docs_are_flagged_without_printing_values() {
+        for (text, rule) in [
+            (
+                "some example path C:\\Example\\Models",
+                "windows_absolute_path",
+            ),
+            ("a developer path /home/example/private", "user_home_path"),
+            ("ssh to 192.168.7.42", "private_lan_address"),
+            ("ssh to 172.16.2.20", "private_lan_address"),
+            ("ssh to 10.2.3.4", "private_lan_address"),
+        ] {
+            assert!(guide_findings(text).contains(&rule), "{rule}");
+            assert!(!guide_findings(text).contains(&text));
+        }
+    }
+
+    #[test]
+    fn portable_examples_do_not_trigger_false_positives() {
+        for text in [
+            "twarok --model path/to/model.gguf",
+            "127.0.0.1:8080",
+            "model path: /tmp/test.gguf",
+            "example address 192.0.2.74",
+            "host: localhost; upstream port: 8098",
+        ] {
+            assert!(guide_findings(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn boundaries_and_crlf_normalisation() {
+        assert!(!windows_absolute("abcC:\\models"));
+        assert!(windows_absolute(" X:/models"));
+        assert!(!user_home("//home/test"));
+        assert!(user_home(" /Users/test"));
+        assert!(!private_lan("110.1.2.3"));
+        assert!(!private_lan("192.168.1.2345"));
+        assert!(!private_lan("172.15.0.4"));
+        assert!(private_lan("172.31.255.255"));
+        assert!(!private_lan("192.168.1.2.3"));
+        assert!(!private_path(".env.example"));
+    }
+
+    #[test]
+    fn locked_native_npmrc_is_accepted_in_real_checkout() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(root.join(PINNED_NATIVE_NPMRC).is_file());
+        assert!(approved_native_npmrc(root, PINNED_NATIVE_NPMRC).unwrap());
+    }
+
+    #[test]
+    fn end_to_end_tracked_private_paths_and_guide_patterns_fail_closed() {
+        let root =
+            std::env::temp_dir().join(format!("twarok-privacy-git-fixture-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        fs::write(root.join(".env"), "secret fixture").unwrap();
+        fs::write(
+            root.join("README.md"),
+            "Portable example /tmp/work\nRemote host 10.3.4.5\n",
+        )
+        .unwrap();
+        assert!(Command::new("git")
+            .args(["add", "-f", "--", ".env", "README.md"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let findings = verify(&root).unwrap();
+        assert!(findings.contains(&"tracked_private_path:.env".to_string()));
+        assert!(findings.contains(&"public_guide:README.md:private_lan_address".to_string()));
+        assert_eq!(findings.len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn modified_native_npmrc_is_rejected_without_exemption() {
+        let path = std::env::temp_dir().join(format!("twarok-privacy-{}", std::process::id()));
+        fs::create_dir_all(path.join("engine/native/tools/ui")).unwrap();
+        fs::write(
+            path.join(PINNED_NATIVE_NPMRC),
+            b"engine-strict=true\n_authToken=unsafe\n",
+        )
+        .unwrap();
+        assert!(!approved_native_npmrc(&path, PINNED_NATIVE_NPMRC).unwrap());
+        assert!(!approved_native_npmrc(&path, "another/.npmrc").unwrap());
+        let _ = fs::remove_dir_all(path);
+    }
+}
