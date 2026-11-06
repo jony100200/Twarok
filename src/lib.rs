@@ -7,6 +7,7 @@ pub mod gguf;
 pub mod grant;
 pub mod memory;
 pub mod memory_profile;
+pub mod native_bundle;
 pub mod native_integrity;
 pub mod probe;
 pub mod proxy;

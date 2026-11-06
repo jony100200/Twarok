@@ -16,5 +16,13 @@ commands = [
 ]
 timeout_seconds = 600
 
+# Full-size, Rust-only transfer-bundle roundtrip over the pinned native tree.
+# Kept outside ordinary fast acceptance because it creates a large temporary archive.
+[profiles.transfer]
+commands = [
+  ["cargo", "test", "--locked", "-j", "1", "native_bundle::tests::full_pinned_native_transfer_roundtrip", "--", "--ignored", "--exact", "--test-threads=1"],
+]
+timeout_seconds = 600
+
 [projects.twarok]
 root = "."
