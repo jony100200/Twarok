@@ -4,6 +4,13 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 5 November 2026
 
+### Rust native-source staged apply (R3B)
+
+- Added an explicit `twarok native-bundle --bundle DIR --apply` Rust import path. It requires a clean top-level Git checkout, validates the pinned transfer, stages all bytes on the same volume, rechecks hashes/permissions, and moves the previous source and manifest into a temporary backup before replacement. The final imported files must pass the existing Rust native snapshot verification; detected failures attempt to restore both prior files before returning an error.
+- Regular Rust tests cover dirty and stale checkout refusal, replacement and failure-injected rollbacks. A separate opt-in 3,517-file test imports a generated transfer archive into a disposable Git repository and independently rechecks the complete pinned snapshot. The original Python importer and CI wiring remain available while cross-platform and real incoming-bundle acceptance are outstanding.
+- Each filesystem rename is atomic on supported same-volume filesystems, but swapping a source directory and manifest is **not crash-atomic**. Interrupted backup directories are preserved and block subsequent attempts pending inspection; do not claim power-failure-safe recovery.
+
+
 ### Rust native-source transfer bundle validation (R3A)
 
 - Added `twarok native-bundle --bundle DIR`: a read-only Rust validator for pinned gzip/tar native-source transfer bundles. It reuses Twarok's existing Git-blob/SHA-256 and source privacy verification, checks signed-off override identities, validates the complete manifest, and rejects archive traversal, links, duplicate/unpinned files, unsafe modes, wrong lengths and hashes before any extraction. The original Python import/apply path remains unchanged.

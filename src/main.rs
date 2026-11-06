@@ -81,6 +81,10 @@ enum Command {
         bundle: PathBuf,
         #[arg(long, default_value = ".", value_name = "REPO_ROOT")]
         root: PathBuf,
+        /// Explicitly apply only to a clean checkout after staging and verification.
+        /// On ordinary failures the previous native source and manifest are restored.
+        #[arg(long)]
+        apply: bool,
     },
     /// Verify the pinned native engine snapshot without compiling or running models.
     NativeSnapshot {
@@ -446,8 +450,16 @@ async fn dispatch(command: Command) -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Command::NativeBundle { bundle, root } => {
-            let report = twarok::native_bundle::verify(&root, &bundle)?;
+        Command::NativeBundle {
+            bundle,
+            root,
+            apply,
+        } => {
+            let report = if apply {
+                twarok::native_apply::apply(&root, &bundle)?
+            } else {
+                twarok::native_bundle::verify(&root, &bundle)?
+            };
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::NativeSnapshot { root } => {
