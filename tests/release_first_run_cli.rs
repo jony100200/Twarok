@@ -30,6 +30,13 @@ fn fixture(server_code: &str) -> (Root, PathBuf) {
     fixture_with_host(server_code, None)
 }
 fn fixture_with_host(server_code: &str, host_code: Option<&str>) -> (Root, PathBuf) {
+    fixture_with_variant(server_code, host_code, "cpu")
+}
+fn fixture_with_variant(
+    server_code: &str,
+    host_code: Option<&str>,
+    variant: &str,
+) -> (Root, PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "twarok-first-run-cli-{}-{}",
         std::process::id(),
@@ -106,7 +113,7 @@ fn fixture_with_host(server_code: &str, host_code: Option<&str>) -> (Root, PathB
             "linux-x86_64"
         }
         .into(),
-        variant: "cpu".into(),
+        variant: variant.into(),
         runtime_dirs: vec![],
         runtime_libs: vec![],
     };
@@ -300,6 +307,34 @@ fn first_token_cli_refuses_gpu_variant_mismatch_before_launch() {
     assert_eq!(receipt["verdict"], "FAIL");
     assert!(!receipt["first_token_verified"].as_bool().unwrap());
     assert!(receipt["steps"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn first_token_cli_refuses_cpu_on_gpu_archive_before_launch() {
+    let (root, archive) = fixture_with_variant(GOOD_SERVER, Some(MOCK_SMOKE_HOST), "vulkan");
+    let model = root.0.join("private-mismatch.gguf");
+    mock_gguf(&model, true, true);
+    let output = Command::new(env!("CARGO_BIN_EXE_twarok"))
+        .arg("release-first-run")
+        .arg(&archive)
+        .arg("--model")
+        .arg(&model)
+        .args(["--execute-model", "--backend", "cpu"])
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "CPU acceptance must use a CPU ZIP"
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["verdict"], "FAIL");
+    assert_eq!(receipt["first_token_verified"], false);
+    assert!(receipt["steps"].as_array().unwrap().is_empty());
+    assert!(receipt["error"]
+        .as_str()
+        .unwrap()
+        .contains("does not match"));
+    assert!(!receipt.to_string().contains("private-mismatch.gguf"));
 }
 
 #[test]

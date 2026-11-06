@@ -4,6 +4,10 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Strict first-token engine-variant binding (R3E7)
+
+- Reject CPU first-token acceptance against a non-CPU release ZIP before executing any bundled program; the existing GPU mismatch rejection remains in place. A new Rust fake-program regression test verifies fail-closed status and model-path redaction. Real inference and clean-machine acceptance remain open.
+
 ### Windows CPU release portability fix (R3E6)
 
 - Found the previous CPU candidate was compiled with `GGML_NATIVE=ON`, selecting host-specific AVX-512. Built a separate AVX2-targeted candidate with `GGML_NATIVE=OFF`, `GGML_AVX2=ON` and `GGML_AVX512=OFF`; kept the earlier ZIP unchanged.

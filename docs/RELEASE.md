@@ -151,6 +151,9 @@ receipt is parsed and validated before only an allowlisted summary is emitted;
 model paths, prompt/output text and arbitrary native logs are not copied into
 the first-token receipt. The Python wrapper remains a comparison/rollback tool.
 Do not enable the model gate in default CI.
+The selected first-token backend must match the ZIP's engine variant exactly,
+including CPU. Use the CPU ZIP for CPU first-token acceptance; a successful
+CPU fallback from a GPU ZIP cannot establish CPU release acceptance.
 
 Before launching any archive executable for an opt-in model gate, Rust reuses
 the existing bounded GGUF header inspector and rejects invalid headers,

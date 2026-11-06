@@ -556,12 +556,10 @@ where
             "archive platform differs from current host"
         );
         if let Some(gate) = options.as_ref() {
-            if gate.backend != "cpu" {
-                ensure!(
-                    manifest["variant"] == gate.backend,
-                    "GPU backend does not match the packaged engine variant"
-                );
-            }
+            ensure!(
+                manifest["variant"] == gate.backend,
+                "first-token backend does not match the packaged engine variant"
+            );
         }
         report["archive_sha256"] = json!(sha);
         report["platform"] = json!(platform);
