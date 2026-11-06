@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Real Windows CPU release-bundle first-token acceptance (R3E11)
+
+- An explicitly selected small GGUF was loaded and tested by the verified Windows AVX2 CPU ZIP's own native engine and Rust smoke runner. The strict first-token gate passed matching and correct direct/gateway arithmetic responses, confirmed owned process cleanup, and reported `first_token_verified: true`. The pre-existing model service stayed healthy.
+- This is real inference on the development PC, not a clean-machine portability or native build provenance certificate. GPU, Linux, external runtime dependencies and final public-release approval remain separate gates.
+
 ### Historical private-file path gate (R3E10)
 
 - Add opt-in `twarok repository-privacy --history` to check private filenames across reachable Git history, including deleted files, reusing the Rust path rules. A Git-backed regression proves deleted sensitive paths still fail. This is not a historical blob-content or credential scan; that separate release gate remains open.

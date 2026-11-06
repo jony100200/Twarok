@@ -221,6 +221,15 @@ nothing about the model but its size is recorded. Record model digest, target
 OS and build commit in the **private** engineering record, not in the public
 package. The receipt is fresh-machine evidence only when produced on one.
 
+The Windows CPU AVX2 candidate at reviewed source revision
+`ffd23de7038b179cac16baafc383afc3125c2350` passed an explicitly opted-in
+small-GGUF first-token test on its development machine (R3E11): bundled native
+engine, direct and gateway correct/matching output, bounded startup and owned
+process cleanup all passed. An unrelated existing model service remained
+healthy. This confirms the **CPU development-machine first-token gate**, not
+clean Windows dependency/ISA portability, GPU or Linux support, or source-to-
+binary provenance. Keep the detailed model and runtime receipt private.
+
 Before publication, validate artifact provenance, all runtime libraries,
 full repository history privacy, dependency scanning, Windows and Linux
 native start-up, tests, and rollback instructions. GPU backends (SYCL,
