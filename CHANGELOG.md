@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Existing-server live gateway acceptance (R3E9)
+
+- The release-mode Rust gateway forwarded live requests through an already-loaded external llama.cpp-compatible server: three non-streaming and two streaming arithmetic pairs matched direct-server responses and passed the exact-answer check. No second model was loaded; the temporary gateway was stopped and the existing service stayed healthy.
+- This verifies Rust gateway forwarding against a live engine, **not** a Twarok-packaged CPU first token, a different native engine, clean-machine portability, or a throughput improvement. Hardware and standalone release acceptance remain open.
+
 ### Setu-connected Linux checkout preflight (R3E8)
 
 - Confirmed real Linux worker connectivity and read-only Git access. A Windows linked worktree was not Git-portable to Linux; a separate LF checkout with its own Git metadata passed clean status on both systems. Added the minimal reusable checkout procedure rather than another build wrapper.

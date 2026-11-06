@@ -170,6 +170,15 @@ backend/model bytes, arithmetic correctness, owned-native cleanup and positive
 GPU evidence before accepting first-token reports. A fabricated JSON receipt
 is not hardware proof; run this only with a trusted, provenance-checked bundle.
 
+An already-loaded compatible model server can also be used to validate the
+**Rust gateway alone**: start `twarok serve` on an otherwise unused loopback
+port, pointing `--upstream` at that server, then compare a bounded set of
+direct and gateway completions using `twarok bench --execute --require-correctness`.
+Check non-streaming and streaming separately, and stop the owned gateway
+afterward. This must not restart, replace, or load the upstream model. Passing
+gateway checks proves forwarding, **not** the bundled native engine, CPU
+first-token release acceptance, GPU offload, or better inference throughput.
+
 The Rust first-run command now supports an explicitly selected model/GPU
 gate using the bundle's own existing `twarok smoke --execute`, with the
 bounded owned-process tree and scrubbed runtime environment. Its smoke
