@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 6 November 2026
 
+### Windows CPU release portability fix (R3E6)
+
+- Found the previous CPU candidate was compiled with `GGML_NATIVE=ON`, selecting host-specific AVX-512. Built a separate AVX2-targeted candidate with `GGML_NATIVE=OFF`, `GGML_AVX2=ON` and `GGML_AVX512=OFF`; kept the earlier ZIP unchanged.
+- The replacement ten-file Windows CPU ZIP passed archive hash verification and bundled Rust/native executable startup (model-free). The documented build recipe now states the AVX2 minimum explicitly. MSVC/OpenMP runtime imports remain external, and real-GGUF CPU inference, non-AVX2 machines and fresh-machine dependency acceptance are still unverified.
+
 ### Isolated Windows CPU release-candidate bootstrap (R3E5B)
 
 - Rebuilt the CPU-only native `llama-server` and release-mode Rust host from the same checked-out Twarok revision, rather than packaging an older prebuilt native executable. Native source snapshot and complete source parity passed; the server version reported the intended Git revision. The candidate's build disables the optional UI asset download.

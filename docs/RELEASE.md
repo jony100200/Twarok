@@ -46,6 +46,7 @@ an **isolated** build directory, not an existing shared build directory:
 
 ```powershell
 cmake -S engine/native -B build/native-cpu -G "Visual Studio 17 2022" -A x64 `
+  -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF `
   -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_SYCL=OFF `
   -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF `
   -DLLAMA_BUILD_UI=OFF -DLLAMA_CURL=OFF
@@ -57,6 +58,17 @@ Disabling the optional UI prevents this headless release build from fetching
 web assets during compilation. Check `llama-server --version` against the
 intended checkout before packaging: an old CPU build can pass archive hash
 checks while containing a different engine revision.
+`GGML_NATIVE=OFF` is also essential here: when enabled on an AVX-512-capable
+build machine it can silently produce an AVX-512-only CPU engine. This recipe
+explicitly targets **AVX2** as its minimum supported CPU instruction set;
+AVX2 is not universal across all x86-64 machines. Do not call this an
+all-x86-64 release until older CPU compatibility has been tested separately.
+An MSVC build also requires an explicit dependency audit. On the verified
+AVX2 candidate, `dumpbin /DEPENDENTS` showed external `VCOMP140.dll`
+(OpenMP), `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, and Windows
+runtime imports. These are **not** bundled by the Rust ZIP packager. The
+matching Visual C++ runtime must be present on the destination system; only
+a real fresh-machine acceptance can close that dependency gate.
 
 ## Create and verify an offline candidate
 
