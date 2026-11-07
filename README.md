@@ -6,9 +6,11 @@
 
 # Twarok
 
-**Run a 35B mixture-of-experts model on one Intel Arc card. One command.**
+**Run a local GGUF model through a simple OpenAI-compatible API.**
 
-Windows first · Intel Arc, NVIDIA and plain CPU · OpenAI-compatible API · every number below was measured, and you can re-run it.
+**First public preview target: Windows x64 / AVX2 CPU-only.** The CPU ZIP has passed a real GGUF load, `twarok run` and a chat completion on its development machine. **No public release is live yet.** The repository is presently private; release preparation is in progress.
+
+[Windows CPU alpha quickstart and limitations](docs/CPU_ALPHA.md) · GPU acceleration and Linux binaries are separate future release tracks. The older device benchmarks further down this page describe research builds, **not the accepted CPU alpha ZIP**.
 
 <p>
   <a href="#quick-start"><b>Quick start</b></a> ·
@@ -23,38 +25,37 @@ Windows first · Intel Arc, NVIDIA and plain CPU · OpenAI-compatible API · eve
 
 ![Rust 2021](https://img.shields.io/badge/Rust-2021-26775c?style=flat-square)
 ![Engine base](https://img.shields.io/badge/engine-llama.cpp%20v0.8.0%20base-168b5e?style=flat-square)
-![Model-free tests](https://img.shields.io/badge/model--free%20tests-119%20passing-168b5e?style=flat-square)
-![Status](https://img.shields.io/badge/status-release%20candidate-36454f?style=flat-square)
+![Tests](https://img.shields.io/badge/Rust%20checks-passing-168b5e?style=flat-square)
+![Status](https://img.shields.io/badge/status-CPU%20alpha%20preparation-36454f?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-168b5e?style=flat-square)
 
-**Ornith-1.5-35B-A3B (a Qwen3.5-class MoE: 256 experts, 8 active) decodes at 85 tokens/s on a single Intel Arc Pro B60, from a 20 GB GGUF, with 32 GB of system RAM, on Windows.** You type one command. Twarok reads the model file, looks at your GPUs and RAM, decides where every layer goes, and serves it on an OpenAI-compatible port. The decisions are printed before anything loads, and the receipt shows the arithmetic.
+The current Windows CPU alpha candidate has loaded a 1.27 GB Qwen GGUF, generated a verified first token, and served a normal chat completion from its own extracted binary. Hardware-specific GPU/MoE results below remain research evidence and **must not be interpreted as performance claims for this CPU ZIP**.
 
 Twarok is the serving runtime of the Kalponic Studio suite: a Rust host around a pinned fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) that adds a GPU expert cache for sparse MoE models, a placement planner that works from GGUF headers alone, and a machine check that tells you what fits before you wait for a load.
 
-**Open by default.** The code, the engine source lock, the benchmark receipts, the quality prompt set, the bundle recipes and the measurements that did not go our way are all published here. If you can run it, you can check it.
+Source locks, test receipts, and engineering results are maintained for review. Public source visibility and release assets are pending the final publication decision.
 
 ## Quick start
 
-Download the bundle for your GPU from Releases, unzip it, download a GGUF (the model is a separate download; the 35B below is 21.7 GB), and run:
+For the planned **Windows AVX2 CPU alpha**, download the verified Windows CPU archive **after it is published**, unzip it, and provide your own compatible GGUF (models are not included). In PowerShell, from the extracted folder:
 
 ```powershell
-twarok doctor --model path\to\model.gguf       # what this machine can run, one verdict per line, loads nothing
-twarok run path\to\model.gguf                  # decides backend, device, placement and profile, prints them, serves
-curl.exe http://127.0.0.1:8098/v1/models          # the served model id, as the engine advertises it
-curl.exe http://127.0.0.1:8098/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"<id from /v1/models>\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
+.\bin\twarok.exe doctor --server .\bin\llama-server.exe --model C:\Models\small.gguf
+.\bin\twarok.exe run --backend cpu --server .\bin\llama-server.exe C:\Models\small.gguf
+# From another PowerShell window:
+Invoke-RestMethod http://127.0.0.1:8098/v1/models
 ```
 
 | Bundle | For | Contains |
 | --- | --- | --- |
-| `twarok-<version>-windows-x86_64-vulkan.zip` | Intel Arc, NVIDIA, AMD through the Vulkan driver you already have | `twarok.exe`, `llama-server.exe`, engine libraries (21 MB) |
-| `twarok-<version>-windows-x86_64-sycl.zip` | Intel Arc through Level Zero; fastest for dense models and speculative decoding | the same plus the fifteen oneAPI 2026.1 runtime libraries it needs (150 MB, nothing to install) |
-| `twarok-<version>-linux-x86_64.zip` | Linux x86_64 CPU-only host | `twarok`, `llama-server`, 20 native CPU engine libraries (25.5 MB) |
+| `twarok-0.1.0-windows-x86_64.zip` (planned alpha) | Windows x64 with AVX2 CPU | `bin/twarok.exe`, `bin/llama-server.exe`, native DLLs, and bundled MSVC/OpenMP DLLs |
+| Vulkan / SYCL / CUDA / Linux | Later releases | Not included in the Windows CPU alpha |
 
-Both bundles were extracted to an empty folder and run with nothing but `System32` on `PATH`. If `doctor` says `FAIL`, the line beside it says what to change. Building from source is in the [reference](docs/REFERENCE.md#quick-start).
+The app-local CPU bundle was tested on the development Windows installation, **not a clean Windows PC**. See the [alpha guide](docs/CPU_ALPHA.md) for model choice, API usage and known limitations. Building from source is in the [reference](docs/REFERENCE.md#quick-start).
 
 ## Speed
 
-Measured on the hardware below with greedy decoding, real text prompts, 256 generated tokens, three runs each. Receipts are kept per run. The planner's choice was run from the release bundle, not from a developer build.
+**Historical KS llama/Twarok development benchmarks — NOT the current CPU alpha release.** The data below comes from earlier native builds, model revisions and experimental GPU backends. It is retained as engineering context, not a shipping speed, portability or GPU support claim for `twarok-0.1.0-windows-x86_64.zip`. Current CPU ZIP acceptance proves model load and basic API correctness; it does not claim a tokens/second advantage. The older measurements used greedy decoding and controlled runs as described in their respective records.
 
 **Ornith-1.5-35B-A3B Q4_K_M (21.7 GB, 20,697 MiB on disk), Intel Arc Pro B60 24 GB, Vulkan**
 
@@ -100,9 +101,9 @@ Read it the same way as the speed table. The IQ4_XS expert cut keeps the full ag
 
 Speculation on this card is a speed story, not a parity story: one run in three produced a different 256-token continuation with or without it, because the SYCL backend is not bit-stable at that length. The quality set below is how that gets judged.
 
-## Linux (CPU, and what is not there yet)
+## Linux research (not included in the Windows CPU alpha)
 
-The Linux build is CPU-only today (`twarok-<version>-linux-x86_64.zip`, 25.5 MB, containing `twarok`, `llama-server` and 20 native CPU engine libraries). It unpacks offline with executable permissions intact:
+An earlier Linux CPU build was tested with a standalone native engine. The following commands and measurements document that **historical experiment**; a Linux artifact is **not currently offered in the Windows CPU alpha**. A Linux release requires its own current-source build and acceptance:
 
 ```bash
 unzip twarok-0.1.0-linux-x86_64.zip
@@ -119,15 +120,17 @@ unzip twarok-0.1.0-linux-x86_64.zip
 
 **What is not there yet on Linux:**
 
-1. **GPU acceleration archives**: No Vulkan or SYCL packages are distributed for Linux yet. The bundled engine uses `libggml-cpu.so`.
+1. **GPU acceleration archives**: No Vulkan or SYCL packages are accepted for the current Linux release track. The historical CPU engine used `libggml-cpu.so`.
 2. **GPU memory counters**: Host GPU enumeration on Linux reads sysfs DRM cards (`/sys/class/drm/card*/device`) and `vulkaninfo` when present, but does not read live per-process VRAM allocations or operating-system counters like the Windows DXGI/D3D12 monitor.
-3. **MoE GPU cache**: Because inference runs on CPU on Linux today, the GPU expert cache is disabled and all active expert layers execute in system RAM.
+3. **MoE GPU cache**: The earlier Linux CPU-only build does not demonstrate any GPU cache; active expert layers execute in system RAM.
 
 ## Routing trace diagnostics
 
 For an existing native `LLAMA_MOE_TRACE` file, `twarok route-trace --trace routing.txt --experts 256 --cache-entries 32 --segment-callbacks 64` reports per-layer expert reuse and the maximum fixed-set coverage with perfect hindsight. It reads only the bounded trace file and does not load model weights. The oracle number is a **non-causal upper bound**, not a runtime cache hit rate, projected tokens/sec or the official paper metric. Without trace request boundaries, segments are windows of routing callbacks per layer, not individual user requests.
 
 ## Why Twarok
+
+The comparison below is historical product research for the intended GPU/Intel architecture; it does **not** describe features or performance verified in the Windows CPU alpha artifact.
 
 | | Twarok | Avalon | Strata | Project Maya |
 | --- | --- | --- | --- | --- |
@@ -144,7 +147,7 @@ Avalon, Strata and Maya are excellent at what they target: the biggest models on
 **Two things Twarok does that the others do not**
 
 1. **It tells you the truth about your GPU before it loads.** The Intel Vulkan driver reports the same free VRAM whether or not another process holds the card (23.6 GB free while 20.9 GB were in use, measured). `doctor` prints the engine's figure next to the operating system's counter and warns when they disagree, so a plan is never computed against memory that is not there.
-2. **It refuses to claim speed it did not measure.** Every number in this file has a receipt row with the flags, the output hashes and the memory used, published under [`receipts/`](receipts/2026-11-04/). Where Twarok equals stock, the README says so.
+2. **It separates measured research from shipped support.** Historical results and receipt sets are recorded under [`receipts/`](receipts/2026-11-04/). These data do not establish current CPU-alpha speedups or GPU functionality.
 
 ## Hardware
 
@@ -161,7 +164,7 @@ What the numbers above were measured on. Nothing exotic, and no flagship card.
 
 ## Quality
 
-Speed without the same answers is a bug. Twarok ships a 20-prompt set, five each of code, reasoning, Bengali and tool use, graded without an LLM judge: generated functions are executed against fixed cases, final answers are matched exactly, Bengali replies are checked for script and keywords, tool calls for name and arguments. `scripts/quality_eval.py` runs it against any OpenAI-compatible server and compares two configurations prompt by prompt, pass and output hash.
+Speed without the same answers is a bug. The source repository contains a 20-prompt research quality set, five each of code, reasoning, Bengali and tool use, graded without an LLM judge: generated functions are executed against fixed cases, final answers are matched exactly, Bengali replies are checked for script and keywords, tool calls for name and arguments. `scripts/quality_eval.py` runs it against an OpenAI-compatible server. This script and corpus are not required to run the CPU ZIP.
 
 First run on Ornith, all-GPU: code 5/5, tool use 5/5, reasoning 3/5, Bengali 2/5, every prompt repeat-stable. The full cache-off versus cache-on versus stock table, and speculation on versus off, is the next release gate and will be published here with the receipts.
 
@@ -170,7 +173,7 @@ First run on Ornith, all-GPU: code 5/5, tool use 5/5, reasoning 3/5, Bengali 2/5
 - **`twarok run`**: one command from a GGUF to a served model. Probes the engine, reads the headers, picks backend, device, layer placement, memory profile and context, prints each decision, then serves through the managed path with preflight, receipts and a watchdog.
 - **`twarok doctor`**: a read-only machine check with one verdict per line and a fix beside every failure.
 - **`twarok io-probe`**: opt-in bounded buffered file reads to calibrate the future NVMe expert tier. Reports read rate and p50/p95 per-read latency; it does not load weights into a model, measure physical SSD transfers or accelerate inference yet.
-- **`gpu-moe-hot`**: the planner for sparse MoE models. The fewest host-resident expert layers that fit, all spare VRAM as a GPU expert cache, capped at the 80 % coverage the measurements showed is the knee. Explained with the real numbers in [docs/HOT_EXPERTS.md](docs/HOT_EXPERTS.md).
+- **`gpu-moe-hot`** (research, not the CPU alpha): a planner for sparse MoE placement and expert caching. The research is in [docs/HOT_EXPERTS.md](docs/HOT_EXPERTS.md).
 - **An OpenAI-compatible gateway** with bounded admission, disconnect-safe slots, streaming, embeddings and an optional controller-bound grant.
 - **A pinned engine**: 3,517 native source files from the Kalponic fork of llama.cpp, locked by hash, importable and verifiable without network access.
 
@@ -183,7 +186,7 @@ Everything else, every flag and route, is in the [technical reference](docs/REFE
 - The expert cache helps only when the model does not fit the card. When it fits, Twarok equals stock llama.cpp and says so.
 - SYCL on the Arc is faster for dense models and speculation, slower and not bit-stable for this MoE; `run` picks Vulkan for MoE models for that reason.
 - The only physical small card measured so far is a 4 GB NVIDIA laptop; no 10 or 12 GB Intel card has been measured yet. Under 12 GB the file must be a smaller expert quant and, on 4 GB, experts page from the SSD.
-- Windows is first. Linux has verified CPU builds and tests; Linux GPU bundles are not published yet.
+- Windows AVX2 CPU is the only candidate for the first public alpha. Linux and GPU releases require separate build and acceptance gates.
 
 ## Credits
 

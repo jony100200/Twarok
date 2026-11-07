@@ -2,7 +2,15 @@
 
 Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
 
-## Unreleased — 6 November 2026
+## Unreleased — 7 November 2026
+
+### Windows CPU public-alpha focus and user-facing serving acceptance (R3E19)
+
+- Confirmed the exact SHA-256-pinned R3E16 app-local Windows CPU ZIP also runs through the user-facing `twarok run` command. It loaded the existing small Qwen GGUF on CPU, served `/v1/models`, and returned a nonempty `/v1/chat/completions` answer with `finish_reason=stop` (thinking disabled, 128-token cap); both temporary owned ports were released. `run --plan-only` and `doctor --json` passed on the extracted bundle without loading weights. This confirms a narrow developer-Windows model-to-API path, not clean-machine portability or speedups.
+- Added a CPU-only quickstart and release limitations; corrected README language that suggested GPU/Linux packages and the repository's source were already publicly available. Existing historical GPU/MoE benchmarks are explicitly identified as research results, not release acceptance for the CPU archive. Clean Windows is a documented experimental-alpha risk, not a reason to conflate CPU and GPU release scopes.
+- Public visibility, source integration into `main`, final tag-to-ZIP provenance, privacy review, and actual published asset readback remain separate release actions.
+
+## Previous unreleased work — 6 November 2026
 
 ### Offline clean-Windows acceptance harness (R3E18)
 

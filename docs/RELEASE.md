@@ -5,6 +5,32 @@ executables. It does not build or load a model, contact the network, install
 drivers, start a service, or publish anything. Passing an archive checksum
 is not proof of executable provenance or inference correctness.
 
+## Public preview decision (Windows CPU only)
+
+The first user-facing release can be labelled **v0.1.0-alpha — Windows x64
+AVX2 CPU only**. Its minimum functional gate is: build the bundled Rust host
+from reviewed code; package it with the pinned native CPU engine and four
+explicit x64 MSVC/OpenMP runtime DLLs; verify archive SHA/manifest/PE imports;
+execute one owned real GGUF CPU first-token test plus a real `twarok run` →
+`/v1/chat/completions` response; run independent Rust acceptance; and publish
+a source commit/tag/ZIP/checksum that agree. [CPU_ALPHA.md](CPU_ALPHA.md) is
+the planned user quickstart. Do not advertise GPU, SYCL, Vulkan, CUDA or Linux
+runtime support from that CPU-only artifact.
+
+The R3E17 app-local ZIP and R3E19 `twarok run`/chat path have passed on the
+developer Windows 11 x64 PC. **Clean Windows, other AVX2 CPUs, long workloads,
+and independent reproducible builds have not passed.** Those limitations may
+be stated plainly for an *experimental* first alpha rather than silently
+treated as fully supported. They remain strong acceptance gates before a
+stable or broad-compatibility release.
+
+Publication itself is separate: verify main-branch integration, review privacy
+including non-signature history risks, freeze exact source and build hashes,
+obtain an explicit public visibility/distribution decision, then verify the
+public page and download actually work. The repository was private when this
+gate was prepared. A private repository asset is not a public distribution.
+Do not switch GitHub repository visibility or upload publicly before review.
+
 ## Interrupted native source import recovery (Rust)
 
 The native transfer importer requires an explicit `--apply` flag and stages under `engine/.native-apply-PID-NN`. Replacing the native tree and manifest takes several filesystem renames; it is **not a crash-atomic transaction**.
