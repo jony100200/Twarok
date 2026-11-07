@@ -40,8 +40,8 @@ Source locks, test receipts, and engineering results are maintained for review. 
 For the planned **Windows AVX2 CPU alpha**, download the verified Windows CPU archive **after it is published**, unzip it, and provide your own compatible GGUF (models are not included). In PowerShell, from the extracted folder:
 
 ```powershell
-.\bin\twarok.exe doctor --server .\bin\llama-server.exe --model C:\Models\small.gguf
-.\bin\twarok.exe run --backend cpu --server .\bin\llama-server.exe C:\Models\small.gguf
+.\bin\twarok.exe doctor --server .\bin\llama-server.exe --model .\models\small.gguf
+.\bin\twarok.exe run --backend cpu --server .\bin\llama-server.exe .\models\small.gguf
 # From another PowerShell window:
 Invoke-RestMethod http://127.0.0.1:8098/v1/models
 ```
