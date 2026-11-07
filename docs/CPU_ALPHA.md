@@ -23,11 +23,11 @@ There is **no Rust, Python, CUDA or other GPU toolkit requirement** to run the p
 
 1. Download the Windows CPU ZIP **after the official release is published**. Verify its SHA-256 against the value listed on that release's asset/checksum file. Do not use hashes from an older candidate after a rebuild.
 2. Unzip it into a new directory. Keep all files under `bin` together.
-3. Place a small compatible GGUF somewhere on disk. On an AVX2 desktop, a 1–2B Q4 model is a sensible first test. Monitor memory and avoid loading a second model if another runtime occupies your RAM.
+3. Place a small compatible GGUF in a `models` folder beside `bin` (or adjust the example to your own path). On an AVX2 desktop, a 1–2B Q4 model is a sensible first test. Monitor memory and avoid loading a second model if another runtime occupies your RAM.
 4. In PowerShell, with the extracted directory as the current directory, run:
 
 ```powershell
-$gguf = 'C:\Models\your-small-model.gguf'
+$gguf = '.\models\your-small-model.gguf'
 .\bin\twarok.exe doctor --server .\bin\llama-server.exe --model $gguf
 .\bin\twarok.exe run --backend cpu --server .\bin\llama-server.exe --context-size 2048 $gguf
 ```
