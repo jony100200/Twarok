@@ -714,7 +714,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let guard = contain_raw(child.as_raw_handle()).unwrap();
+        let guard = contain_raw(child.as_raw_handle(), None).unwrap();
         if !guard.armed() {
             drop(guard);
             let _ = child.kill();
@@ -731,6 +731,83 @@ mod tests {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
             "job close left the child running: {status}"
+        );
+    }
+
+    #[cfg(windows)]
+    fn spawn_memory_toucher() -> std::process::Child {
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "$a = New-Object byte[] (300MB); for ($i = 0; $i -lt $a.Length; $i += 4096) { $a[$i] = 1 }; Start-Sleep -Seconds 8",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    fn working_set_mib(child: &std::process::Child) -> u64 {
+        use std::os::windows::io::AsRawHandle;
+        let mut info = ProcessMemoryCounters {
+            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+        };
+        let ok = unsafe {
+            GetProcessMemoryInfo(
+                child.as_raw_handle(),
+                &mut info,
+                std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            )
+        };
+        assert_ne!(ok, 0, "GetProcessMemoryInfo failed");
+        (info.working_set_size / (1024 * 1024)) as u64
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn working_set_cap_bounds_a_child_that_touches_more() {
+        use std::os::windows::io::AsRawHandle;
+        let settle = std::time::Duration::from_secs(4);
+
+        let mut capped = spawn_memory_toucher();
+        let guard = contain_raw(capped.as_raw_handle(), Some(64)).unwrap();
+        if !guard.armed() {
+            drop(guard);
+            let _ = capped.kill();
+            let _ = capped.wait();
+            return;
+        }
+        std::thread::sleep(settle);
+        let capped_ws = working_set_mib(&capped);
+        let _ = capped.kill();
+        let _ = capped.wait();
+        drop(guard);
+
+        let mut free = spawn_memory_toucher();
+        std::thread::sleep(settle);
+        let free_ws = working_set_mib(&free);
+        let _ = free.kill();
+        let _ = free.wait();
+
+        assert!(
+            free_ws > 200,
+            "negative control touched too little to prove anything: {free_ws} MiB"
+        );
+        assert!(
+            capped_ws <= 80,
+            "working-set cap of 64 MiB not enforced: {capped_ws} MiB resident (uncapped twin {free_ws} MiB)"
         );
     }
 }

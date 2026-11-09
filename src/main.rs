@@ -360,6 +360,11 @@ enum Command {
         /// from the SSD when host RAM cannot hold them).
         #[arg(long, value_enum)]
         memory_profile: Option<twarok::memory_profile::MemoryProfile>,
+        /// Cap the engine's host working set (MiB) with the Windows Job Object so
+        /// pages above it come back from the SSD on demand; VRAM and the NVMe are
+        /// the resources to spend on a RAM-scarce desktop. Not enforced on other OSes.
+        #[arg(long, value_name = "MIB")]
+        host_ram_cap_mib: Option<u64>,
         /// Print the decisions and exit without loading the model.
         #[arg(long, default_value_t = false)]
         plan_only: bool,
@@ -926,6 +931,7 @@ async fn dispatch(command: Command) -> Result<()> {
             device,
             startup_seconds,
             memory_profile,
+            host_ram_cap_mib,
             plan_only,
         } => {
             let server = twarok::run::locate_server(server)?;
@@ -965,6 +971,14 @@ async fn dispatch(command: Command) -> Result<()> {
                     profile.name()
                 ));
             }
+            if let Some(cap) = host_ram_cap_mib {
+                let cap = twarok::memory_profile::host_ram_cap_mib(cap)?;
+                plan.reasons.push(if cfg!(windows) {
+                    format!("host RAM cap: {cap} MiB working set on the engine (Job Object); pages above it page back in from the model file")
+                } else {
+                    format!("host RAM cap: {cap} MiB requested but not enforced on this OS (Windows Job Object only)")
+                });
+            }
             print!(
                 "{}",
                 twarok::run::describe(&plan, &server, &model, context_size)
@@ -989,6 +1003,7 @@ async fn dispatch(command: Command) -> Result<()> {
                 spec_type: None,
                 decision_seqs: None,
                 cache_reuse: None,
+                host_ram_cap_mib,
             };
             backend::managed(listen, selected, startup_seconds, plan.profile, serving).await?;
         }
@@ -1028,6 +1043,7 @@ async fn dispatch(command: Command) -> Result<()> {
                 spec_type,
                 decision_seqs,
                 cache_reuse,
+                host_ram_cap_mib: None,
             };
             backend::managed(listen, selected, startup_seconds, memory_profile, serving).await?;
         }
