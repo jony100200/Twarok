@@ -4,6 +4,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 ## Unreleased — 9 November 2026
 
+### Default host RAM cap for hot plans on Windows
+
+- On Windows, a `gpu-moe-hot` plan (expert layers kept in host RAM) now runs the engine under a working-set cap by default: 4096 MiB, or available host RAM minus the floor when that is smaller, never below the floor plus 1 GiB. When the host is too small even for that, the previous ssd-vram-tiered fallback still applies. `--host-ram-cap-mib N` overrides the value and `--host-ram-cap-mib 0` turns the cap off. The plan output records the chosen cap and why.
+- Basis (receipts, B60, IQ4_XS, 12 host layers, 4 GiB GPU expert cache, 3x3 greedy): uncapped 50.8 tok/s at a 15.5 GB working set with 1.3 GB system RAM free; 4 GiB cap 51.7 tok/s with 13.3 GB free; 512 MiB cap 47.2 tok/s; under a 12 GB RAM hog a 2 GiB cap held 47.7 tok/s with the pages coming back from the SSD. Expert-cache hit rate 97 % in every arm. Measured on this desktop only.
+
 ### Opt-in host RAM cap for the owned engine process (`twarok run --host-ram-cap-mib`)
 
 - `twarok run` accepts `--host-ram-cap-mib N`: after the engine child is placed in the existing kill-on-close Job Object, Twarok sets a hard working-set maximum on that process (`SetProcessWorkingSetSizeEx`, hard-max enabled, soft minimum one sixteenth of the cap, never under 16 MiB). Pages above the cap are trimmed and page back in from the model file on demand, so VRAM and the SSD carry the weights on a RAM-scarce desktop. Off unless requested; caps below the RAM floor plus 1 GiB are refused; a cap the OS refuses fails the launch instead of running uncapped. Windows only; other OSes record "not enforced" in the plan.

@@ -153,6 +153,9 @@ pub struct RunPlan {
     pub profile: MemoryProfile,
     /// One line per decision, in the order they were taken.
     pub reasons: Vec<String>,
+    /// Working-set cap chosen for the engine when host RAM cannot hold the hot
+    /// plan but the OS can cap (see `fallback_if_hot_plan_cannot_fit`).
+    pub host_ram_cap_mib: Option<u64>,
 }
 
 /// The engine binary: an explicit path, then `TWAROK_SERVER`, then
@@ -264,6 +267,7 @@ pub fn decide(
             gpu_layers: 0,
             profile: MemoryProfile::Standard,
             reasons,
+            host_ram_cap_mib: None,
         });
     }
 
@@ -416,6 +420,7 @@ pub fn decide(
         gpu_layers,
         profile,
         reasons,
+        host_ram_cap_mib: None,
     })
 }
 
@@ -456,12 +461,20 @@ pub fn describe(plan: &RunPlan, server: &Path, model: &Path, context: u32) -> St
 /// layers, so a card or a host that cannot hold the hot plan still serves the
 /// model (measured 2026-11-04: a 4 GB laptop at 15 tok/s). Returns the reason
 /// when a fallback happened; the plan is left alone otherwise.
+/// Default working-set cap for the engine when a hot plan keeps expert layers
+/// in host RAM and the OS can cap (Windows). Measured 2026-11-09 on the B60,
+/// IQ4_XS, 12 host layers, 4 GiB GPU expert cache: 51.7 tok/s at a 4 GiB cap vs
+/// 50.8 uncapped, system free RAM 13.3 GB vs 1.3 GB; under a 12 GB RAM hog a
+/// 2 GiB cap still held 47.7 tok/s. Owner rule: VRAM and the SSD first.
+pub const DEFAULT_HOST_RAM_CAP_MIB: u64 = 4096;
+
 pub fn fallback_if_hot_plan_cannot_fit(
     plan: &mut RunPlan,
     report: &Value,
     model: &Value,
     context: u32,
     host_available_mib: Option<u64>,
+    cap_supported: bool,
 ) -> Option<String> {
     if plan.profile != MemoryProfile::GpuMoeHot {
         return None;
@@ -486,15 +499,34 @@ pub fn fallback_if_hot_plan_cannot_fit(
                 plan.device.as_deref().unwrap_or("the device")
             ),
             Some(hot) => {
-                let needed = crate::memory_profile::ram_floor_mib()
-                    .saturating_add(hot.host_expert_mib);
-                match host_available_mib {
-                    Some(available) if available < needed => format!(
-                        "hot plan needs {needed} MiB of host RAM for {} expert layers and {available} MiB is available",
-                        hot.cpu_expert_layers
-                    ),
-                    _ => return None,
+                let floor = crate::memory_profile::ram_floor_mib();
+                let needed = floor.saturating_add(hot.host_expert_mib);
+                let available = host_available_mib?;
+                // Owner rule 2026-11-09: on a RAM-scarce desktop VRAM and the SSD
+                // come first. Where the OS can cap the engine's working set, keep
+                // the fast placement under a cap and let pages above it come back
+                // from the model file: the default cap, or less when the host is
+                // short. The tiered fallback is only for a host too small for the
+                // smallest cap.
+                if cap_supported {
+                    let cap = DEFAULT_HOST_RAM_CAP_MIB.min(available.saturating_sub(floor));
+                    if let Ok(cap) = crate::memory_profile::host_ram_cap_mib(cap) {
+                        plan.host_ram_cap_mib = Some(cap);
+                        let line = format!(
+                            "host RAM cap: {cap} MiB on the engine's working set (default {DEFAULT_HOST_RAM_CAP_MIB} MiB or available minus the floor; hot plan keeps {} expert layers in host RAM, {available} MiB available); experts above the cap page back in from the model file; --host-ram-cap-mib overrides, 0 turns it off",
+                            hot.cpu_expert_layers
+                        );
+                        plan.reasons.push(line.clone());
+                        return Some(line);
+                    }
                 }
+                if available >= needed {
+                    return None;
+                }
+                format!(
+                    "hot plan needs {needed} MiB of host RAM for {} expert layers and {available} MiB is available",
+                    hot.cpu_expert_layers
+                )
             }
         }
     };
@@ -748,7 +780,8 @@ mod tests {
         // Host too small for ~40 expert layers (needs ~12 GB): fall back.
         let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
         assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
-        let why = fallback_if_hot_plan_cannot_fit(&mut plan, &r, &small_moe(), 2048, Some(8_300));
+        let why =
+            fallback_if_hot_plan_cannot_fit(&mut plan, &r, &small_moe(), 2048, Some(8_300), false);
         assert!(why.is_some(), "expected a fallback");
         assert_eq!(plan.profile, MemoryProfile::SsdVramTiered);
         assert_eq!(plan.gpu_layers, 0);
@@ -768,15 +801,21 @@ mod tests {
             &tiny,
             &small_moe(),
             2048,
-            Some(30_000)
+            Some(30_000),
+            false
         )
         .is_some());
         // Enough host RAM: the hot plan stays.
         let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
-        assert!(
-            fallback_if_hot_plan_cannot_fit(&mut plan, &r, &small_moe(), 2048, Some(16_000))
-                .is_none()
-        );
+        assert!(fallback_if_hot_plan_cannot_fit(
+            &mut plan,
+            &r,
+            &small_moe(),
+            2048,
+            Some(16_000),
+            false
+        )
+        .is_none());
         assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
         // Without --fit the plan is left for the launch to refuse, with the reason recorded.
         let no_fit = report(
@@ -790,7 +829,8 @@ mod tests {
             &no_fit,
             &small_moe(),
             2048,
-            Some(8_300)
+            Some(8_300),
+            false
         )
         .is_none());
         assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
@@ -813,6 +853,64 @@ mod tests {
         let only = report(json!([{"id":"SYCL0","free_mb":23000}]), full_caps());
         let plan = decide(&only, &dense(), 2_500 * MIB, BackendKind::Auto, None).unwrap();
         assert!(!plan.reasons.iter().any(|r| r.contains("not bit-stable")));
+    }
+
+    #[test]
+    fn hot_plan_gets_the_default_host_ram_cap_when_the_os_can_cap() {
+        let r = report(
+            json!([{"id":"Vulkan1","name":"NVIDIA GeForce RTX 3050 Laptop GPU","free_mb":6000}]),
+            full_caps(),
+        );
+        let floor = crate::memory_profile::ram_floor_mib();
+        // Plenty of host RAM: the default 4 GiB cap still applies (owner rule:
+        // VRAM and the SSD first; measured 0 % decode cost at 4 GiB).
+        let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        let why =
+            fallback_if_hot_plan_cannot_fit(&mut plan, &r, &small_moe(), 2048, Some(30_000), true);
+        assert!(why.is_some(), "expected the default cap");
+        assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
+        assert_eq!(plan.gpu_layers, 99);
+        assert_eq!(plan.host_ram_cap_mib, Some(DEFAULT_HOST_RAM_CAP_MIB));
+        assert!(plan.reasons.last().unwrap().contains("host RAM cap"));
+        // Short host RAM: the cap shrinks to available minus the floor (still at
+        // least floor + 1 GiB) and the fast placement stays instead of the tiered fallback.
+        let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        fallback_if_hot_plan_cannot_fit(
+            &mut plan,
+            &r,
+            &small_moe(),
+            2048,
+            Some(floor + 3_500),
+            true,
+        )
+        .unwrap();
+        assert_eq!(plan.profile, MemoryProfile::GpuMoeHot);
+        assert_eq!(plan.host_ram_cap_mib, Some(3_500));
+        // Too little host RAM even for the smallest cap: the tiered fallback stays.
+        let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        fallback_if_hot_plan_cannot_fit(&mut plan, &r, &small_moe(), 2048, Some(floor + 500), true)
+            .unwrap();
+        assert_eq!(plan.profile, MemoryProfile::SsdVramTiered);
+        assert_eq!(plan.host_ram_cap_mib, None);
+        // Host RAM unknown: no cap is invented, the plan is left alone.
+        let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        assert!(
+            fallback_if_hot_plan_cannot_fit(&mut plan, &r, &small_moe(), 2048, None, true)
+                .is_none()
+        );
+        assert_eq!(plan.host_ram_cap_mib, None);
+        // The OS cannot cap: the old behaviour, untouched.
+        let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
+        assert!(fallback_if_hot_plan_cannot_fit(
+            &mut plan,
+            &r,
+            &small_moe(),
+            2048,
+            Some(30_000),
+            false
+        )
+        .is_none());
+        assert_eq!(plan.host_ram_cap_mib, None);
     }
 
     #[test]
