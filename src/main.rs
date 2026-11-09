@@ -360,9 +360,11 @@ enum Command {
         /// from the SSD when host RAM cannot hold them).
         #[arg(long, value_enum)]
         memory_profile: Option<twarok::memory_profile::MemoryProfile>,
-        /// Cap the engine's host working set (MiB) with the Windows Job Object so
-        /// pages above it come back from the SSD on demand; VRAM and the NVMe are
-        /// the resources to spend on a RAM-scarce desktop. Not enforced on other OSes.
+        /// Cap the engine's host working set (MiB) so pages above it come back
+        /// from the SSD on demand; VRAM and the NVMe are the resources to spend on
+        /// a RAM-scarce desktop. On Windows a hot plan gets 4096 MiB (or available
+        /// minus the floor) by default; pass a value to override, 0 to turn it off.
+        /// Not enforced on other OSes.
         #[arg(long, value_name = "MIB")]
         host_ram_cap_mib: Option<u64>,
         /// Print the decisions and exit without loading the model.
@@ -960,6 +962,7 @@ async fn dispatch(command: Command) -> Result<()> {
                 &inspected,
                 context_size,
                 host_available_mib,
+                cfg!(windows),
             );
             if let Some(profile) = memory_profile {
                 // The operator knows something the headers do not (host RAM too
@@ -971,7 +974,21 @@ async fn dispatch(command: Command) -> Result<()> {
                     profile.name()
                 ));
             }
-            if let Some(cap) = host_ram_cap_mib {
+            // An explicit cap overrides the automatic one from the plan; 0 turns it off.
+            let host_ram_cap_mib = match host_ram_cap_mib {
+                Some(0) => {
+                    plan.host_ram_cap_mib = None;
+                    plan.reasons
+                        .push("host RAM cap: off (--host-ram-cap-mib 0)".to_string());
+                    None
+                }
+                Some(cap) => {
+                    plan.host_ram_cap_mib = None;
+                    Some(cap)
+                }
+                None => plan.host_ram_cap_mib,
+            };
+            if let Some(cap) = host_ram_cap_mib.filter(|_| plan.host_ram_cap_mib.is_none()) {
                 let cap = twarok::memory_profile::host_ram_cap_mib(cap)?;
                 plan.reasons.push(if cfg!(windows) {
                     format!("host RAM cap: {cap} MiB working set on the engine (Job Object); pages above it page back in from the model file")
