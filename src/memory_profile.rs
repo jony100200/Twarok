@@ -26,6 +26,22 @@ pub fn ram_floor_mib() -> u64 {
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(RAM_RESERVE_MIB)
 }
+// Smallest host working-set cap an operator may put on the engine: the floor
+// plus room for the engine's own code, buffers and the pages it needs to make
+// progress. Owner rule 2026-11-09: on the desktop host RAM is the scarce
+// resource, VRAM and the NVMe are spent first; the cap is how that is enforced.
+const HOST_RAM_CAP_MIN_ABOVE_FLOOR_MIB: u64 = 1024;
+
+/// Validate an operator's host working-set cap for the engine process.
+pub fn host_ram_cap_mib(requested: u64) -> Result<u64> {
+    let minimum = ram_floor_mib().saturating_add(HOST_RAM_CAP_MIN_ABOVE_FLOOR_MIB);
+    ensure!(
+        requested >= minimum,
+        "host RAM cap {requested} MiB is below the floor plus 1 GiB ({minimum} MiB)"
+    );
+    Ok(requested)
+}
+
 // Page-cache staging allowed for an mmap load on top of the floor. Direct-I/O
 // profiles stream the file to the GPU and need none (all-GPU 35B-A3B: 990 MiB
 // working set measured on the B60).
@@ -711,6 +727,15 @@ pub struct ProfileLaunch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_ram_cap_refuses_below_floor_plus_one_gib() {
+        let floor = ram_floor_mib();
+        let error = host_ram_cap_mib(floor + 1023).unwrap_err().to_string();
+        assert!(error.contains("host RAM cap"), "{error}");
+        assert_eq!(host_ram_cap_mib(floor + 1024).unwrap(), floor + 1024);
+        assert_eq!(host_ram_cap_mib(65_536).unwrap(), 65_536);
+    }
 
     #[test]
     fn adaptive_cache_budget_reserves_gpu_and_caps_size() {

@@ -27,6 +27,8 @@ pub async fn managed(
     let profile = memory_profile
         .prepare(&evidence, fs::metadata(&backend.model)?.len())
         .await?;
+    // The working-set cap is enforced by the containment below, not by a flag.
+    let host_ram_cap_mib = serving.host_ram_cap_mib;
     // KS serving flags are verified against the probed --help, like the profile.
     let serving = serving.prepare(&evidence["backend"]["capabilities"])?;
     let config = Config::new(listen, &format!("http://127.0.0.1:{}", backend.port))?;
@@ -48,7 +50,7 @@ pub async fn managed(
     let mut child = command
         .spawn()
         .context("failed to start native inference backend")?;
-    let containment = match contain_child(&child) {
+    let containment = match contain_child(&child, host_ram_cap_mib) {
         Ok(guard) => guard,
         Err(error) => {
             let _ = child.start_kill();

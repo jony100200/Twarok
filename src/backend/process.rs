@@ -11,7 +11,7 @@ use super::smoke::*;
 use super::watchdog::*;
 use super::*;
 
-pub(super) fn contain_child(child: &Child) -> Result<ProcessGuard> {
+pub(super) fn contain_child(child: &Child, host_ram_cap_mib: Option<u64>) -> Result<ProcessGuard> {
     #[cfg(windows)]
     {
         let Some(handle) = child.raw_handle() else {
@@ -19,10 +19,13 @@ pub(super) fn contain_child(child: &Child) -> Result<ProcessGuard> {
                 job: std::ptr::null_mut(),
             });
         };
-        contain_raw(handle)
+        contain_raw(handle, host_ram_cap_mib)
     }
     #[cfg(unix)]
     {
+        // A working-set cap is a Windows Job Object feature; the caller's plan
+        // already says it is not enforced here.
+        let _ = host_ram_cap_mib;
         // On Linux/POSIX, a process group killed on drop serves as the counterpart
         // of the Windows Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), ensuring
         // any child and descendant worker processes are cleanly terminated when the guard drops.
@@ -33,6 +36,46 @@ pub(super) fn contain_child(child: &Child) -> Result<ProcessGuard> {
     {
         let _ = child;
         Ok(ProcessGuard::empty())
+    }
+}
+
+/// `SetProcessWorkingSetSizeEx` flags: a hard maximum the kernel enforces by
+/// trimming the process back to `max_bytes`, so pages above the cap come back
+/// from the file (the NVMe) on demand instead of staying resident; the minimum
+/// stays a soft hint. Measured 2026-11-09 on the desktop without elevation: a
+/// 300 MB toucher held at 64 MiB resident while its uncapped twin sat at 421.
+/// (The Job Object working-set limit needs SeIncreaseBasePriority, which a
+/// non-elevated token does not hold, so the cap is applied per process.)
+pub(super) const QUOTA_LIMITS_HARDWS_MIN_DISABLE: u32 = 0x2;
+pub(super) const QUOTA_LIMITS_HARDWS_MAX_ENABLE: u32 = 0x4;
+const MIB: usize = 1024 * 1024;
+const WORKING_SET_MIN_FLOOR: usize = 16 * MIB;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) struct WorkingSetLimit {
+    pub(super) flags: u32,
+    pub(super) min_bytes: usize,
+    pub(super) max_bytes: usize,
+}
+
+/// The working-set bounds for an optional cap in MiB. `None` adds nothing. The
+/// minimum is one sixteenth of the cap, never under 16 MiB, so the kernel keeps
+/// enough resident for the engine to make progress.
+pub(super) fn working_set_limit(cap_mib: Option<u64>) -> WorkingSetLimit {
+    let Some(cap) = cap_mib else {
+        return WorkingSetLimit {
+            flags: 0,
+            min_bytes: 0,
+            max_bytes: 0,
+        };
+    };
+    let max_bytes = usize::try_from(cap)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(MIB);
+    WorkingSetLimit {
+        flags: QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE,
+        min_bytes: (max_bytes / 16).max(WORKING_SET_MIN_FLOOR),
+        max_bytes,
     }
 }
 
@@ -130,6 +173,12 @@ unsafe extern "system" {
         info: *const std::ffi::c_void,
         len: u32,
     ) -> i32;
+    pub(super) fn SetProcessWorkingSetSizeEx(
+        process: *mut std::ffi::c_void,
+        minimum: usize,
+        maximum: usize,
+        flags: u32,
+    ) -> i32;
     pub(super) fn AssignProcessToJobObject(
         job: *mut std::ffi::c_void,
         process: *mut std::ffi::c_void,
@@ -176,7 +225,10 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
-pub(super) fn contain_raw(process: std::os::windows::io::RawHandle) -> Result<ProcessGuard> {
+pub(super) fn contain_raw(
+    process: std::os::windows::io::RawHandle,
+    host_ram_cap_mib: Option<u64>,
+) -> Result<ProcessGuard> {
     #[repr(C)]
     struct BasicLimit {
         per_process_user_time: i64,
@@ -257,6 +309,20 @@ pub(super) fn contain_raw(process: std::os::windows::io::RawHandle) -> Result<Pr
             return Ok(ProcessGuard {
                 job: std::ptr::null_mut(),
             });
+        }
+        if host_ram_cap_mib.is_some() {
+            // Opt-in and never silent: a cap the OS refuses fails the launch.
+            let limit = working_set_limit(host_ram_cap_mib);
+            let applied =
+                SetProcessWorkingSetSizeEx(process, limit.min_bytes, limit.max_bytes, limit.flags);
+            if applied == 0 {
+                let error = std::io::Error::last_os_error();
+                CloseHandle(job);
+                anyhow::bail!(
+                    "host RAM cap of {} MiB could not be applied to the engine process: {error}",
+                    host_ram_cap_mib.unwrap_or(0)
+                );
+            }
         }
         Ok(ProcessGuard { job })
     }
@@ -387,4 +453,29 @@ pub(super) fn linux_pid_for_socket(inode: &str) -> Option<u32> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_cap_adds_no_working_set_limit() {
+        let limit = working_set_limit(None);
+        assert_eq!(limit.flags, 0);
+        assert_eq!(limit.min_bytes, 0);
+        assert_eq!(limit.max_bytes, 0);
+    }
+
+    #[test]
+    fn cap_sets_working_set_flag_and_bounds() {
+        let limit = working_set_limit(Some(8_192));
+        assert_eq!(
+            limit.flags,
+            QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE
+        );
+        assert_eq!(limit.max_bytes, 8_192 * 1024 * 1024);
+        assert!(limit.min_bytes >= 16 * 1024 * 1024);
+        assert!(limit.min_bytes < limit.max_bytes);
+    }
 }

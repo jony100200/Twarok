@@ -34,6 +34,9 @@ pub struct ServingOptions {
     pub decision_seqs: Option<u32>,
     /// Minimum chunk size for KV-shift prompt reuse.
     pub cache_reuse: Option<u32>,
+    /// Working-set cap for the engine process in MiB (Windows Job Object); not an
+    /// engine flag, enforced by the owned-child containment.
+    pub host_ram_cap_mib: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -51,9 +54,13 @@ impl ServingOptions {
             || self.spec_type.is_some()
             || self.decision_seqs.is_some()
             || self.cache_reuse.is_some()
+            || self.host_ram_cap_mib.is_some()
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(cap) = self.host_ram_cap_mib {
+            crate::memory_profile::host_ram_cap_mib(cap)?;
+        }
         if let Some(limit) = self.cache_disk_limit_gib {
             ensure!(
                 self.cache_disk.is_some(),
@@ -175,6 +182,7 @@ impl ServingOptions {
                 "spec_type": self.spec_type,
                 "decision_seqs": self.decision_seqs,
                 "cache_reuse_tokens": self.cache_reuse,
+                "host_ram_cap_mib": self.host_ram_cap_mib,
                 "note": "Flags were verified against the native --help only. Disk-cache hits, sleep transitions, draft acceptance and decision scoring are runtime behaviour of the native engine and are not attested by this preflight."
             }),
         })
@@ -208,6 +216,25 @@ mod tests {
             std::env::temp_dir().join(format!("twarok-serving-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn host_ram_cap_is_validated_and_adds_no_engine_args() {
+        let floor = crate::memory_profile::ram_floor_mib();
+        let too_small = ServingOptions {
+            host_ram_cap_mib: Some(floor + 1023),
+            ..ServingOptions::default()
+        };
+        assert!(too_small.validate().is_err());
+        let capped = ServingOptions {
+            host_ram_cap_mib: Some(floor + 1024),
+            ..ServingOptions::default()
+        };
+        capped.validate().unwrap();
+        assert!(capped.active());
+        let launch = capped.prepare(&json!({})).unwrap();
+        assert!(launch.args.is_empty(), "{:?}", launch.args);
+        assert_eq!(launch.receipt["host_ram_cap_mib"], json!(floor + 1024));
     }
 
     #[test]
@@ -308,6 +335,7 @@ mod tests {
             spec_type: None,
             decision_seqs: Some(8),
             cache_reuse: Some(256),
+            host_ram_cap_mib: None,
         };
         let launch = options.prepare(&all_capabilities()).unwrap();
         let args: Vec<String> = launch

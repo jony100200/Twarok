@@ -166,7 +166,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         .context("cannot capture native stderr")?;
     let stdout_capture = tokio::spawn(capture_native_output(stdout));
     let stderr_capture = tokio::spawn(capture_native_output(stderr));
-    let containment = match contain_child(&child) {
+    let containment = match contain_child(&child, None) {
         Ok(value) => value,
         Err(error) => {
             let _ = child.start_kill();

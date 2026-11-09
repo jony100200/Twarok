@@ -2,7 +2,14 @@
 
 Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
 
-## Unreleased — 7 November 2026
+## Unreleased — 9 November 2026
+
+### Opt-in host RAM cap for the owned engine process (`twarok run --host-ram-cap-mib`)
+
+- `twarok run` accepts `--host-ram-cap-mib N`: after the engine child is placed in the existing kill-on-close Job Object, Twarok sets a hard working-set maximum on that process (`SetProcessWorkingSetSizeEx`, hard-max enabled, soft minimum one sixteenth of the cap, never under 16 MiB). Pages above the cap are trimmed and page back in from the model file on demand, so VRAM and the SSD carry the weights on a RAM-scarce desktop. Off unless requested; caps below the RAM floor plus 1 GiB are refused; a cap the OS refuses fails the launch instead of running uncapped. Windows only; other OSes record "not enforced" in the plan.
+- Verified model-free: 204 tests pass, including a behavioural Windows test where a child touching 300 MB stays at or under 64 MiB resident while its uncapped twin sits above 200 MiB. Not measured: engine tokens/s under a cap (that sweep is the next receipt).
+
+## Previous unreleased work — 7 November 2026
 
 ### Windows CPU public-alpha focus and user-facing serving acceptance (R3E19)
 
