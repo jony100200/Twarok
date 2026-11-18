@@ -1,5 +1,8 @@
 #include "server-checkpoint-io.h"
 
+#include <memory>
+#include <vector>
+
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -117,15 +120,33 @@ bool add_size(uint64_t & total, uint64_t value) {
     return true;
 }
 
-} // namespace
+// the two list shapes (by value, and upstream's shared_ptr entries) are written through one pointer view
+typedef std::vector<const common_prompt_checkpoint *> checkpoint_view;
 
-server_checkpoint_io_result server_checkpoints_estimate_size(
-        const std::list<common_prompt_checkpoint> & checkpoints) {
+template <typename T>
+const common_prompt_checkpoint * checkpoint_ptr(const T & entry) { return &entry; }
+const common_prompt_checkpoint * checkpoint_ptr(const std::shared_ptr<const common_prompt_checkpoint> & entry) { return entry.get(); }
+
+template <typename List>
+bool make_view(const List & checkpoints, checkpoint_view & view) {
+    view.reserve(checkpoints.size());
+    for (const auto & entry : checkpoints) {
+        const common_prompt_checkpoint * ptr = checkpoint_ptr(entry);
+        if (ptr == nullptr) {
+            return false;
+        }
+        view.push_back(ptr);
+    }
+    return true;
+}
+
+server_checkpoint_io_result estimate_size_view(const checkpoint_view & checkpoints) {
     if (checkpoints.size() > CHECKPOINT_MAX_COUNT) {
         return failure("checkpoint count exceeds safety limit");
     }
     uint64_t bytes = 3 * sizeof(uint32_t) + sizeof(uint64_t); // header + v2 checksum
-    for (const auto & cur : checkpoints) {
+    for (const common_prompt_checkpoint * cur_ptr : checkpoints) {
+        const common_prompt_checkpoint & cur = *cur_ptr;
         if (cur.n_tokens < 0 || cur.pos_min < 0 || cur.pos_max < cur.pos_min || cur.data_tgt.empty()) {
             return failure("checkpoint metadata is invalid");
         }
@@ -142,13 +163,13 @@ server_checkpoint_io_result server_checkpoints_estimate_size(
     return {true, {}, bytes, (uint32_t) checkpoints.size()};
 }
 
-server_checkpoint_io_result server_checkpoints_save_file(
+server_checkpoint_io_result save_file_view(
         const std::string & filepath,
-        const std::list<common_prompt_checkpoint> & checkpoints) {
+        const checkpoint_view & checkpoints) {
     if (filepath.empty()) {
         return failure("checkpoint path is empty");
     }
-    const auto estimate = server_checkpoints_estimate_size(checkpoints);
+    const auto estimate = estimate_size_view(checkpoints);
     if (!estimate) {
         return estimate;
     }
@@ -175,7 +196,8 @@ server_checkpoint_io_result server_checkpoints_save_file(
 
     uint64_t checksum = CHECKSUM_SEED;
     hash_bytes(checksum, &count, sizeof(count));
-    for (const auto & cur : checkpoints) {
+    for (const common_prompt_checkpoint * cur_ptr : checkpoints) {
+        const common_prompt_checkpoint & cur = *cur_ptr;
         const uint64_t sizes[3] = {
             (uint64_t) cur.data_tgt.size(),
             (uint64_t) cur.data_dft.size(),
@@ -209,6 +231,58 @@ server_checkpoint_io_result server_checkpoints_save_file(
     std::error_code ec;
     const uint64_t bytes = std::filesystem::file_size(filepath, ec);
     return {true, {}, ec ? 0 : bytes, count};
+}
+
+} // namespace
+
+server_checkpoint_io_result server_checkpoints_estimate_size(
+        const std::list<common_prompt_checkpoint> & checkpoints) {
+    checkpoint_view view;
+    make_view(checkpoints, view);
+    return estimate_size_view(view);
+}
+
+server_checkpoint_io_result server_checkpoints_estimate_size(
+        const std::list<std::shared_ptr<const common_prompt_checkpoint>> & checkpoints) {
+    checkpoint_view view;
+    if (!make_view(checkpoints, view)) {
+        return failure("checkpoint entry is null");
+    }
+    return estimate_size_view(view);
+}
+
+server_checkpoint_io_result server_checkpoints_save_file(
+        const std::string & filepath,
+        const std::list<common_prompt_checkpoint> & checkpoints) {
+    checkpoint_view view;
+    make_view(checkpoints, view);
+    return save_file_view(filepath, view);
+}
+
+server_checkpoint_io_result server_checkpoints_save_file(
+        const std::string & filepath,
+        const std::list<std::shared_ptr<const common_prompt_checkpoint>> & checkpoints) {
+    checkpoint_view view;
+    if (!make_view(checkpoints, view)) {
+        return failure("checkpoint entry is null");
+    }
+    return save_file_view(filepath, view);
+}
+
+server_checkpoint_io_result server_checkpoints_load_file(
+        const std::string & filepath,
+        std::list<std::shared_ptr<const common_prompt_checkpoint>> & checkpoints) {
+    std::list<common_prompt_checkpoint> loaded;
+    const auto result = server_checkpoints_load_file(filepath, loaded);
+    if (!result) {
+        return result;
+    }
+    std::list<std::shared_ptr<const common_prompt_checkpoint>> shared;
+    for (auto & cur : loaded) {
+        shared.push_back(std::make_shared<common_prompt_checkpoint>(std::move(cur)));
+    }
+    checkpoints = std::move(shared);
+    return result;
 }
 
 server_checkpoint_io_result server_checkpoints_load_file(

@@ -24,7 +24,7 @@ PUBLIC_GUIDES = ("README.md", "engine/README.md")
 # Exact pinned public npm configuration (no registry URL or credentials).
 # All other .npmrc files remain forbidden.
 PINNED_NATIVE_NPMRC = "engine/native/tools/ui/.npmrc"
-PINNED_NATIVE_NPMRC_SHA = "0a690322a452d2da8990615bc9823cda6cd055c9"
+PINNED_NATIVE_NPMRC_SHA = "fd58f2418d44aee6955b58e87ff1fe5aed2082b1"
 WINDOWS_ABSOLUTE = re.compile(r"(?<![a-zA-Z0-9_])[a-zA-Z]:[\\/]")
 HOME_ABSOLUTE = re.compile(r"(?<![\w/])/(?:home|Users)/[^\s/<>]+")
 PRIVATE_LAN = re.compile(
