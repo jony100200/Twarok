@@ -2,7 +2,16 @@
 
 Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
 
-## Unreleased — 9 November 2026
+## Unreleased — 18 November 2026
+
+### Native engine: pin moved to KS `bcdb6f106` (upstream llama.cpp v1.0.0)
+
+- `engine/native` now mirrors KS `bcdb6f1062c6dce6a85a717c10d86ffa0552b476`, the KS fork merged with upstream **v1.0.0** (b12359): 3,744 files, up from 3,517. The two privacy overrides are unchanged. Three inherited upstream fixture lines were reviewed and recorded for the import audit, and the pinned `tools/ui/.npmrc` hash follows upstream's new file (no registry URL or credentials).
+- Upstream now ships its own Windows unbuffered model load and a CPU path for MoE cache misses. The KS direct I/O is replaced by upstream's, with the zero-filled tail on a read past EOF kept. The routing trace, batched prefetch, bank cap and blob pager are kept beside upstream's code.
+- Verified: source digest and 1:1 inventory pass, 70 script tests and 206 Rust tests pass. A Vulkan build of the same fork commit passes the KS tests and `test-llama-archs` (kolibri1, flint, qwen3moe) on the Arc Pro B60; a SYCL check build without oneDNN passes `test-llama-archs` qwen3moe on the same card.
+- Not measured: tokens/s, RAM or output quality against the previous pin, any real GGUF load, CUDA and CPU builds, and a SYCL build with oneDNN. The engine has not been built from `engine/native` itself.
+
+## Previous unreleased work — 9 November 2026
 
 ### Default host RAM cap for hot plans on Windows
 

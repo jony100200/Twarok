@@ -115,7 +115,7 @@ class ExactSourceParityTests(unittest.TestCase):
         lock = importer.load_lock()
         paths = {entry[0] for entry in lock["files"]}
         self.assertEqual(len(paths), lock["source_files_count"])
-        self.assertEqual(lock["source_commit"], "ffa301955ea07820b6bb238b04ebe8b25f21d877")
+        self.assertEqual(lock["source_commit"], "bcdb6f1062c6dce6a85a717c10d86ffa0552b476")
         self.assertGreater(len(paths), 3_000)
         self.assertTrue(importer.REQUIRED.issubset(paths))
         self.assertTrue(any(name.startswith("ggml/src/ggml-sycl/") for name in paths))

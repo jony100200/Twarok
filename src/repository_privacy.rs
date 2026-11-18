@@ -47,7 +47,7 @@ const PRIVATE_DIRS: &[&str] = &[
 ];
 const PRIVATE_SUFFIXES: &[&str] = &[".pem", ".p12", ".pfx", ".jks", ".keystore"];
 const PINNED_NATIVE_NPMRC: &str = "engine/native/tools/ui/.npmrc";
-const PINNED_NATIVE_NPMRC_SHA: &str = "0a690322a452d2da8990615bc9823cda6cd055c9";
+const PINNED_NATIVE_NPMRC_SHA: &str = "fd58f2418d44aee6955b58e87ff1fe5aed2082b1";
 const PUBLIC_GUIDES: &[&str] = &["README.md", "engine/README.md"];
 
 /// Match the legacy gate's repository-relative private-file classification.
