@@ -18,7 +18,132 @@ const GGML_MAX_NAME: usize = 64;
 const GGML_MAX_DIMS: u32 = 4;
 const GGML_TYPE_COUNT: u32 = 45;
 
+/// Resolve all shards if `path` is shard 1 of a split GGUF (`*-00001-of-NNNNN.gguf`).
+pub fn split_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".gguf")
+        .or_else(|| name.strip_suffix(".GGUF"))?;
+    let (prefix, tail) = stem.rsplit_once("-of-")?;
+    if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let total: usize = tail.parse().ok()?;
+    if total < 2 || total > 512 {
+        return None;
+    }
+    let (base, first) = prefix.rsplit_once('-')?;
+    if first.len() != tail.len() || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if first.parse::<usize>().ok()? != 1 {
+        return None;
+    }
+    let ext = &name[stem.len()..];
+    let width = tail.len();
+    let parent = path.parent();
+    let mut paths = Vec::with_capacity(total);
+    for idx in 1..=total {
+        let shard_name = format!("{base}-{idx:0width$}-of-{total:0width$}{ext}");
+        let shard_path = match parent {
+            Some(dir) if !dir.as_os_str().is_empty() => dir.join(shard_name),
+            _ => std::path::PathBuf::from(shard_name),
+        };
+        if !shard_path.is_file() {
+            return None;
+        }
+        paths.push(shard_path);
+    }
+    Some(paths)
+}
+
+/// Total file bytes across a single GGUF or all shards of a split GGUF set.
+pub fn model_total_bytes(path: &Path) -> Result<u64> {
+    if let Some(shards) = split_shard_paths(path) {
+        let mut total = 0_u64;
+        for shard in shards {
+            total = total.saturating_add(std::fs::metadata(&shard)?.len());
+        }
+        return Ok(total);
+    }
+    Ok(std::fs::metadata(path)?.len())
+}
+
 pub fn inspect(path: &Path) -> Result<Value> {
+    if let Some(shards) = split_shard_paths(path) {
+        let mut iter = shards.iter();
+        let first_path = iter.next().context("missing first GGUF shard")?;
+        let first_file = File::open(first_path).context("cannot open GGUF model shard")?;
+        let first_len = first_file.metadata()?.len();
+        let mut merged = inspect_reader(first_file, first_len)?;
+
+        let mut total_file_bytes = merged["file_bytes"].as_u64().unwrap_or(first_len);
+        let mut total_tensors = merged["tensor_count"].as_u64().unwrap_or(0);
+        let mut all_complete = merged["tensors"]["sizes_complete"].as_bool() == Some(true);
+        let mut total_weight_bytes = merged["tensors"]["weight_bytes"].as_u64().unwrap_or(0);
+        let mut total_expert_bytes = merged["tensors"]["expert_bytes"].as_u64().unwrap_or(0);
+        let mut by_layer: BTreeMap<u64, u64> = BTreeMap::new();
+        if let Some(map) = merged["tensors"]["expert_bytes_by_layer"].as_object() {
+            for (k, v) in map {
+                if let (Ok(layer), Some(bytes)) = (k.parse::<u64>(), v.as_u64()) {
+                    *by_layer.entry(layer).or_default() += bytes;
+                }
+            }
+        }
+
+        for shard in iter {
+            let file = File::open(shard)
+                .with_context(|| format!("cannot open GGUF shard {}", shard.display()))?;
+            let length = file.metadata()?.len();
+            let report = inspect_reader(file, length)?;
+            total_file_bytes = total_file_bytes.saturating_add(report["file_bytes"].as_u64().unwrap_or(length));
+            total_tensors = total_tensors.saturating_add(report["tensor_count"].as_u64().unwrap_or(0));
+            if report["tensors"]["sizes_complete"].as_bool() != Some(true) {
+                all_complete = false;
+            } else if all_complete {
+                total_weight_bytes = total_weight_bytes
+                    .saturating_add(report["tensors"]["weight_bytes"].as_u64().unwrap_or(0));
+                total_expert_bytes = total_expert_bytes
+                    .saturating_add(report["tensors"]["expert_bytes"].as_u64().unwrap_or(0));
+                if let Some(map) = report["tensors"]["expert_bytes_by_layer"].as_object() {
+                    for (k, v) in map {
+                        if let (Ok(layer), Some(bytes)) = (k.parse::<u64>(), v.as_u64()) {
+                            let entry = by_layer.entry(layer).or_default();
+                            *entry = entry.saturating_add(bytes);
+                        }
+                    }
+                }
+            }
+        }
+
+        merged["file_bytes"] = json!(total_file_bytes);
+        merged["tensor_count"] = json!(total_tensors);
+        merged["split_count"] = json!(shards.len());
+        if all_complete {
+            let expert_layers = by_layer.len() as u64;
+            let by_layer_json: serde_json::Map<String, Value> = by_layer
+                .into_iter()
+                .map(|(layer, bytes)| (layer.to_string(), json!(bytes)))
+                .collect();
+            merged["tensors"] = json!({
+                "weight_bytes": total_weight_bytes,
+                "expert_bytes": total_expert_bytes,
+                "expert_layers": expert_layers,
+                "expert_bytes_by_layer": Value::Object(by_layer_json),
+                "sizes_complete": true,
+            });
+        } else {
+            merged["tensors"] = json!({
+                "weight_bytes": Value::Null,
+                "expert_bytes": Value::Null,
+                "expert_layers": by_layer.len() as u64,
+                "expert_bytes_by_layer": json!({}),
+                "sizes_complete": false,
+            });
+        }
+        return Ok(merged);
+    }
+
     let file = File::open(path).context("cannot open GGUF model")?;
     let length = file.metadata()?.len();
     inspect_reader(file, length)
@@ -395,6 +520,12 @@ fn ggml_type_size(kind: u32) -> Option<(u64, u64)> {
     }
 }
 
+fn blk_layer_index(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix("blk.")?;
+    let (layer, _) = rest.split_once('.')?;
+    layer.parse().ok()
+}
+
 /// Layer index and projection of a routed-expert tensor name such as
 /// `blk.12.ffn_up_exps.weight`.
 fn expert_tensor_key(name: &str) -> Option<(u64, ExpertKind)> {
@@ -438,6 +569,8 @@ fn read_tensor_headers<R: Read + Seek>(
     );
     let mut names = HashSet::new();
     let mut expert_layer_set = HashSet::new();
+    let mut layer_total_bytes: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut nextn_layers = HashSet::new();
     let mut name_bytes = 0u64;
     for _ in 0..tensor_count {
         let name = reader
@@ -452,6 +585,12 @@ fn read_tensor_headers<R: Read + Seek>(
             name_bytes <= MAX_TENSOR_NAME_BYTES,
             "GGUF tensor names exceed budget"
         );
+        let blk_layer = blk_layer_index(&name);
+        if let Some(layer) = blk_layer {
+            if name.contains(".nextn.") {
+                nextn_layers.insert(layer);
+            }
+        }
         let key = expert_tensor_key(&name);
         ensure!(names.insert(name.clone()), "duplicate GGUF tensor name");
         let rank = reader.read_u32()?;
@@ -478,6 +617,10 @@ fn read_tensor_headers<R: Read + Seek>(
         // this table does not know makes every total unknown rather than wrong.
         let bytes = ggml_type_size(kind_id)
             .map(|(block, size)| (elements as u64).div_ceil(block).saturating_mul(size));
+        if let (Some(layer), Some(b)) = (blk_layer, bytes) {
+            let entry = layer_total_bytes.entry(layer).or_default();
+            *entry = entry.saturating_add(b);
+        }
         summary.weight_bytes = match (summary.weight_bytes, bytes) {
             (Some(total), Some(bytes)) => Some(total.saturating_add(bytes)),
             _ => None,
@@ -506,6 +649,24 @@ fn read_tensor_headers<R: Read + Seek>(
     if summary.weight_bytes.is_none() {
         summary.expert_bytes = None;
         summary.expert_bytes_by_layer.clear();
+    } else if !nextn_layers.is_empty() {
+        // NextN/MTP speculative layers (e.g. blk.48.nextn.*) are skipped by default inference.
+        for layer in &nextn_layers {
+            if let Some(layer_bytes) = layer_total_bytes.get(layer) {
+                if let Some(ref mut total) = summary.weight_bytes {
+                    *total = total.saturating_sub(*layer_bytes);
+                }
+            }
+            if let Some(exp_bytes) = summary.expert_bytes_by_layer.remove(layer) {
+                if let Some(ref mut total) = summary.expert_bytes {
+                    *total = total.saturating_sub(exp_bytes);
+                }
+            }
+            expert_layer_set.remove(layer);
+        }
+        summary
+            .expert_tensors
+            .retain(|tensor| !nextn_layers.contains(&tensor.layer));
     }
     summary.expert_layers = expert_layer_set.len() as u64;
     Ok(summary)
@@ -938,6 +1099,48 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(report["read_bytes"], 68);
         assert_eq!(report["read_operations"], 1);
+    }
+
+    #[test]
+    fn aggregates_split_gguf_shards_when_inspecting_first_shard() {
+        let dir = std::env::temp_dir().join(format!(
+            "twarok-split-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shard1 = dir.join("model-00001-of-00002.gguf");
+        let shard2 = dir.join("model-00002-of-00002.gguf");
+
+        let mut b1 = bare(1, 1);
+        string(&mut b1, "general.architecture");
+        b1.extend_from_slice(&8_u32.to_le_bytes());
+        string(&mut b1, "qwen3moe");
+        tensor(&mut b1, "token_embd.weight");
+
+        let mut b2 = bare(2, 0);
+        tensor(&mut b2, "blk.0.ffn_up_exps.weight");
+        tensor(&mut b2, "blk.1.ffn_down_exps.weight");
+
+        std::fs::write(&shard1, &b1).unwrap();
+        std::fs::write(&shard2, &b2).unwrap();
+
+        let report = inspect(&shard1).unwrap();
+        assert_eq!(report["split_count"], 2);
+        assert_eq!(report["file_bytes"], (b1.len() + b2.len()) as u64);
+        assert_eq!(report["tensor_count"], 3);
+        assert_eq!(report["tensors"]["weight_bytes"], 48);
+        assert_eq!(report["tensors"]["expert_bytes"], 32);
+        assert_eq!(report["tensors"]["expert_layers"], 2);
+        assert_eq!(report["tensors"]["expert_bytes_by_layer"]["0"], 16);
+        assert_eq!(report["tensors"]["expert_bytes_by_layer"]["1"], 16);
+        assert_eq!(
+            model_total_bytes(&shard1).unwrap(),
+            (b1.len() + b2.len()) as u64
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

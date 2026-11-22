@@ -523,6 +523,18 @@ pub fn fallback_if_hot_plan_cannot_fit(
                 if available >= needed {
                     return None;
                 }
+                if report["capabilities"]["moe_ram_mib"] == true {
+                    if let Some(ram_mib) =
+                        MemoryProfile::bounded_moe_ram_mib(available, hot.host_expert_mib)
+                    {
+                        let line = format!(
+                            "Tier-2 bounded RAM: {ram_mib} MiB arena (--moe-ram-mib) + parallel pread for {} host expert layers ({} MiB exceeds {available} MiB available RAM)",
+                            hot.cpu_expert_layers, hot.host_expert_mib
+                        );
+                        plan.reasons.push(line.clone());
+                        return Some(line);
+                    }
+                }
                 format!(
                     "hot plan needs {needed} MiB of host RAM for {} expert layers and {available} MiB is available",
                     hot.cpu_expert_layers
