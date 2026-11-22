@@ -679,6 +679,7 @@ fn should_include(key: &str) -> bool {
     ) || key.ends_with(".block_count")
         || key.ends_with(".expert_count")
         || key.ends_with(".expert_used_count")
+        || key.ends_with(".nextn_predict_layers")
         || key.ends_with(".context_length")
         || key.ends_with(".embedding_length")
         || key.ends_with(".attention.head_count")

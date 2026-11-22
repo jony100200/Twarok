@@ -18,7 +18,7 @@ const MIN_DECISION_SEQS: u32 = 3;
 const MAX_DECISION_SEQS: u32 = 64;
 const MAX_CACHE_REUSE_TOKENS: u32 = 65_536;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServingOptions {
     /// Directory for the content-addressed prompt cache disk tier.
     pub cache_disk: Option<PathBuf>,
@@ -39,6 +39,12 @@ pub struct ServingOptions {
     pub host_ram_cap_mib: Option<u64>,
     /// Optional heat persistence file for MoE expert cache warm startup (<100 KB).
     pub moe_heat_file: Option<PathBuf>,
+    /// Share of MoE cache misses computed on the CPU concurrently (0.0..1.0).
+    pub moe_cache_cpu_share: Option<f32>,
+    /// Next-layer cold experts prefetched asynchronously per decode layer (0 disables).
+    pub moe_prefetch: Option<u32>,
+    /// Opt-in cache-aware MoE routing `(top_j_exact, top_m_window)`.
+    pub moe_cache_route: Option<(u32, u32)>,
 }
 
 #[derive(Debug)]
@@ -58,6 +64,9 @@ impl ServingOptions {
             || self.cache_reuse.is_some()
             || self.host_ram_cap_mib.is_some()
             || self.moe_heat_file.is_some()
+            || self.moe_cache_cpu_share.is_some()
+            || self.moe_prefetch.is_some()
+            || self.moe_cache_route.is_some()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -101,6 +110,19 @@ impl ServingOptions {
                             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')),
                 "speculative type must be a comma-separated list of lowercase names"
             );
+        }
+        if let Some(share) = self.moe_cache_cpu_share {
+            ensure!(
+                share.is_finite() && (0.0..=1.0).contains(&share),
+                "moe-cache-cpu-share must be between 0.0 and 1.0"
+            );
+        }
+        if let Some(prefetch) = self.moe_prefetch {
+            ensure!(prefetch <= 64, "moe-prefetch must be at most 64");
+        }
+        if let Some((j, m)) = self.moe_cache_route {
+            ensure!(j >= 1 && j <= 64, "moe-cache-route-j must be 1..64");
+            ensure!(m == 0 || (m > j && m <= 512), "moe-cache-route-m must be 0 or > j (<= 512)");
         }
         Ok(())
     }
@@ -157,6 +179,34 @@ impl ServingOptions {
                 "moe_heat_file",
             ));
         }
+        if let Some(share) = self.moe_cache_cpu_share {
+            flags.push((
+                "--moe-cache-cpu-share",
+                Some(format!("{share:.3}").into()),
+                "moe_cache_cpu_share",
+            ));
+        }
+        if let Some(prefetch) = self.moe_prefetch {
+            flags.push((
+                "--moe-prefetch",
+                Some(prefetch.to_string().into()),
+                "moe_prefetch",
+            ));
+        }
+        if let Some((j, m)) = self.moe_cache_route {
+            flags.push((
+                "--moe-cache-route-j",
+                Some(j.to_string().into()),
+                "moe_cache_route_j",
+            ));
+            if m > 0 {
+                flags.push((
+                    "--moe-cache-route-m",
+                    Some(m.to_string().into()),
+                    "moe_cache_route_m",
+                ));
+            }
+        }
         Ok(flags)
     }
 
@@ -197,6 +247,9 @@ impl ServingOptions {
                 "cache_reuse_tokens": self.cache_reuse,
                 "host_ram_cap_mib": self.host_ram_cap_mib,
                 "moe_heat_file_enabled": self.moe_heat_file.is_some(),
+                "moe_cache_cpu_share": self.moe_cache_cpu_share,
+                "moe_prefetch": self.moe_prefetch,
+                "moe_cache_route": self.moe_cache_route,
                 "note": "Flags were verified against the native --help only. Disk-cache hits, sleep transitions, draft acceptance and decision scoring are runtime behaviour of the native engine and are not attested by this preflight."
             }),
         })
@@ -351,6 +404,7 @@ mod tests {
             cache_reuse: Some(256),
             host_ram_cap_mib: None,
             moe_heat_file: None,
+            ..Default::default()
         };
         let launch = options.prepare(&all_capabilities()).unwrap();
         let args: Vec<String> = launch
@@ -385,5 +439,33 @@ mod tests {
         assert_eq!(launch.args.len(), 2);
         assert_eq!(launch.receipt["cache_disk_enabled"], false);
         let _ = fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn gates_and_emits_moe_hybrid_prefetch_and_cache_route_flags() {
+        let mut caps = all_capabilities();
+        caps["moe_cache_cpu_share"] = json!(true);
+        caps["moe_prefetch"] = json!(true);
+        caps["moe_cache_route_j"] = json!(true);
+        caps["moe_cache_route_m"] = json!(true);
+        let opts = ServingOptions {
+            moe_cache_cpu_share: Some(0.25),
+            moe_prefetch: Some(2),
+            moe_cache_route: Some((4, 16)),
+            ..Default::default()
+        };
+        let launch = opts.prepare(&caps).unwrap();
+        let rendered: Vec<String> = launch
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(rendered.windows(2).any(|w| w == ["--moe-cache-cpu-share", "0.250"]));
+        assert!(rendered.windows(2).any(|w| w == ["--moe-prefetch", "2"]));
+        assert!(rendered.windows(2).any(|w| w == ["--moe-cache-route-j", "4"]));
+        assert!(rendered.windows(2).any(|w| w == ["--moe-cache-route-m", "16"]));
+
+        caps["moe_cache_route_j"] = json!(false);
+        assert!(opts.prepare(&caps).is_err());
     }
 }
