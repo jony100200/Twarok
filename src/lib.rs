@@ -1,6 +1,9 @@
 pub mod acceptance;
 pub mod backend;
+pub mod batch;
+pub mod calibrate;
 pub mod config;
+pub mod connect;
 pub mod doctor;
 pub mod eval;
 pub mod expert_io;

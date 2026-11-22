@@ -187,6 +187,53 @@ enum Command {
         #[arg(long, default_value_t = false)]
         execute: bool,
     },
+    /// Pure-Rust hardware calibration, filesystem check, and MoE tier fit estimator.
+    Calibrate {
+        #[arg(value_name = "MODEL.GGUF")]
+        model: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        server: Option<PathBuf>,
+        #[arg(long, default_value_t = twarok::run::DEFAULT_CONTEXT)]
+        context_size: u32,
+        /// Optional path to write JSON calibration receipt.
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Generate coding-agent configs (claude-code, codex, opencode, zed, all) and optionally --check live tool calls.
+    Connect {
+        #[arg(default_value = "all")]
+        target: String,
+        #[arg(long, default_value = "http://127.0.0.1:8098")]
+        url: String,
+        #[arg(long, default_value = "default")]
+        model: String,
+        /// Send live loopback chat + tool-call checks against --url.
+        #[arg(long, default_value_t = false)]
+        check: bool,
+        #[arg(long, default_value_t = 180)]
+        timeout_seconds: u64,
+    },
+    /// Pure-Rust concurrent batch coalescer over JSONL prompts to amortize cold SSD expert loads.
+    Batch {
+        #[arg(long, default_value = "http://127.0.0.1:8098")]
+        url: String,
+        #[arg(long, default_value = "default")]
+        model: String,
+        #[arg(long, value_name = "IN.JSONL")]
+        input: PathBuf,
+        #[arg(long, value_name = "OUT.JSONL")]
+        output: PathBuf,
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        #[arg(long, default_value_t = 128)]
+        max_tokens: u16,
+        #[arg(long, default_value_t = 900)]
+        timeout_seconds: u64,
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long, default_value_t = false)]
+        execute: bool,
+    },
     /// Header-only map of routed-expert tensors to file byte ranges. With
     /// --layer and --expert it prints the exact bytes of one expert; nothing is read.
     ExpertMap {
@@ -391,6 +438,27 @@ enum Command {
         /// Optional path to persist/restore MoE expert heat scores for warm startup.
         #[arg(long, value_name = "FILE")]
         moe_heat_file: Option<PathBuf>,
+        /// Share of MoE cache misses computed on the CPU concurrently (0.0..1.0).
+        #[arg(long, value_name = "FRAC")]
+        moe_cache_cpu_share: Option<f32>,
+        /// Lookahead cold experts prefetched asynchronously per decode layer (0 disables).
+        #[arg(long, value_name = "N")]
+        moe_prefetch: Option<u32>,
+        /// Opt-in cache-aware routing sacred top-J exact experts (0 disables).
+        #[arg(long, value_name = "J")]
+        moe_cache_route_j: Option<u32>,
+        /// Candidate top-M window searched when --moe-cache-route-j is enabled.
+        #[arg(long, value_name = "M")]
+        moe_cache_route_m: Option<u32>,
+        /// Comma-separated speculative decoding types (e.g. draft-mtp,ngram-mod).
+        #[arg(long, value_name = "TYPES")]
+        spec_type: Option<String>,
+        /// Size each speculative draft from measured acceptance.
+        #[arg(long, default_value_t = false)]
+        spec_adaptive: bool,
+        /// Auto-enable recommended prefetch + speculative decoding when native engine supports them.
+        #[arg(long, default_value_t = false)]
+        auto_tune: bool,
     },
     Managed {
         #[arg(long, value_name = "PATH")]
@@ -438,6 +506,18 @@ enum Command {
         /// Optional path to persist/restore MoE expert heat scores for warm startup.
         #[arg(long, value_name = "FILE")]
         moe_heat_file: Option<PathBuf>,
+        /// Share of MoE cache misses computed on the CPU concurrently (0.0..1.0).
+        #[arg(long, value_name = "FRAC")]
+        moe_cache_cpu_share: Option<f32>,
+        /// Lookahead cold experts prefetched asynchronously per decode layer (0 disables).
+        #[arg(long, value_name = "N")]
+        moe_prefetch: Option<u32>,
+        /// Opt-in cache-aware routing sacred top-J exact experts.
+        #[arg(long, value_name = "J")]
+        moe_cache_route_j: Option<u32>,
+        /// Candidate top-M window searched when --moe-cache-route-j is enabled.
+        #[arg(long, value_name = "M")]
+        moe_cache_route_m: Option<u32>,
     },
 }
 
@@ -742,6 +822,69 @@ async fn dispatch(command: Command) -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        Command::Calibrate {
+            model,
+            server,
+            context_size,
+            output,
+        } => {
+            let server_path = match server {
+                Some(path) => Some(path),
+                None => twarok::run::locate_server(None).ok(),
+            };
+            let report = twarok::calibrate::probe_hardware_and_fit(
+                &model,
+                server_path.as_deref(),
+                context_size,
+                output.as_deref(),
+            )
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::Connect {
+            target,
+            url,
+            model,
+            check,
+            timeout_seconds,
+        } => {
+            let app = twarok::connect::ClientApp::parse(&target)?;
+            let mut out = twarok::connect::render_snippets(app, &url, &model)?;
+            if check {
+                let verified =
+                    twarok::connect::verify_live_endpoint(&url, &model, timeout_seconds).await?;
+                out["live_check"] = verified;
+            }
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Command::Batch {
+            url,
+            model,
+            input,
+            output,
+            concurrency,
+            max_tokens,
+            timeout_seconds,
+            pid,
+            execute,
+        } => {
+            anyhow::ensure!(
+                execute,
+                "batch drives live completions and writes JSONL output; pass --execute explicitly"
+            );
+            let report = twarok::batch::run(twarok::batch::BatchOptions {
+                url,
+                model,
+                input,
+                output,
+                concurrency,
+                max_tokens,
+                timeout_seconds,
+                pid,
+            })
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::ExpertMap {
             model,
             layer,
@@ -984,6 +1127,13 @@ async fn dispatch(command: Command) -> Result<()> {
             host_ram_cap_mib,
             plan_only,
             moe_heat_file,
+            moe_cache_cpu_share,
+            moe_prefetch,
+            moe_cache_route_j,
+            moe_cache_route_m,
+            spec_type,
+            spec_adaptive,
+            auto_tune,
         } => {
             let server = twarok::run::locate_server(server)?;
             let mut report = probe::probe_server_binary(&server).await?.to_json();
@@ -1045,6 +1195,70 @@ async fn dispatch(command: Command) -> Result<()> {
                     format!("host RAM cap: {cap} MiB requested but not enforced on this OS (Windows Job Object only)")
                 });
             }
+            let fs_info = twarok::calibrate::detect_mount_fs(&model);
+            let free_vram = plan
+                .device
+                .as_deref()
+                .and_then(|id| {
+                    report["devices"].as_array().and_then(|arr| {
+                        arr.iter()
+                            .find(|d| d["id"].as_str() == Some(id))
+                            .and_then(|d| d["free_mb"].as_u64())
+                    })
+                })
+                .unwrap_or(0);
+            let fit = twarok::calibrate::estimate_fit(
+                &inspected,
+                free_vram,
+                host_available_mib.unwrap_or(0),
+                context_size,
+                fs_info.as_ref(),
+            );
+            plan.reasons.push(format!(
+                "fit estimate: {} ({:.1}% in VRAM+Tier-2 RAM, ~{:.0} MB/tok SSD spill; {})",
+                fit.regime, fit.estimated_resident_pct, fit.estimated_ssd_miss_mb_per_token, fit.guidance
+            ));
+
+            let caps = &report["capabilities"];
+            let has_nextn = inspected["metadata"]
+                .as_object()
+                .is_some_and(|m| {
+                    m.iter().any(|(k, v)| k.ends_with(".nextn_predict_layers") && v.as_u64().unwrap_or(0) > 0)
+                });
+            let effective_spec_type = spec_type.or_else(|| {
+                if auto_tune && caps["spec_type"] == true {
+                    Some(if has_nextn {
+                        "draft-mtp,ngram-mod".to_string()
+                    } else {
+                        "ngram-mod,ngram-cache".to_string()
+                    })
+                } else {
+                    None
+                }
+            });
+            let effective_spec_adaptive =
+                spec_adaptive || (auto_tune && caps["spec_adaptive"] == true);
+            let effective_prefetch = moe_prefetch;
+            let effective_route = moe_cache_route_j
+                .filter(|&j| j > 0)
+                .map(|j| (j, moe_cache_route_m.unwrap_or(0)))
+                .or_else(|| {
+                    if auto_tune
+                        && plan.profile.native_moe_cache()
+                        && fit.estimated_ssd_miss_mb_per_token > 50.0
+                        && caps["moe_cache_route_j"] == true
+                    {
+                        Some((2, 16))
+                    } else {
+                        None
+                    }
+                });
+            if auto_tune {
+                plan.reasons.push(format!(
+                    "auto-tune: spec={:?} adaptive={} prefetch={:?} cache_route={:?}",
+                    effective_spec_type, effective_spec_adaptive, effective_prefetch, effective_route
+                ));
+            }
             print!(
                 "{}",
                 twarok::run::describe(&plan, &server, &model, context_size)
@@ -1065,12 +1279,15 @@ async fn dispatch(command: Command) -> Result<()> {
                 cache_disk: None,
                 cache_disk_limit_gib: None,
                 sleep_idle_seconds: None,
-                spec_adaptive: false,
-                spec_type: None,
+                spec_adaptive: effective_spec_adaptive,
+                spec_type: effective_spec_type,
                 decision_seqs: None,
                 cache_reuse: None,
                 host_ram_cap_mib,
                 moe_heat_file,
+                moe_cache_cpu_share,
+                moe_prefetch: effective_prefetch,
+                moe_cache_route: effective_route,
             };
             backend::managed(listen, selected, startup_seconds, plan.profile, serving).await?;
         }
@@ -1093,6 +1310,10 @@ async fn dispatch(command: Command) -> Result<()> {
             decision_seqs,
             cache_reuse,
             moe_heat_file,
+            moe_cache_cpu_share,
+            moe_prefetch,
+            moe_cache_route_j,
+            moe_cache_route_m,
         } => {
             let selected = backend(
                 server,
@@ -1113,6 +1334,11 @@ async fn dispatch(command: Command) -> Result<()> {
                 cache_reuse,
                 host_ram_cap_mib: None,
                 moe_heat_file,
+                moe_cache_cpu_share,
+                moe_prefetch,
+                moe_cache_route: moe_cache_route_j
+                    .filter(|&j| j > 0)
+                    .map(|j| (j, moe_cache_route_m.unwrap_or(0))),
             };
             backend::managed(listen, selected, startup_seconds, memory_profile, serving).await?;
         }

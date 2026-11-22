@@ -420,10 +420,28 @@ fn model_section(
         "model",
         format!("{} ({arch}, {model_mib} MiB on disk)", model.display()),
     );
+    let fs_info = crate::calibrate::detect_mount_fs(model);
+    if let Some(fs) = &fs_info {
+        if fs.is_fuse_ntfs {
+            report.say(
+                Verdict::Warn,
+                "filesystem",
+                format!(
+                    "{} is mounted via '{}' (FUSE NTFS-3g; random SSD reads run slower than kernel ext4/xfs/ntfs3)",
+                    fs.mount_point, fs.fs_type
+                ),
+            );
+        }
+    }
     let mut section = json!({
         "path": model.display().to_string(),
         "architecture": arch,
         "file_mib": model_mib,
+        "filesystem": fs_info.as_ref().map(|f| json!({
+            "mount": f.mount_point,
+            "type": f.fs_type,
+            "fuse_ntfs_penalty": f.is_fuse_ntfs,
+        })),
         "tensors": tensors.clone(),
         "context": context,
     });
