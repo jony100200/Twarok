@@ -379,6 +379,8 @@ llama_context::llama_context(
     cparams.kv_unified     = params.kv_unified;
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+    cparams.moe_ram_size        = params.moe_ram_size;
+    cparams.moe_heat_file       = params.moe_heat_file ? params.moe_heat_file : "";
 
     // resolved after flash attention, see resolve_fused_ops()
     {
@@ -608,7 +610,10 @@ llama_context::llama_context(
         }
 
         if (cparams.moe_cache_size > 0) {
-            moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+            moe_cache = std::make_unique<llama_moe_cache>(
+                model, model.no_alloc(), backend_ptrs, backend_buft,
+                cparams.moe_cache_size, cparams.moe_cache_cpu_share,
+                cparams.moe_ram_size, cparams.moe_heat_file.empty() ? nullptr : cparams.moe_heat_file.c_str());
         }
 
         sched_reserve();
@@ -3221,7 +3226,9 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
                 continue;
             }
             if (next < e) {
-                ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
+                if (!lctx->moe_cache->upload_experts(backend, src, dst, next, e - next, 0)) {
+                    ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
+                }
             }
             e   += n;
             next = e;
@@ -3230,9 +3237,15 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
         // copy a bit extra to ensure there are no NaNs in the padding of the last expert, this is necessary for MMQ in the CUDA backend
         const size_t offset  = next*expert_size;
         const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
-        const size_t size    = (last + 1 - next)*expert_size + padding;
-        if (size > 0) {
-            ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
+        const int64_t rem_count = last + 1 - next;
+        if (rem_count > 0) {
+            if (!lctx->moe_cache || !lctx->moe_cache->upload_experts(backend, src, dst, next, rem_count, padding)) {
+                const size_t size = rem_count*expert_size + padding;
+                ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
+            }
+        } else if (padding > 0) {
+            static const uint8_t zero_pad[512] = {};
+            ggml_backend_tensor_set_async(backend, dst, zero_pad, offset, padding);
         }
 
         first = last + 1;
@@ -4447,6 +4460,8 @@ llama_context_params llama_context_default_params() {
         /*.type_v                      =*/ GGML_TYPE_F16,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.moe_ram_size                =*/ 0,
+        /*.moe_heat_file               =*/ nullptr,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,

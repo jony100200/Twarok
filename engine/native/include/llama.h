@@ -398,6 +398,8 @@ extern "C" {
 
         size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
+        size_t moe_ram_size;        // bounded host RAM cache in bytes for MoE experts read via parallel pread, 0 = disabled [EXPERIMENTAL]
+        const char * moe_heat_file; // optional path to persist/restore MoE expert heat scores for warm startup [EXPERIMENTAL]
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted
@@ -577,6 +579,9 @@ extern "C" {
         uint64_t large_upload_bytes;
         uint64_t copy_experts;      // experts copied out of the cache for large batches
         uint64_t copy_bytes;
+        uint64_t ram_hits;          // Tier-2 bounded RAM hits
+        uint64_t ram_misses;        // Tier-2 bounded RAM misses (faulted via Tier-3 pread)
+        uint64_t pread_bytes;       // bytes read directly from GGUF files via parallel pread
     };
     LLAMA_API bool llama_get_moe_cache_stats(const struct llama_context * ctx, struct llama_moe_cache_stats * out);
     LLAMA_API uint32_t llama_n_ctx_seq  (const struct llama_context * ctx);

@@ -1365,6 +1365,8 @@ struct llama_model::impl {
 
     // model memory mapped files
     llama_mmaps mappings;
+    std::vector<std::string> file_paths;
+    std::unordered_map<const struct ggml_tensor *, llama_tensor_file_loc> tensor_file_locs;
 
     // objects representing data potentially being locked in memory
     llama_mlocks mlock_bufs;
@@ -2001,10 +2003,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             (output_s || output_in_s)) {
         throw std::runtime_error("output scales require a separate output weight");
     }
-    // populate tensors_by_name
+    // populate tensors_by_name and file locations for bounded expert pread
+    pimpl->file_paths = ml.file_paths;
     for (auto & [_, ctx_ptr] : ml.ctx_map) {
         for (auto * cur = ggml_get_first_tensor(ctx_ptr.get()); cur != NULL; cur = ggml_get_next_tensor(ctx_ptr.get(), cur)) {
-            tensors_by_name.emplace_back(ggml_get_name(cur), cur);
+            const char * tname = ggml_get_name(cur);
+            tensors_by_name.emplace_back(tname, cur);
+            if (const auto * w = ml.get_weight(tname)) {
+                pimpl->tensor_file_locs[cur] = { w->idx, w->offs, ggml_nbytes(cur) };
+            }
         }
     }
 
@@ -2883,6 +2890,19 @@ const ggml_tensor * llama_model::get_tensor(const char * name) const {
     }
 
     return it->second;
+}
+
+const std::vector<std::string> & llama_model::file_paths() const {
+    return pimpl->file_paths;
+}
+
+bool llama_model::tensor_file_loc(const struct ggml_tensor * tensor, struct llama_tensor_file_loc & out) const {
+    auto it = pimpl->tensor_file_locs.find(tensor);
+    if (it == pimpl->tensor_file_locs.end()) {
+        return false;
+    }
+    out = it->second;
+    return true;
 }
 
 llama_rope_params llama_model::get_rope_params(const llama_cparams & cparams, int il) const {

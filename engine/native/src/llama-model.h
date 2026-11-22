@@ -695,6 +695,12 @@ struct llama_meta_device_get_split_state_userdata {
     const struct llama_model * model;
 };
 
+struct llama_tensor_file_loc {
+    uint16_t file_idx = 0;
+    size_t   file_offset = 0;
+    size_t   nbytes = 0;
+};
+
 struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const struct ggml_tensor * tensor, void * userdata);
 
 struct llama_prec_policy {
@@ -989,6 +995,8 @@ struct llama_model {
     bool has_tensor_overrides() const;
 
     const struct ggml_tensor * get_tensor(const char * name) const;
+    const std::vector<std::string> & file_paths() const;
+    bool tensor_file_loc(const struct ggml_tensor * tensor, struct llama_tensor_file_loc & out) const;
 
     // the RoPE of a layer, used by both the model graph and the K-shift
     virtual llama_rope_params get_rope_params(const llama_cparams & cparams, int il) const;
