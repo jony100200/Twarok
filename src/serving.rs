@@ -37,6 +37,8 @@ pub struct ServingOptions {
     /// Working-set cap for the engine process in MiB (Windows Job Object); not an
     /// engine flag, enforced by the owned-child containment.
     pub host_ram_cap_mib: Option<u64>,
+    /// Optional heat persistence file for MoE expert cache warm startup (<100 KB).
+    pub moe_heat_file: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -55,6 +57,7 @@ impl ServingOptions {
             || self.decision_seqs.is_some()
             || self.cache_reuse.is_some()
             || self.host_ram_cap_mib.is_some()
+            || self.moe_heat_file.is_some()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -144,6 +147,16 @@ impl ServingOptions {
                 "cache_reuse",
             ));
         }
+        if let Some(heat_path) = &self.moe_heat_file {
+            if let Some(parent) = heat_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let _ = resolve_existing_dir(parent)?;
+            }
+            flags.push((
+                "--moe-heat-file",
+                Some(heat_path.as_os_str().to_os_string()),
+                "moe_heat_file",
+            ));
+        }
         Ok(flags)
     }
 
@@ -183,6 +196,7 @@ impl ServingOptions {
                 "decision_seqs": self.decision_seqs,
                 "cache_reuse_tokens": self.cache_reuse,
                 "host_ram_cap_mib": self.host_ram_cap_mib,
+                "moe_heat_file_enabled": self.moe_heat_file.is_some(),
                 "note": "Flags were verified against the native --help only. Disk-cache hits, sleep transitions, draft acceptance and decision scoring are runtime behaviour of the native engine and are not attested by this preflight."
             }),
         })
@@ -336,6 +350,7 @@ mod tests {
             decision_seqs: Some(8),
             cache_reuse: Some(256),
             host_ram_cap_mib: None,
+            moe_heat_file: None,
         };
         let launch = options.prepare(&all_capabilities()).unwrap();
         let args: Vec<String> = launch

@@ -2,6 +2,7 @@ pub mod acceptance;
 pub mod backend;
 pub mod config;
 pub mod doctor;
+pub mod eval;
 pub mod expert_io;
 pub mod gguf;
 pub mod grant;

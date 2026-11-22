@@ -33,9 +33,9 @@ pub(super) fn critical_owned_memory(reading: &Value) -> Option<&'static str> {
     } else if reading["os"] == "linux"
         && reading["linux_memory_psi"]["full_avg10_percent"]
             .as_f64()
-            .is_some_and(|pct| pct >= 5.0)
+            .is_some_and(|pct| pct >= 25.0 || (ram < 4096 && pct >= 5.0))
     {
-        return Some("Linux memory PSI full stalls exceeded 5%");
+        return Some("Linux memory PSI full stalls exceeded critical threshold");
     }
     None
 }

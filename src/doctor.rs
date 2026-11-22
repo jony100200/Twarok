@@ -409,7 +409,7 @@ fn model_section(
             return;
         }
     };
-    let model_bytes = std::fs::metadata(model).map(|m| m.len()).unwrap_or(0);
+    let model_bytes = gguf::model_total_bytes(model).unwrap_or(0);
     let model_mib = model_bytes.div_ceil(MIB);
     let tensors = &inspected["tensors"];
     let arch = inspected["metadata"]["general.architecture"]
@@ -532,7 +532,16 @@ fn hot_plan_lines(
         }
         Some(hot) => {
             let needed = host_ram_needed_mib(hot.cpu_expert_layers, hot.expert_layer_mib);
-            let host_ok = host_available_mib.is_none_or(|available| available >= needed);
+            let mut host_ok = host_available_mib.is_none_or(|available| available >= needed);
+            let tier2_ram_mib = if !host_ok && probe_json["capabilities"]["moe_ram_mib"] == true {
+                host_available_mib
+                    .and_then(|avail| MemoryProfile::bounded_moe_ram_mib(avail, expert_mib))
+            } else {
+                None
+            };
+            if tier2_ram_mib.is_some() {
+                host_ok = true;
+            }
             let placement = if hot.cpu_expert_layers == 0 {
                 "all weights resident on the GPU".to_string()
             } else {
@@ -541,10 +550,16 @@ fn hot_plan_lines(
                     hot.cpu_expert_layers, hot.cache_mib, hot.gpu_weight_mib
                 )
             };
+            let ram_desc = match tier2_ram_mib {
+                Some(ram_mib) => format!(
+                    "host experts {needed} MiB bounded via Tier-2 RAM {ram_mib} MiB (--moe-ram-mib) + parallel pread"
+                ),
+                None => format!("host RAM needed {needed} MiB"),
+            };
             report.say(
                 if host_ok { Verdict::Ok } else { Verdict::Fail },
                 "plan",
-                format!("gpu-moe-hot: {placement}; KV estimate {kv_mib} MiB ({kv_source}); host RAM needed {needed} MiB"),
+                format!("gpu-moe-hot: {placement}; KV estimate {kv_mib} MiB ({kv_source}); {ram_desc}"),
             );
             if !host_ok {
                 report.note("fix: free host RAM, lower --context-size, or choose a smaller quant");
@@ -560,6 +575,7 @@ fn hot_plan_lines(
                 "reserve_mib": hot.reserve_mib,
                 "host_ram_needed_mib": needed,
                 "host_ram_sufficient": host_ok,
+                "tier2_moe_ram_mib": tier2_ram_mib,
             });
         }
     }

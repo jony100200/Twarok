@@ -110,7 +110,7 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
             || (backend.device.is_some() && (backend.gpu_layers > 0 || memory_profile.native_auto_fit())),
         "strict GPU evidence requires a selected GPU and either positive layers or native tiered fit"
     );
-    let model_bytes = fs::metadata(&backend.model)?.len();
+    let model_bytes = gguf::model_total_bytes(&backend.model)?;
     ensure!(
         model_bytes <= max_model_mib.saturating_mul(1024 * 1024),
         "model exceeds explicit smoke-test size ceiling"

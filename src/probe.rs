@@ -80,6 +80,8 @@ impl ProbeReport {
                 "n_cpu_moe": has_flag(&self.help, "--n-cpu-moe"),
                 "cpu_moe": has_flag(&self.help, "--cpu-moe"),
                 "moe_cache_mib": has_flag(&self.help, "--moe-cache-mib"),
+                "moe_ram_mib": has_flag(&self.help, "--moe-ram-mib"),
+                "moe_heat_file": has_flag(&self.help, "--moe-heat-file"),
                 "native_fit": has_flag(&self.help, "--fit") && has_flag(&self.help, "--fit-target") && has_flag(&self.help, "--fit-ctx"),
                 "decision_seqs": has_flag(&self.help, "--decision-seqs"),
                 "cache_disk": has_flag(&self.help, "--cache-disk") && has_flag(&self.help, "--cache-disk-limit"),

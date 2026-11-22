@@ -328,9 +328,21 @@ mod tests {
         }))
         .is_some());
         assert!(critical_owned_memory(&json!({"os":"windows"})).is_some());
+        assert_eq!(
+            critical_owned_memory(&json!({
+                "os":"linux", "physical_available_mib":9000,
+                "linux_memory_psi":{"full_avg10_percent":5.1}
+            })),
+            None
+        );
+        assert!(critical_owned_memory(&json!({
+            "os":"linux", "physical_available_mib":3500,
+            "linux_memory_psi":{"full_avg10_percent":5.1}
+        }))
+        .is_some());
         assert!(critical_owned_memory(&json!({
             "os":"linux", "physical_available_mib":9000,
-            "linux_memory_psi":{"full_avg10_percent":5.1}
+            "linux_memory_psi":{"full_avg10_percent":25.1}
         }))
         .is_some());
     }

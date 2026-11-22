@@ -25,7 +25,7 @@ pub async fn managed(
     serving.validate()?;
     let (backend, evidence) = backend.preflight().await?;
     let profile = memory_profile
-        .prepare(&evidence, fs::metadata(&backend.model)?.len())
+        .prepare(&evidence, gguf::model_total_bytes(&backend.model)?)
         .await?;
     // The working-set cap is enforced by the containment below, not by a flag.
     let host_ram_cap_mib = serving.host_ram_cap_mib;

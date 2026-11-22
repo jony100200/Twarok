@@ -169,6 +169,24 @@ enum Command {
         #[arg(value_name = "MODEL.GGUF")]
         model: PathBuf,
     },
+    /// Pure-Rust evaluation harness: coding, JSON tool-call, general reasoning & concurrent batch throughput.
+    Eval {
+        #[arg(long, default_value = "http://127.0.0.1:8098")]
+        url: String,
+        #[arg(long, default_value = "default")]
+        model: String,
+        #[arg(long, default_value_t = 128)]
+        max_tokens: u16,
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        #[arg(long, default_value_t = 900)]
+        timeout_seconds: u64,
+        /// Optional native backend PID to record VmRSS/VmHWM/VmSwap and physical /proc/<pid>/io read_bytes.
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long, default_value_t = false)]
+        execute: bool,
+    },
     /// Header-only map of routed-expert tensors to file byte ranges. With
     /// --layer and --expert it prints the exact bytes of one expert; nothing is read.
     ExpertMap {
@@ -370,6 +388,9 @@ enum Command {
         /// Print the decisions and exit without loading the model.
         #[arg(long, default_value_t = false)]
         plan_only: bool,
+        /// Optional path to persist/restore MoE expert heat scores for warm startup.
+        #[arg(long, value_name = "FILE")]
+        moe_heat_file: Option<PathBuf>,
     },
     Managed {
         #[arg(long, value_name = "PATH")]
@@ -414,6 +435,9 @@ enum Command {
         /// Minimum chunk size, in tokens, for KV-shift prompt reuse.
         #[arg(long, value_name = "TOKENS")]
         cache_reuse: Option<u32>,
+        /// Optional path to persist/restore MoE expert heat scores for warm startup.
+        #[arg(long, value_name = "FILE")]
+        moe_heat_file: Option<PathBuf>,
     },
 }
 
@@ -694,6 +718,30 @@ async fn dispatch(command: Command) -> Result<()> {
         Command::Inspect { model } => {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);
         }
+        Command::Eval {
+            url,
+            model,
+            max_tokens,
+            concurrency,
+            timeout_seconds,
+            pid,
+            execute,
+        } => {
+            anyhow::ensure!(
+                execute,
+                "eval sends live completion prompts; pass --execute explicitly"
+            );
+            let report = twarok::eval::run(twarok::eval::EvalOptions {
+                url,
+                model,
+                max_tokens,
+                concurrency,
+                timeout_seconds,
+                pid,
+            })
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::ExpertMap {
             model,
             layer,
@@ -901,7 +949,7 @@ async fn dispatch(command: Command) -> Result<()> {
             );
             let (selected, evidence) = selected.preflight().await?;
             if memory_profile.active() || for_smoke {
-                let bytes = std::fs::metadata(&selected.model)?.len();
+                let bytes = twarok::gguf::model_total_bytes(&selected.model)?;
                 let profile = memory_profile.prepare(&evidence, bytes).await?;
                 let smoke_headroom = if for_smoke {
                     Some(twarok::memory_profile::MemoryProfile::smoke_headroom(
@@ -935,6 +983,7 @@ async fn dispatch(command: Command) -> Result<()> {
             memory_profile,
             host_ram_cap_mib,
             plan_only,
+            moe_heat_file,
         } => {
             let server = twarok::run::locate_server(server)?;
             let mut report = probe::probe_server_binary(&server).await?.to_json();
@@ -945,7 +994,7 @@ async fn dispatch(command: Command) -> Result<()> {
                 Err(_) => Vec::new(),
             };
             let inspected = twarok::gguf::inspect(&model)?;
-            let model_bytes = std::fs::metadata(&model)?.len();
+            let model_bytes = twarok::gguf::model_total_bytes(&model)?;
             let mut plan =
                 twarok::run::decide(&report, &inspected, model_bytes, kind, device.as_deref())?;
             for (index, line) in corrections.into_iter().enumerate() {
@@ -1021,6 +1070,7 @@ async fn dispatch(command: Command) -> Result<()> {
                 decision_seqs: None,
                 cache_reuse: None,
                 host_ram_cap_mib,
+                moe_heat_file,
             };
             backend::managed(listen, selected, startup_seconds, plan.profile, serving).await?;
         }
@@ -1042,6 +1092,7 @@ async fn dispatch(command: Command) -> Result<()> {
             spec_type,
             decision_seqs,
             cache_reuse,
+            moe_heat_file,
         } => {
             let selected = backend(
                 server,
@@ -1061,6 +1112,7 @@ async fn dispatch(command: Command) -> Result<()> {
                 decision_seqs,
                 cache_reuse,
                 host_ram_cap_mib: None,
+                moe_heat_file,
             };
             backend::managed(listen, selected, startup_seconds, memory_profile, serving).await?;
         }

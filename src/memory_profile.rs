@@ -145,6 +145,18 @@ impl MemoryProfile {
         self == Self::GpuMoeHot
     }
 
+    /// Safe bounded Tier-2 RAM arena budget when host-resident experts exceed
+    /// physical available RAM minus headroom (floor + 12 GiB for dense/OS/CUDA/page-cache).
+    pub fn bounded_moe_ram_mib(available_mib: u64, host_expert_mib: u64) -> Option<u64> {
+        let floor = ram_floor_mib();
+        if available_mib >= floor.saturating_add(host_expert_mib) {
+            return None;
+        }
+        let headroom = floor.saturating_add(12_288);
+        let budget = available_mib.saturating_sub(headroom) / 1024 * 1024;
+        (budget >= 4096).then(|| budget.min(28_672))
+    }
+
     /// Fewest expert layers in host RAM such that the rest of the weights, a
     /// cache for those layers, the KV estimate and a fixed reserve fit `free_mib`.
     /// `None` when even every expert layer on the CPU does not fit.
@@ -526,7 +538,17 @@ impl MemoryProfile {
 
         let pressure = crate::memory::observe(200)?;
         Self::validate_pressure_for_profile(&pressure, model_mib, self)?;
-        let args = self.launch_args(moe_cache_mib);
+        let mut args = self.launch_args(moe_cache_mib);
+        if self.native_moe_cache() && evidence["backend"]["capabilities"]["moe_ram_mib"] == true {
+            if let Some(available) = pressure["physical_available_mib"].as_u64() {
+                if let Some(ram_mib) = Self::bounded_moe_ram_mib(available, model_mib) {
+                    args.extend([
+                        OsString::from("--moe-ram-mib"),
+                        OsString::from(ram_mib.to_string()),
+                    ]);
+                }
+            }
+        }
         Ok(ProfileLaunch {
             args,
             receipt: json!({
@@ -623,11 +645,36 @@ impl MemoryProfile {
         let available = pressure["physical_available_mib"]
             .as_u64()
             .context("available RAM measurement unavailable")?;
-        ensure!(
-            available >= ram_floor_mib().saturating_add(host_expert_mib),
-            "gpu-moe-hot refused: insufficient physical RAM for the planned host-resident experts plus the 2 GiB floor"
-        );
-        let args = self.launch_args_with_plan(None, Some(plan));
+        let has_moe_ram = evidence["backend"]["capabilities"]["moe_ram_mib"] == true;
+        let tier2_ram_mib = if has_moe_ram {
+            Self::bounded_moe_ram_mib(available, host_expert_mib)
+        } else {
+            None
+        };
+        if tier2_ram_mib.is_none() {
+            ensure!(
+                available >= ram_floor_mib().saturating_add(host_expert_mib),
+                "gpu-moe-hot refused: insufficient physical RAM for the planned host-resident experts plus the 2 GiB floor"
+            );
+        }
+        let mut args = self.launch_args_with_plan(None, Some(plan));
+        if let Some(ram_mib) = tier2_ram_mib {
+            // Tier-2 bounded RAM + Tier-3 parallel pread: keep virtual mmap instead of dio malloc,
+            // cap ubatch-size to 512 to bound CUDA copy staging, and pass --moe-ram-mib.
+            for idx in 0..args.len().saturating_sub(1) {
+                if args[idx] == "--load-mode" {
+                    args[idx + 1] = OsString::from("mmap");
+                } else if args[idx] == "--ubatch-size" {
+                    args[idx + 1] = OsString::from("512");
+                }
+            }
+            args.extend([
+                OsString::from("--moe-ram-mib"),
+                OsString::from(ram_mib.to_string()),
+                OsString::from("--cache-ram"),
+                OsString::from("0"),
+            ]);
+        }
         Ok(ProfileLaunch {
             args,
             receipt: json!({
@@ -652,13 +699,14 @@ impl MemoryProfile {
                 "planned_host_expert_mib": host_expert_mib,
                 "native_moe_cache_requested": plan.cache_mib > 0,
                 "native_moe_cache_budget_mib": plan.cache_mib,
+                "native_moe_ram_mib": tier2_ram_mib,
                 "planned_gpu_weight_mib": plan.gpu_weight_mib,
                 "planned_gpu_total_mib": plan.gpu_weight_mib + plan.cache_mib + plan.reserve_mib,
                 "cache_fraction_percent": HOT_CACHE_FRACTION_PERCENT,
                 "physical_available_mib_before_launch": available,
                 "commit_headroom_mib_before_launch": pressure["commit_headroom_mib"],
                 "gpu_allocations_attested": false,
-                "note": "Plan = fewest leading expert layers in host RAM such that remaining weights + a GPU expert cache (80 % of host expert bytes, rounded to 256 MiB) + an f16 KV estimate + reserve fit free VRAM. Current GGUF headers supply exact per-layer expert bytes; old receipts without them use an approximate uniform-layer plan. Native allocation, replacement, speed and correctness are not attested."
+                "note": "Plan = fewest leading expert layers in host RAM such that remaining weights + a GPU expert cache (80 % of host expert bytes, rounded to 256 MiB) + an f16 KV estimate + reserve fit free VRAM. When host experts exceed physical RAM and native --moe-ram-mib is supported, switches to bounded Tier-2 RAM + Tier-3 parallel pread with mmap. Current GGUF headers supply exact per-layer expert bytes; old receipts without them use an approximate uniform-layer plan. Native allocation, replacement, speed and correctness are not attested."
             }),
         })
     }
@@ -708,7 +756,8 @@ impl MemoryProfile {
                 // Linux allows overcommit; Committed_AS is not an allocation budget.
                 let psi = reading["linux_memory_psi"]["full_avg10_percent"].as_f64();
                 ensure!(
-                    !psi.is_some_and(|pressure| pressure >= 1.0),
+                    !psi.is_some_and(|pressure| pressure >= 10.0
+                        || (available < 16_384 && pressure >= 1.0)),
                     "owned model launch refused: active Linux memory pressure"
                 );
             }
@@ -1275,5 +1324,19 @@ mod tests {
             .prepare(&Value::Null, 0)
             .await
             .is_ok());
+    }
+
+    #[test]
+    fn bounded_moe_ram_caps_oversized_host_experts_safely() {
+        assert_eq!(MemoryProfile::bounded_moe_ram_mib(44_000, 20_000), None);
+        assert_eq!(
+            MemoryProfile::bounded_moe_ram_mib(44_000, 65_000),
+            Some(28_672)
+        );
+        assert_eq!(
+            MemoryProfile::bounded_moe_ram_mib(64_000, 80_000),
+            Some(28_672)
+        );
+        assert_eq!(MemoryProfile::bounded_moe_ram_mib(14_000, 65_000), None);
     }
 }

@@ -1,12 +1,12 @@
 {
   "schema": "twarok.native_source_lock.v1",
   "source_repository": "jony100200/KS_llama.cpp",
-  "source_commit": "bcdb6f1062c6dce6a85a717c10d86ffa0552b476",
-  "source_tree_sha": "8e223cf0c380c721030b83f72315ed98c6435536",
+  "source_commit": "c931747203f559383d5d2b1594b2772e4c6866e2",
+  "source_tree_sha": "53fe8bfc8cbf76001e89770b286652acf220399b",
   "source_total_blobs": 4207,
   "policy": "Native source and build inputs only; exclude devops, manuals, models, binaries, media and local configs. Binary wrapper, audio fixtures and icon files are excluded from the native inference build. Includes two required, pinned CMake scripts for a standalone llama-server build.",
   "source_files_count": 3744,
-  "source_files_bytes": 56331110,
+  "source_files_bytes": 56365675,
   "excluded_blobs_by_reason": {
     "outside native build source": 439,
     "non-source binary or media": 23,
@@ -163,8 +163,8 @@
     ],
     [
       "common/arg.cpp",
-      "17ad3ba3424d1e4bc281700429bb2e6c2767e2a3",
-      228744,
+      "56cf1a1e6c637bea86d69f4d3247709ec3f24e9a",
+      229499,
       "100644"
     ],
     [
@@ -259,14 +259,14 @@
     ],
     [
       "common/common.cpp",
-      "24b43d87dfbb970a20d96db547aa80aedef6807a",
-      86513,
+      "a8f27a747e2b65f151eb9925d1a1a863bd7861a6",
+      86673,
       "100644"
     ],
     [
       "common/common.h",
-      "4e6327e4468d83275161bfb64294c38d2dffa5cd",
-      60314,
+      "9163685e5022ff8de6880186073405b3e642ec01",
+      60542,
       "100644"
     ],
     [
@@ -12529,8 +12529,8 @@
     ],
     [
       "include/llama.h",
-      "dd89af5ec752757af7609777ccf3fa88eb9f9fe4",
-      90326,
+      "b77b19ed39f0fa00d290bbc13069bee13b65824b",
+      90842,
       "100644"
     ],
     [
@@ -12637,8 +12637,8 @@
     ],
     [
       "src/llama-context.cpp",
-      "a0c4c2d9ef4ae00fac07c8bedc89dc0110c9474c",
-      188917,
+      "4652c238042fb64267f130217e2712645f7085b8",
+      189773,
       "100644"
     ],
     [
@@ -12655,8 +12655,8 @@
     ],
     [
       "src/llama-cparams.h",
-      "52c85bdd2bf7099bcab2ced5d59c0fe8eae4d90c",
-      2648,
+      "d742d289038e5c4245dcfe97fbcf1b9e192b3131",
+      2722,
       "100644"
     ],
     [
@@ -12877,14 +12877,14 @@
     ],
     [
       "src/llama-model-loader.cpp",
-      "09d6891b0d3ecc64455ecf327ea19636ff396b8f",
-      88609,
+      "47d202c7393c54900fb8d4b771622f308ae5928b",
+      88699,
       "100644"
     ],
     [
       "src/llama-model-loader.h",
-      "ed59079a4eadd8a310c013de20a87d782d490377",
-      9885,
+      "037bc18ccd62ca053683230d955104fb0ed15849",
+      9926,
       "100644"
     ],
     [
@@ -12901,26 +12901,26 @@
     ],
     [
       "src/llama-model.cpp",
-      "db1d012052af3a6f5185da3a88b24c424124d36e",
-      198862,
+      "e97250a064a0dfa81b1feb1082e044ed065a1d21",
+      199657,
       "100644"
     ],
     [
       "src/llama-model.h",
-      "1b7ea1ce75fcb48d10f1a8d74660d7e16e251404",
-      44946,
+      "439cfc13ba0690dc6b5eea25e95b42e86eebf5ce",
+      45223,
       "100644"
     ],
     [
       "src/llama-moe-cache.cpp",
-      "340e42b3f451385abfa5781b8e43823526318d03",
-      43400,
+      "feb4faf2fcaa4fcc914d9082dcc3e7b1588438ef",
+      73857,
       "100644"
     ],
     [
       "src/llama-moe-cache.h",
-      "442f2ad9713126225f8ebc445e8dc1e454a5cfcd",
-      2474,
+      "26e8c5c74972083de34938988b657b922dfd40c4",
+      2790,
       "100644"
     ],
     [
