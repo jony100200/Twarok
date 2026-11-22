@@ -2785,6 +2785,36 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MOE_HEAT_FILE"));
     add_opt(common_arg(
+        {"--moe-prefetch"}, "N",
+        string_format("number of next-layer cold MoE experts to prefetch asynchronously into Tier-2 RAM per decode layer, 0 to disable (default: %d)", params.moe_prefetch),
+        [](common_params & params, int value) {
+            if (value < 0 || value > 64) {
+                throw std::invalid_argument("invalid value");
+            }
+            params.moe_prefetch = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_PREFETCH"));
+    add_opt(common_arg(
+        {"--moe-cache-route-j"}, "J",
+        "opt-in cache-aware MoE routing: keep exact top-J experts and fill remaining slots from resident top-M experts (default: 0, off)",
+        [](common_params & params, int value) {
+            if (value < 0 || value > 64) {
+                throw std::invalid_argument("invalid value");
+            }
+            params.moe_cache_route_j = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_CACHE_ROUTE_J"));
+    add_opt(common_arg(
+        {"--moe-cache-route-m"}, "M",
+        "candidate top-M window searched for resident VRAM/RAM experts when --moe-cache-route-j is enabled (default: 0, auto 2*K)",
+        [](common_params & params, int value) {
+            if (value < 0 || value > 512) {
+                throw std::invalid_argument("invalid value");
+            }
+            params.moe_cache_route_m = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_CACHE_ROUTE_M"));
+    add_opt(common_arg(
         {"-ncffn", "--n-cpu-ffn"}, "N",
         "keep the dense FFN weights of the first N layers in the CPU\n"
         "(dense models; for MoE expert weights use --n-cpu-moe)",

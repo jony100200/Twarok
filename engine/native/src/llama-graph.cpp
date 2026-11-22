@@ -2375,11 +2375,42 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(selection_probs, "ffn_moe_probs_masked", il);
     }
 
-    // select experts
+    // select experts (optionally using exact-top-J + resident-top-M cache-aware routing)
     ggml_tensor * selected_experts = selected_experts_in;
     if (selected_experts == nullptr) {
-        selected_experts = ggml_argsort_top_k(ctx0, selection_probs, n_expert_used); // [n_expert_used, n_tokens]
-        cb(selected_experts->src[0], "ffn_moe_argsort", il);
+        const int32_t route_m = (moe_cache != nullptr && !weight_before_ffn &&
+                (arch != LLM_ARCH_GROVEMOE || n_expert == hparams.n_expert))
+            ? moe_cache->route_cand_count(il, n_tokens, n_expert_used, n_expert)
+            : 0;
+        if (route_m > n_expert_used) {
+            ggml_tensor * top_m = ggml_argsort_top_k(ctx0, selection_probs, route_m); // [route_m, n_tokens]
+            cb(top_m->src[0], "ffn_moe_argsort", il);
+            ggml_tensor * top_m_1d = ggml_reshape_1d(ctx0, ggml_cont(ctx0, top_m), route_m * n_tokens);
+
+            ggml_backend_t dev = moe_cache->backend(il);
+            ggml_tensor * probe = ggml_get_rows(ctx0, moe_cache->get_route_probe(il), top_m_1d);
+            ggml_backend_sched_set_tensor_backend(sched, probe, dev);
+            ggml_build_forward_expand(gf, probe);
+
+            ggml_tensor * p0    = ggml_cast(ctx0, ggml_view_1d(ctx0, probe, 1, 0), GGML_TYPE_F32);
+            ggml_tensor * p0z   = ggml_scale(ctx0, p0, 0.0f);
+            ggml_tensor * iota  = ggml_arange(ctx0, 0.0f, float(n_expert_used * n_tokens), 1.0f);
+            ggml_tensor * idx_f = ggml_add(ctx0, iota, p0z);
+            ggml_tensor * idx   = ggml_cast(ctx0, idx_f, GGML_TYPE_I32);
+            ggml_tensor * ch1d  = ggml_get_rows(ctx0, moe_cache->get_route_chosen(il), idx);
+            ggml_backend_sched_set_tensor_backend(sched, p0, dev);
+            ggml_backend_sched_set_tensor_backend(sched, p0z, dev);
+            ggml_backend_sched_set_tensor_backend(sched, iota, dev);
+            ggml_backend_sched_set_tensor_backend(sched, idx_f, dev);
+            ggml_backend_sched_set_tensor_backend(sched, idx, dev);
+            ggml_backend_sched_set_tensor_backend(sched, ch1d, dev);
+            ggml_build_forward_expand(gf, ch1d);
+
+            selected_experts = ggml_reshape_2d(ctx0, ch1d, n_expert_used, n_tokens);
+        } else {
+            selected_experts = ggml_argsort_top_k(ctx0, selection_probs, n_expert_used); // [n_expert_used, n_tokens]
+            cb(selected_experts->src[0], "ffn_moe_argsort", il);
+        }
     }
     cb(selected_experts, "ffn_moe_topk", il);
 

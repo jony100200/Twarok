@@ -618,6 +618,9 @@ struct common_params {
     float  moe_cache_cpu_share = 0.0f; // share of the MoE cache misses computed on the CPU instead of uploaded
     size_t moe_ram_size        = 0;    // bounded host RAM cache size in bytes for MoE experts read via parallel pread
     std::string moe_heat_file;         // optional file to save/load MoE expert heat scores for warm startup
+    int32_t moe_prefetch       = 0;    // lookahead next-layer cold experts to prefetch asynchronously into Tier-2 RAM (0 = off)
+    int32_t moe_cache_route_j  = 0;    // sacred top-J exact experts before cache-aware routing (0 = off, bit-exact)
+    int32_t moe_cache_route_m  = 0;    // candidate top-M window for cache-aware routing (0 = auto 2*K)
 
     common_conversation_mode conversation_mode = COMMON_CONVERSATION_MODE_AUTO;
 

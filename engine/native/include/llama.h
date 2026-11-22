@@ -400,6 +400,9 @@ extern "C" {
         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
         size_t moe_ram_size;        // bounded host RAM cache in bytes for MoE experts read via parallel pread, 0 = disabled [EXPERIMENTAL]
         const char * moe_heat_file; // optional path to persist/restore MoE expert heat scores for warm startup [EXPERIMENTAL]
+        int32_t moe_prefetch;       // lookahead experts per layer to prefetch asynchronously in Tier-2 RAM, 0 = disabled [EXPERIMENTAL]
+        int32_t moe_cache_route_j;  // sacred top-J exact experts kept unchanged when cache-aware routing is active, 0 = disabled [EXPERIMENTAL]
+        int32_t moe_cache_route_m;  // top-M candidate pool searched for resident experts beyond rank J [EXPERIMENTAL]
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted

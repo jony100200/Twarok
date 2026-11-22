@@ -381,6 +381,9 @@ llama_context::llama_context(
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
     cparams.moe_ram_size        = params.moe_ram_size;
     cparams.moe_heat_file       = params.moe_heat_file ? params.moe_heat_file : "";
+    cparams.moe_prefetch        = params.moe_prefetch;
+    cparams.moe_cache_route_j   = params.moe_cache_route_j;
+    cparams.moe_cache_route_m   = params.moe_cache_route_m;
 
     // resolved after flash attention, see resolve_fused_ops()
     {
@@ -613,7 +616,8 @@ llama_context::llama_context(
             moe_cache = std::make_unique<llama_moe_cache>(
                 model, model.no_alloc(), backend_ptrs, backend_buft,
                 cparams.moe_cache_size, cparams.moe_cache_cpu_share,
-                cparams.moe_ram_size, cparams.moe_heat_file.empty() ? nullptr : cparams.moe_heat_file.c_str());
+                cparams.moe_ram_size, cparams.moe_heat_file.empty() ? nullptr : cparams.moe_heat_file.c_str(),
+                cparams.moe_prefetch, cparams.moe_cache_route_j, cparams.moe_cache_route_m);
         }
 
         sched_reserve();
@@ -4462,6 +4466,9 @@ llama_context_params llama_context_default_params() {
         /*.moe_cache_cpu_share         =*/ 0.0f,
         /*.moe_ram_size                =*/ 0,
         /*.moe_heat_file               =*/ nullptr,
+        /*.moe_prefetch                =*/ 0,
+        /*.moe_cache_route_j           =*/ 0,
+        /*.moe_cache_route_m           =*/ 0,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,

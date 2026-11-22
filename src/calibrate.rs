@@ -364,7 +364,7 @@ mod tests {
             }
         });
         let fs = FsInfo {
-            mount_point: "/mnt/win/E".into(),
+            mount_point: "/mnt/data".into(),
             fs_type: "fuseblk".into(),
             is_fuse_ntfs: true,
         };

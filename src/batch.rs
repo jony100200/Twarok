@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].id, "a");
         assert_eq!(items[1].id, "row-2");
-        assert!(validate_loopback("http://192.168.1.2:8098").is_err());
+        assert!(validate_loopback("http://203.0.113.2:8098").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

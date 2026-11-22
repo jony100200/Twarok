@@ -272,6 +272,6 @@ mod tests {
     #[test]
     fn refuses_non_loopback_urls() {
         assert!(validate_loopback("http://127.0.0.1:8098").is_ok());
-        assert!(validate_loopback("http://192.168.1.50:8098").is_err());
+        assert!(validate_loopback("http://203.0.113.50:8098").is_err());
     }
 }
