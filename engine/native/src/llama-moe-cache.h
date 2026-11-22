@@ -14,7 +14,7 @@ class llama_moe_cache {
 public:
     // backends are all the backends of the context, each GPU gets its own cache of the given size for the layers assigned to it
     // cpu_share is the share of the misses computed on the CPU instead of uploaded
-    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, size_t ram_size = 0, const char * heat_file = nullptr);
+    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, size_t ram_size = 0, const char * heat_file = nullptr, int32_t prefetch_k = 0, int32_t cache_route_j = 0, int32_t cache_route_m = 0);
     ~llama_moe_cache();
 
     // the device that caches layer il
@@ -30,6 +30,11 @@ public:
     // the experts of layer il computed on the CPU: I32 [1, n_expert] in host memory, e for these experts, -1 for the others
     // nullptr if no misses of layer il are computed on the CPU for ubatches of n_tokens tokens
     ggml_tensor * get_cpu_map(int32_t il, int64_t n_tokens) const;
+
+    // opt-in cache-aware routing: returns M (> n_expert_used) if active for layer il and n_tokens, else 0
+    int32_t route_cand_count(int32_t il, int64_t n_tokens, int32_t n_expert_used, int32_t n_expert) const;
+    ggml_tensor * get_route_probe(int32_t il) const;
+    ggml_tensor * get_route_chosen(int32_t il) const;
 
     // ggml_backend_sched copy callback, returns false if src is not a slot map
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph);
