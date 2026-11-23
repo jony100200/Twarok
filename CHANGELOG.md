@@ -2,6 +2,13 @@
 
 Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
 
+## Unreleased — 23 November 2026
+
+### Native engine pin `ff704847a`: Direct Pinned Tier-2 RAM DMA & Packed 64 MiB Staging
+
+- Updated `engine/native` to KS `ff704847ab1dc296d9c7f455e5ecd9e60edaecf5`: added opt-in direct zero-copy pinned Tier-2 RAM allocation (`LLAMA_MOE_RAM_PIN=1`), 2 MiB Transparent HugePages (`MADV_HUGEPAGE`) fallback, and sub-allocated packing inside the 64 MiB pinned staging ring to eliminate per-tensor synchronization stalls.
+- Verified on Linux (RTX 4060 Ti 16 GB, 46 GB RAM, 122B Q4 MoE 71.2 GB GGUF, `5.5 GB` Tier-1 VRAM + `26 GB` Tier-2 RAM + `CACHE_ROUTE J=2 M=16` + `draft-mtp`): **`3.40 tok/s`** peak / **`2.36–2.49 tok/s`** sustained decode (~3× original baseline), **`0.000 GB`** warm disk reads, valid JSON tool calls.
+
 ## Unreleased — 22 November 2026
 
 ### Pure-Rust CLI upgrades (`calibrate`, `connect`, `batch`, `--auto-tune`) & native engine pin `18ebb9ef7`

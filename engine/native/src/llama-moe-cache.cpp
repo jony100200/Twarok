@@ -25,6 +25,7 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #endif
 
@@ -630,6 +631,7 @@ struct llama_moe_cache::impl {
         std::vector<uint8_t *>               staging_ptrs;
         std::vector<ggml_backend_event_t>    staging_events;
         size_t                               staging_cursor = 0;
+        size_t                               staging_offset = 0;
     };
 
     struct ram_buf_deleter {
@@ -652,6 +654,9 @@ struct llama_moe_cache::impl {
         moe_cache_lru ram_lru;
         std::vector<std::vector<int32_t>> ram_slot_map;
         std::vector<ram_buf_ptr> ram_banks;
+        std::vector<ggml_backend_buffer_ptr> ram_pinned_bufs;
+        std::vector<uint8_t *> ram_bank_ptrs;
+        bool ram_is_pinned = false;
     };
 
     struct layer {
@@ -1061,20 +1066,26 @@ struct llama_moe_cache::impl {
         }
     }
 
-    static void staged_upload(device & d, ggml_tensor * dst_tensor, const uint8_t * host_src, size_t dst_offset, size_t len) {
-        if (d.staging_bufs.empty()) {
+    static void staged_upload(device & d, ggml_tensor * dst_tensor, const uint8_t * host_src, size_t dst_offset, size_t len, bool src_is_pinned = false) {
+        if (src_is_pinned || d.staging_bufs.empty()) {
             ggml_backend_tensor_set_async(d.backend, dst_tensor, host_src, dst_offset, len);
             return;
         }
         size_t sent = 0;
         while (sent < len) {
-            const size_t chunk = std::min(len - sent, device::staging_chunk);
-            const size_t idx   = d.staging_cursor;
-            d.staging_cursor   = (d.staging_cursor + 1) % d.staging_bufs.size();
-            ggml_backend_event_synchronize(d.staging_events[idx]);
-            std::memcpy(d.staging_ptrs[idx], host_src + sent, chunk);
-            ggml_backend_tensor_set_async(d.backend, dst_tensor, d.staging_ptrs[idx], dst_offset + sent, chunk);
-            ggml_backend_event_record(d.staging_events[idx], d.backend);
+            const size_t rem_chunk = device::staging_chunk - d.staging_offset;
+            if (rem_chunk == 0 || (len - sent <= device::staging_chunk && len - sent > rem_chunk)) {
+                ggml_backend_event_record(d.staging_events[d.staging_cursor], d.backend);
+                d.staging_cursor = (d.staging_cursor + 1) % d.staging_bufs.size();
+                ggml_backend_event_synchronize(d.staging_events[d.staging_cursor]);
+                d.staging_offset = 0;
+            }
+            const size_t avail = device::staging_chunk - d.staging_offset;
+            const size_t chunk = std::min(len - sent, avail);
+            uint8_t * dst_ptr  = d.staging_ptrs[d.staging_cursor] + d.staging_offset;
+            std::memcpy(dst_ptr, host_src + sent, chunk);
+            ggml_backend_tensor_set_async(d.backend, dst_tensor, dst_ptr, dst_offset + sent, chunk);
+            d.staging_offset += chunk;
             sent += chunk;
         }
     }
@@ -1163,17 +1174,56 @@ struct llama_moe_cache::impl {
                 g.ram_lru.slot_map[il] = g.ram_slot_map[il].data();
             }
             g.ram_banks.reserve(g.ref.size());
-            for (size_t ip = 0; ip < g.ref.size(); ++ip) {
-                const size_t bytes = (size_t) g.n_ram_slots * g.ref[ip]->nb[2];
-                uint8_t * raw = (uint8_t *) std::malloc(bytes);
-                if (!raw) {
-                    throw std::runtime_error(format("llama_moe_cache: failed to allocate %.2f MiB for Tier-2 RAM bank", bytes / 1024.0 / 1024.0));
+            g.ram_bank_ptrs.reserve(g.ref.size());
+            const char * pin_env = std::getenv("LLAMA_MOE_RAM_PIN");
+            const bool try_pin = (pin_env && pin_env[0] == '1');
+            bool pinned_ok = false;
+            if (try_pin) {
+                ggml_backend_dev_t dev = ggml_backend_get_device(devices[g.id].backend);
+                ggml_backend_dev_props props;
+                ggml_backend_dev_get_props(dev, &props);
+                ggml_backend_buffer_type_t host_buft = ggml_backend_dev_host_buffer_type(dev);
+                if (props.caps.async && props.caps.host_buffer && host_buft) {
+                    pinned_ok = true;
+                    g.ram_pinned_bufs.reserve(g.ref.size());
+                    for (size_t ip = 0; ip < g.ref.size(); ++ip) {
+                        const size_t bytes = (size_t) g.n_ram_slots * g.ref[ip]->nb[2];
+                        ggml_backend_buffer_t pb = ggml_backend_buft_alloc_buffer(host_buft, bytes);
+                        if (!pb) {
+                            pinned_ok = false;
+                            g.ram_pinned_bufs.clear();
+                            g.ram_bank_ptrs.clear();
+                            LLAMA_LOG_WARN("%s: pinned Tier-2 RAM alloc failed (%.2f MiB); falling back to THP host RAM + packed staging\n",
+                                __func__, bytes / 1024.0 / 1024.0);
+                            break;
+                        }
+                        g.ram_pinned_bufs.emplace_back(pb);
+                        g.ram_bank_ptrs.push_back((uint8_t *) ggml_backend_buffer_get_base(pb));
+                    }
                 }
-                g.ram_banks.emplace_back(raw, ram_buf_deleter{});
             }
-            LLAMA_LOG_INFO("%s: group %zu Tier-2 RAM arena = %.2f MiB (%d slots, %.1f%% of group experts)\n",
+            g.ram_is_pinned = pinned_ok;
+            if (!pinned_ok) {
+                for (size_t ip = 0; ip < g.ref.size(); ++ip) {
+                    const size_t bytes = (size_t) g.n_ram_slots * g.ref[ip]->nb[2];
+                    void * raw_v = nullptr;
+                    if (posix_memalign(&raw_v, 2ULL << 20, bytes) != 0 || !raw_v) {
+                        raw_v = std::malloc(bytes);
+                    }
+                    if (!raw_v) {
+                        throw std::runtime_error(format("llama_moe_cache: failed to allocate %.2f MiB for Tier-2 RAM bank", bytes / 1024.0 / 1024.0));
+                    }
+#ifdef MADV_HUGEPAGE
+                    (void) ::madvise(raw_v, bytes, MADV_HUGEPAGE);
+#endif
+                    g.ram_banks.emplace_back((uint8_t *) raw_v, ram_buf_deleter{});
+                    g.ram_bank_ptrs.push_back((uint8_t *) raw_v);
+                }
+            }
+            LLAMA_LOG_INFO("%s: group %zu Tier-2 RAM arena = %.2f MiB (%d slots, %.1f%% of group experts, %s)\n",
                 __func__, ig, (double) g.n_ram_slots * expert_bytes / 1024.0 / 1024.0,
-                g.n_ram_slots, 100.0 * g.n_ram_slots / max_slots);
+                g.n_ram_slots, 100.0 * g.n_ram_slots / max_slots,
+                g.ram_is_pinned ? "direct pinned DMA" : "THP + packed 64MiB staging");
         }
 
         const bool any_ram = std::any_of(groups.begin(), groups.end(), [](const group & g) { return g.n_ram_slots > 0; });
@@ -1215,7 +1265,7 @@ struct llama_moe_cache::impl {
                 const llama_tensor_file_loc & loc = l.locs[ip];
                 const int    fd    = fds[loc.file_idx];
                 const size_t esize = l.experts[ip]->nb[2];
-                uint8_t *    slab  = g.ram_banks[ip].get();
+                uint8_t *    slab  = g.ram_bank_ptrs[ip];
                 for (size_t i = 0; i < ram_fills.size();) {
                     size_t run = 1;
                     while (i + run < ram_fills.size() &&
@@ -1335,7 +1385,7 @@ struct llama_moe_cache::impl {
             const llama_tensor_file_loc & loc = l_next.locs[ip];
             const int fd = fds[loc.file_idx];
             const size_t esize = l_next.experts[ip]->nb[2];
-            uint8_t * slab = g.ram_banks[ip].get();
+            uint8_t * slab = g.ram_bank_ptrs[ip];
             for (const auto & rf : ram_fills) {
                 jobs.push_back({
                     fd,
@@ -1451,7 +1501,7 @@ struct llama_moe_cache::impl {
                     jobs.push_back({
                         fds[loc.file_idx],
                         loc.file_offset + (size_t) item.e * esize,
-                        g.ram_banks[ip].get() + (size_t) item.ram_slot * esize,
+                        g.ram_bank_ptrs[ip] + (size_t) item.ram_slot * esize,
                         esize
                     });
                     bytes_warmed += esize;
@@ -1476,7 +1526,7 @@ struct llama_moe_cache::impl {
                     const size_t esize = g.ref[ip]->nb[2];
                     staged_upload(
                         dev_ref, g.banks[ip],
-                        g.ram_banks[ip].get() + (size_t) hot[s].ram_slot * esize,
+                        g.ram_bank_ptrs[ip] + (size_t) hot[s].ram_slot * esize,
                         s * esize, esize);
                 }
             }
@@ -1732,7 +1782,7 @@ struct llama_moe_cache::impl {
                 chunk_experts[k] = (int32_t) (first + done + (int64_t) k);
             }
             ensure_in_ram(g, b.il, chunk_experts, 1, chunk_ram_slots);
-            const uint8_t * slab = g.ram_banks[b.ip].get();
+            const uint8_t * slab = g.ram_bank_ptrs[b.ip];
             for (size_t k = 0; k < n; ) {
                 size_t run = 1;
                 while (k + run < n && chunk_ram_slots[k + run] == chunk_ram_slots[k] + (int32_t) run) {
@@ -1964,7 +2014,7 @@ struct llama_moe_cache::impl {
                 for (size_t ip = 0; ip < l.experts.size(); ++ip) {
                     ggml_tensor * bank = g.banks[ip];
                     const size_t expert_size = l.experts[ip]->nb[2];
-                    const uint8_t * slab = g.ram_banks[ip].get();
+                    const uint8_t * slab = g.ram_bank_ptrs[ip];
                     for (size_t k = 0; k < chunk_experts.size(); ) {
                         size_t run = 1;
                         while (k + run < chunk_experts.size() &&
@@ -1976,7 +2026,8 @@ struct llama_moe_cache::impl {
                             devices[g.id], bank,
                             slab + (size_t) chunk_ram_slots[k] * expert_size,
                             (size_t) fills[c0 + k].slot * expert_size,
-                            run * expert_size);
+                            run * expert_size,
+                            g.ram_is_pinned);
                         bytes += run * expert_size;
                         k += run;
                     }
