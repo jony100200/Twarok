@@ -2,6 +2,15 @@
 
 Twarok remains in **private development**. This is a concise record of verified code changes, not a list of released versions or a claim of benchmarked speedups. Detailed engineering receipts and unpublished blog drafts are maintained separately.
 
+## Unreleased — 22 November 2026
+
+### Pure-Rust CLI upgrades (`calibrate`, `connect`, `batch`, `--auto-tune`) & native engine pin `18ebb9ef7`
+
+- Added pure-Rust subcommands: `twarok calibrate` (read-only storage speed probe, FUSE/NTFS penalty detector, VRAM+RAM fit estimator, safe flag advisor), `twarok connect` (local config generator for Claude Code, Codex, OpenCode, and Zed plus live `--check` chat + tool-call verification), and `twarok batch` (concurrent JSONL prompt coalescer with I/O accounting).
+- Updated `engine/native` to KS `18ebb9ef7c33b119d0b83105f82bb1acd5d93574`: adaptive OS page-cache guard (`POSIX_FADV_DONTNEED` only under memory pressure, always on during prewarm), opt-in cache-aware expert routing (`--moe-cache-route-j` / `--moe-cache-route-m`, off by default for bit-exact upstream parity), MTP-compatible heat prewarming, and CPU-miss parallel prefetch.
+- Verified on Linux (RTX 4060 Ti 16 GB, 46 GB RAM, 122B Q4 MoE 71.2 GB GGUF): baseline `0.96–1.23 tok/s` (`6.0–11.7 GB` disk read, `823 MiB` swap) -> `CACHE_ROUTE J=2 M=16` **`1.73–2.38 tok/s`** (**`0.02 GB`** disk read, **`0 MiB`** swap, valid JSON tool call); native `draft-mtp` achieved 71–86% draft acceptance.
+- Verified: CUDA native engine built from `engine/native`, 187 Rust unit tests pass (`0` failed), and `twarok repository-privacy --history` passes.
+
 ## Unreleased — 18 November 2026
 
 ### Native engine: pin moved to KS `bcdb6f106` (upstream llama.cpp v1.0.0)
