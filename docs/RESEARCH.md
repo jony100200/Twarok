@@ -14,6 +14,7 @@ prompts, which read 2 to 4 times faster.
 |---|---|---|---|
 | A little larger than the card, experts fit in RAM | Ornith 1.5 35B-A3B IQ4_XS, 19.7 GB | 56 to 62 tok/s, 0.24 s to first token | Size of the GPU expert cache |
 | Larger than card plus RAM | Ornith 1.5 122B IQ4_XS, 71 GB | 1.25 exact, 2.38 with cache-aware routing | Disk reads for cold experts |
+| Same model at a quant nearer to memory | Ornith 1.5 122B IQ3_XXS, 54 GB | 2.73 exact, 4.80 routed, 5.01 with prompt routing; 4.7 to 6.9 s to first token | How much of the expert pool the page cache holds |
 | Larger than card plus RAM, many small experts | Qwen3.8-Flash-Next IQ4_XS, 94 GB | 1.97 exact, 4.86 with routing | Disk reads and cache hit rate |
 | For comparison: Edge0 120B in its own engine and format | 86 GB on disk, 28 GB of experts | 24 tok/s (our earlier run) | Whole expert pool fits in RAM |
 
@@ -68,7 +69,8 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
 
 ### Not yet tried
 
-- **Make the expert pool fit in RAM.** The clearest lesson from Edge0 (24 tok/s here): its experts are 1.16 MB
+- **Make the expert pool fit in RAM** (first step measured: the 122B at IQ3_XXS, 54 GB, ran 2.2 times faster
+  than IQ4_XS here with 38/40 against 39-40/40; it still swaps, so it only nearly fits). The clearest lesson from Edge0 (24 tok/s here): its experts are 1.16 MB
   each and 28 GB in total, so nothing is read from disk while generating. HOBBIT, arXiv 2411.01433, loads
   rarely used experts at lower precision for at most 1% accuracy loss. For existing GGUF models the equivalent
   is a quant whose experts fit RAM, or a mixed quant that keeps hot experts at higher precision. llama.cpp
