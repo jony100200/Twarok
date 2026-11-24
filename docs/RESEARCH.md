@@ -64,6 +64,13 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
   against 18.5 / 13.2 / 13.7 / 10.9 s, so the time moves from the first requests into loading with little net
   change. File cache warm: about 15% sooner to first token and 8% faster decode for 2 to 3 s more loading. Not
   made a default; the cold start is limited by reading 5.6 GB at about 290 MB/s from this mount.
+- **Pruning experts by how often they are used.** REAP (arXiv 2510.13999) reports half the experts removed for
+  at most 2% loss with a criterion that weighs gate values and activation norms. Tried here with the crudest
+  criterion, use count on 40 calibration prompts, applied at routing time (`twarok expert-keep` plus the
+  engine's `LLAMA_MOE_KEEP_FILE`), on the 122B IQ4_XS, scored on 40 other questions: all experts 40/40 at
+  2.16 tok/s; half 37/40 at 3.93; 35% 35/40 at 5.46. The IQ3_XXS quant of the whole model gave 38/40 at 5.01.
+  Use count alone is not good enough; the better criterion needs router and activation statistics the trace
+  does not carry.
 - **Small prompt batches** (`-b 8 -ub 8`): first token 13.0 to 11.0 s and 30% less disk traffic on the 122B,
   decode 1.96 against 2.38. One run; not a default.
 
@@ -123,7 +130,8 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
   marked it dirty; it needs a Windows disk check first.
 - The 1.1 GB/s at which missed experts reach the card is far below PCIe 3.0 x8 (about 7.9 GB/s in theory), so
   the loss is in the mount, page faults and the pageable copy, not the link.
-- Shrinking the expert pool has the highest ceiling. REAP (arXiv 2510.13999, ICLR 2026) pruned half the
+- Shrinking the expert pool has the highest ceiling on paper (first trial here in section 2: use-count pruning
+  lost answers faster than a smaller quant did). REAP (arXiv 2510.13999, ICLR 2026) pruned half the
   experts of two very large MoE models for at most 2% accuracy loss on code, by its authors' measurement. Half
   of a 59.5 GB pool fits in 46 GB of RAM, the condition under which Edge0 ran at 24 tok/s here.
 - Prediction of the next layer's experts is 90 to 97% accurate on models with 8 to 128 experts; nothing was

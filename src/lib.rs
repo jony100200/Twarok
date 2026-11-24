@@ -2,6 +2,7 @@ pub mod acceptance;
 pub mod backend;
 pub mod batch;
 pub mod cache_curve;
+pub mod expert_keep;
 pub mod calibrate;
 pub mod config;
 pub mod connect;

@@ -312,6 +312,27 @@ enum Command {
         #[arg(long)]
         expert_bytes: Option<u64>,
     },
+    /// Choose the most used experts of each layer from a routing trace, for a pruning trial.
+    /// Writes a keep list the engine applies at routing time (LLAMA_MOE_KEEP_FILE); no model file changes.
+    ExpertKeep {
+        #[arg(long, value_name = "TRACE")]
+        trace: PathBuf,
+        /// Routed expert count per layer for this model.
+        #[arg(long)]
+        experts: usize,
+        /// Experts selected per token.
+        #[arg(long)]
+        expert_used: usize,
+        /// Share of each layer's experts to keep, above 0 and at most 1.
+        #[arg(long, default_value_t = 0.5)]
+        keep_fraction: f64,
+        /// Bytes of one expert across its tensors, to report the kept pool size.
+        #[arg(long)]
+        expert_bytes: Option<u64>,
+        /// Where to write the keep list.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
     /// Compare the same selected model through a direct local server and a separate gateway.
     /// This command sends actual inference requests; no server is started.
     Bench {
@@ -1015,6 +1036,26 @@ async fn dispatch(command: Command) -> Result<()> {
                     expert_count: experts,
                     expert_used,
                     slots,
+                    expert_bytes,
+                },
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::ExpertKeep {
+            trace,
+            experts,
+            expert_used,
+            keep_fraction,
+            expert_bytes,
+            out,
+        } => {
+            let report = twarok::expert_keep::run(
+                &trace,
+                &out,
+                &twarok::expert_keep::Options {
+                    expert_count: experts,
+                    expert_used,
+                    keep_fraction,
                     expert_bytes,
                 },
             )?;
