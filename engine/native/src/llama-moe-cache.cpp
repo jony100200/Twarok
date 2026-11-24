@@ -694,10 +694,30 @@ struct llama_moe_cache::impl {
         size_t misses = 0;
         size_t cpu    = 0; // misses computed on the CPU
         size_t bytes  = 0;
+        // KS: where a cache lookup spends its time, microseconds summed over all lookups
+        int64_t us_wait   = 0; // waiting for the card to finish the previous split and hand over the routing
+        int64_t us_plan   = 0; // choosing slots
+        int64_t us_read   = 0; // pulling missed experts into RAM (page cache or disk)
+        int64_t us_upload = 0; // copying missed experts to the card
+        size_t  lookups   = 0;
     };
 
     static constexpr int64_t max_batch = 32;
-    static constexpr int64_t max_route_batch = 8;
+    static constexpr int64_t max_route_batch = 32; // sizes the route_chosen buffer; never above max_batch
+
+    // KS: largest batch (in tokens) that uses cache-aware routing. 8 keeps prompt batches on the model's
+    // own choices; LLAMA_MOE_ROUTE_BATCH=32 also routes short prompt batches, where tokens then share
+    // experts with the cache and with each other instead of each pulling its own set from disk.
+    static int64_t route_batch_limit() {
+        static const int64_t limit = [] () -> int64_t {
+            const char * env = std::getenv("LLAMA_MOE_ROUTE_BATCH");
+            if (env == nullptr || env[0] == '\0') {
+                return 8;
+            }
+            return std::clamp<int64_t>(std::atoll(env), 1, max_route_batch);
+        }();
+        return limit;
+    }
 
     int32_t n_expert_used;
 
@@ -1189,11 +1209,20 @@ struct llama_moe_cache::impl {
                     for (size_t ip = 0; ip < g.ref.size(); ++ip) {
                         const size_t bytes = (size_t) g.n_ram_slots * g.ref[ip]->nb[2];
                         ggml_backend_buffer_t pb = ggml_backend_buft_alloc_buffer(host_buft, bytes);
-                        if (!pb) {
+                        // the host buffer type hands back an ordinary pageable CPU buffer when the backend refuses to
+                        // pin (for CUDA: the request exceeds the pinned-RAM budget, see GGML_CUDA_MAX_PINNED_MB).
+                        // such a buffer is not pinned: uploading from it directly would be slower than the staging ring
+                        const bool is_pinned = pb != nullptr && ggml_backend_buffer_get_type(pb) == host_buft;
+                        if (!is_pinned) {
+                            if (pb) {
+                                ggml_backend_buffer_free(pb);
+                            }
                             pinned_ok = false;
                             g.ram_pinned_bufs.clear();
                             g.ram_bank_ptrs.clear();
-                            LLAMA_LOG_WARN("%s: pinned Tier-2 RAM alloc failed (%.2f MiB); falling back to THP host RAM + packed staging\n",
+                            LLAMA_LOG_WARN("%s: Tier-2 RAM was NOT pinned: the backend refused a pinned allocation of %.2f MiB "
+                                "(pinned-RAM budget or driver limit; for CUDA raise GGML_CUDA_MAX_PINNED_MB); "
+                                "falling back to THP host RAM + packed staging\n",
                                 __func__, bytes / 1024.0 / 1024.0);
                             break;
                         }
@@ -1695,7 +1724,7 @@ struct llama_moe_cache::impl {
     }
 
     int32_t route_cand_count(int32_t il, int64_t n_tokens, int32_t k, int32_t n_exp) const {
-        if (cache_route_j <= 0 || cache_route_j >= k || n_tokens <= 0 || n_tokens > max_route_batch) {
+        if (cache_route_j <= 0 || cache_route_j >= k || n_tokens <= 0 || n_tokens > route_batch_limit()) {
             return 0;
         }
         if (il < 0 || il >= (int32_t) layers.size() || layers[il].ig < 0) {
@@ -1852,8 +1881,10 @@ struct llama_moe_cache::impl {
         const int64_t n_tokens = sel->src[0]->ne[1];
 
         ids.resize(ggml_nelements(sel));
+        const int64_t t_start = ggml_time_us();
         ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
         ggml_backend_synchronize(backend);
+        const int64_t t_routed = ggml_time_us();
 
         // Colibri CACHE_ROUTE (arXiv:2412.00099): keep exact top-J experts, fill remaining K-J
         // slots preferring experts already resident in Tier-1 VRAM, then Tier-2 RAM, within top-M.
@@ -1865,6 +1896,20 @@ struct llama_moe_cache::impl {
             const int32_t * vram_slots = g.lru.slot_map[il];
             const int32_t * ram_slots  = g.n_ram_slots > 0 ? g.ram_lru.slot_map[il] : nullptr;
             int32_t * out_chosen = (int32_t *) l.route_chosen->data;
+
+            // experts this batch already needs (every token's exact top-J, then each fill as it is chosen):
+            // a later token that reuses one of them costs no extra upload
+            std::vector<uint8_t> in_batch(n_exp, 0);
+            if (n_tokens > 1) {
+                for (int64_t t = 0; t < n_tokens; ++t) {
+                    for (int32_t j = 0; j < J; ++j) {
+                        const int32_t e = ids[t * M + j];
+                        if (e >= 0 && e < n_exp) {
+                            in_batch[e] = 1;
+                        }
+                    }
+                }
+            }
 
             std::vector<uint8_t> taken(n_exp, 0);
             for (int64_t t = 0; t < n_tokens; ++t) {
@@ -1883,7 +1928,7 @@ struct llama_moe_cache::impl {
                     // 1) Tier-1 VRAM resident within top-M
                     for (int32_t r = J; r < M; ++r) {
                         const int32_t e = cand[r];
-                        if (e >= 0 && e < n_exp && !taken[e] && vram_slots[e] < g.n_slots) {
+                        if (e >= 0 && e < n_exp && !taken[e] && (vram_slots[e] < g.n_slots || in_batch[e])) {
                             pick = e;
                             break;
                         }
@@ -1914,6 +1959,7 @@ struct llama_moe_cache::impl {
                     dst_row[k_idx] = pick;
                     if (pick >= 0 && pick < n_exp) {
                         taken[pick] = 1;
+                        in_batch[pick] = 1;
                     }
                     bool in_orig_topk = false;
                     for (int32_t r = 0; r < K; ++r) {
@@ -1949,6 +1995,7 @@ struct llama_moe_cache::impl {
             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
         }
         trace_routing(il, ids);
+        const int64_t t_planned = ggml_time_us();
 
         // Record recent experts for decode lookahead prefetch
         if (n_tokens <= 8) {
@@ -1999,6 +2046,7 @@ struct llama_moe_cache::impl {
         }
 
         // upload the missing experts: from Tier-2 RAM (+ parallel pread) when enabled, else host mmap
+        const int64_t t_read = ggml_time_us();
         size_t bytes = 0;
         if (!fills.empty() && g.n_ram_slots > 0) {
             const size_t chunk_cap = std::max<size_t>(1, (size_t) g.n_ram_slots / 2);
@@ -2055,6 +2103,11 @@ struct llama_moe_cache::impl {
         st.misses += fills.size() + cpu.size();
         st.cpu    += cpu.size();
         st.bytes  += bytes;
+        st.us_wait   += t_routed - t_start;
+        st.us_plan   += t_planned - t_routed;
+        st.us_read   += t_read - t_planned;
+        st.us_upload += ggml_time_us() - t_read;
+        st.lookups   += 1;
 
         // the next copy synchronizes the backend before it changes the slot map again
         ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
@@ -2116,6 +2169,10 @@ struct llama_moe_cache::impl {
             }
             LLAMA_LOG_INFO("llama_moe_cache: %s: hits = %zu, misses = %zu (%zu on the CPU), hit rate = %.2f%%, uploaded = %.2f MiB\n",
                 name, st.hits, st.misses, st.cpu, 100.0*st.hits/n, st.bytes/1024.0/1024.0);
+            if (std::getenv("LLAMA_MOE_TIMING") != nullptr) {
+                LLAMA_LOG_WARN("llama_moe_cache: timing %s: lookups = %zu, wait for card = %.1f s, plan = %.1f s, read = %.1f s, upload = %.1f s\n",
+                    name, st.lookups, st.us_wait/1e6, st.us_plan/1e6, st.us_read/1e6, st.us_upload/1e6);
+            }
         };
         log("ubatch <= 8", stats_small);
         log("ubatch  > 8", stats_large);

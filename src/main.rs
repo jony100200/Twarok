@@ -1300,6 +1300,13 @@ async fn dispatch(command: Command) -> Result<()> {
                 plan.reasons.push(format!(
                     "expert routing: cache-aware (top {j} choices exact, the rest from loaded experts within {window}); answers can differ from exact routing (1 of 40 test answers changed on a 122B, none on a 94 GB model); --speed exact turns it off"
                 ));
+                if std::env::var_os(twarok::serving::ROUTE_BATCH_ENV).is_none() {
+                    plan.reasons.push(format!(
+                        "prompt routing: batches of up to {} prompt tokens are routed the same way (first token 16.9 s to 10.1 s on a 71 GB model); set {}=8 to keep prompts exact",
+                        twarok::serving::ROUTE_BATCH_TOKENS,
+                        twarok::serving::ROUTE_BATCH_ENV
+                    ));
+                }
             } else if speed == Some(twarok::serving::SpeedMode::Exact) {
                 plan.reasons.push("expert routing: exact (the model's own choices)".to_string());
             }
