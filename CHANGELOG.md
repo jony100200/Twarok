@@ -13,6 +13,14 @@ Twarok remains in **private development**. This is a concise record of verified 
 - Measured on Linux (RTX 4060 Ti 16 GB, 46 GB RAM, Qwen3.8-Flash-Next UD-IQ4_XS, 93.7 GB, 8 GB GPU expert cache, no RAM tier), 40 short questions with one checkable answer each: exact 39/40 at 1.97 tok/s overall; top-2/16 39/40 at 3.47 tok/s (38 of 40 answers identical to exact); top-4/32 39/40 at 4.86 tok/s (39 identical); top-6/32 39/40 at 3.67 tok/s. On three repeated warm prompts the same settings gave 2.5–4.5 tok/s exact and 6–16 tok/s with cache-aware routing. Every arm with a host RAM tier (8, 12 or 26 GB, pinned or not) was slower than the same arm without it on this machine.
 - Verified: 195 Rust unit tests pass (`cargo test --lib`), including new tests for the device counter, the cache curve (hand-worked LRU and best-possible cases) and the speed setting. Not measured: quality on long or hard tasks under cache-aware routing; any machine other than this one.
 
+### SenseNova Loop support ported to the KS engine (24 November)
+
+- KS_llama.cpp branch `ks/sensenova-loop` (commit `996d6c3a6`, on the fork, not merged into the pinned branch): the two OpenSenseNova commits that add the `sensenova_loop` architecture and its MTP head, plus the community fused-Sinkhorn commit. They applied with six hunks placed by hand.
+- Measured with that build on the RTX 4060 Ti 16 GB, 40 questions: SenseNova-Loop-9B Q5_K_M 37/40 at 22.5 tok/s, 0.35 s to first token, 6.6 GB of the card, all 40 answers identical to the OpenSenseNova build with the same fix; Q4_K_M 36/40 at 25.3 tok/s, 5.9 GB. Regression check on the same build: Ornith 35B with a 12 GB expert cache 37/40 at 58.7 tok/s, as before.
+- `twarok run --auto-tune --plan-only` with that engine plans the model as dense with every layer on the card.
+- MTP draft on this model, which sits entirely on the card: 37/40 at 17.5 tok/s against 22.5 without it (83% acceptance on the last request). That is the fourth model on which the draft was slower, and the first that is neither a mixture of experts nor paged, so the default of not selecting it automatically stays as it is.
+- Not done: merging the branch into `ks/tier2-ram-pread-store` and moving Twarok's engine pin to it; image input (the mmproj file is downloaded, the build had multimodal support switched off).
+
 ### SenseNova-Loop-9B measured, with and without the fused routing fix (24 November)
 
 - SenseNova-Loop-9B Q5_K_M (official release, 6.7 GB) on the RTX 4060 Ti 16 GB in OpenSenseNova/llama.cpp at 24ea7bb7, 40 questions: 37/40 at 2.5 tok/s, 1.46 s to first token. With the community fused-Sinkhorn fix (yudhanjaya/llama.cpp `sensenova-mhc-fused`, reviewed line by line before building): 37/40 at 22.5 tok/s, 0.28 s, every answer identical. Keeping the router on the card as well: 22.8 tok/s, 39 of 40 answers identical.
