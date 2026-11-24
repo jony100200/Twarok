@@ -150,13 +150,8 @@ pub async fn run(options: BatchOptions) -> Result<Value> {
 
     let wall_s = started.elapsed().as_secs_f64();
     let proc_after = options.pid.map(crate::eval::read_proc_stats);
-    let io_delta_bytes = match (
-        proc_before.as_ref().and_then(|p| p["io_read_bytes"].as_u64()),
-        proc_after.as_ref().and_then(|p| p["io_read_bytes"].as_u64()),
-    ) {
-        (Some(a), Some(b)) => Some(b.saturating_sub(a)),
-        _ => None,
-    };
+    let disk_reads = crate::eval::disk_read_deltas(proc_before.as_ref(), proc_after.as_ref());
+    let io_delta_bytes = disk_reads["best_read_bytes_delta"].as_u64();
 
     let tmp_path = options.output.with_extension("jsonl.tmp");
     let mut out = fs::File::create(&tmp_path)
@@ -181,6 +176,7 @@ pub async fn run(options: BatchOptions) -> Result<Value> {
         "total_completion_tokens": total_completion,
         "aggregate_decode_tok_s": if wall_s > 0.0 { total_completion as f64 / wall_s } else { 0.0 },
         "physical_disk_read_bytes_delta": io_delta_bytes,
+        "disk_reads": disk_reads,
         "read_bytes_per_prompt": io_delta_bytes.map(|b| b as f64 / count.max(1.0)),
         "output_jsonl": options.output.display().to_string(),
     }))

@@ -293,6 +293,25 @@ enum Command {
         #[arg(long, default_value_t = 64)]
         segment_callbacks: usize,
     },
+    /// Offline replay of a routing trace against one expert cache shared by all layers:
+    /// hit rate per cache size for LRU, a fixed hottest set and the best possible policy.
+    /// Never loads a model or touches a GPU.
+    RouteCacheCurve {
+        #[arg(long, value_name = "TRACE")]
+        trace: PathBuf,
+        /// Routed expert count per layer for this model.
+        #[arg(long)]
+        experts: usize,
+        /// Experts selected per token; trace lines with another id count are skipped.
+        #[arg(long)]
+        expert_used: usize,
+        /// Cache sizes to replay, in expert slots, comma separated.
+        #[arg(long, value_delimiter = ',', required = true)]
+        slots: Vec<usize>,
+        /// Bytes of one expert across its tensors, to report bytes as well as slots.
+        #[arg(long)]
+        expert_bytes: Option<u64>,
+    },
     /// Compare the same selected model through a direct local server and a separate gateway.
     /// This command sends actual inference requests; no server is started.
     Bench {
@@ -459,6 +478,11 @@ enum Command {
         /// Auto-enable recommended prefetch + speculative decoding when native engine supports them.
         #[arg(long, default_value_t = false)]
         auto_tune: bool,
+        /// Expert routing on machines that cannot hold every expert in memory: `exact` follows the
+        /// model, `balanced` and `fast` prefer experts already loaded (faster, slightly different
+        /// output). `--moe-cache-route-j` overrides it.
+        #[arg(long, value_enum)]
+        speed: Option<twarok::serving::SpeedMode>,
     },
     Managed {
         #[arg(long, value_name = "PATH")]
@@ -978,6 +1002,24 @@ async fn dispatch(command: Command) -> Result<()> {
             )?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        Command::RouteCacheCurve {
+            trace,
+            experts,
+            expert_used,
+            slots,
+            expert_bytes,
+        } => {
+            let report = twarok::cache_curve::analyse(
+                &trace,
+                &twarok::cache_curve::Options {
+                    expert_count: experts,
+                    expert_used,
+                    slots,
+                    expert_bytes,
+                },
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::Bench {
             direct,
             gateway,
@@ -1134,6 +1176,7 @@ async fn dispatch(command: Command) -> Result<()> {
             spec_type,
             spec_adaptive,
             auto_tune,
+            speed,
         } => {
             let server = twarok::run::locate_server(server)?;
             let mut report = probe::probe_server_binary(&server).await?.to_json();
@@ -1239,20 +1282,28 @@ async fn dispatch(command: Command) -> Result<()> {
             let effective_spec_adaptive =
                 spec_adaptive || (auto_tune && caps["spec_adaptive"] == true);
             let effective_prefetch = moe_prefetch;
-            let effective_route = moe_cache_route_j
-                .filter(|&j| j > 0)
-                .map(|j| (j, moe_cache_route_m.unwrap_or(0)))
-                .or_else(|| {
-                    if auto_tune
-                        && plan.profile.native_moe_cache()
-                        && fit.estimated_ssd_miss_mb_per_token > 50.0
-                        && caps["moe_cache_route_j"] == true
-                    {
-                        Some((2, 16))
-                    } else {
-                        None
-                    }
-                });
+            let auto_route = auto_tune
+                && plan.profile.native_moe_cache()
+                && fit.estimated_ssd_miss_mb_per_token > 50.0
+                && caps["moe_cache_route_j"] == true;
+            let effective_route = twarok::serving::resolve_cache_route(
+                moe_cache_route_j,
+                moe_cache_route_m,
+                speed,
+                auto_route,
+            );
+            if let Some((j, m)) = effective_route {
+                let window = if m > 0 {
+                    format!("the top {m}")
+                } else {
+                    "the engine's default window".to_string()
+                };
+                plan.reasons.push(format!(
+                    "expert routing: cache-aware (top {j} choices exact, the rest from loaded experts within {window}); output can differ slightly from exact routing, use --speed exact to turn it off"
+                ));
+            } else if speed == Some(twarok::serving::SpeedMode::Exact) {
+                plan.reasons.push("expert routing: exact (the model's own choices)".to_string());
+            }
             if auto_tune {
                 plan.reasons.push(format!(
                     "auto-tune: spec={:?} adaptive={} prefetch={:?} cache_route={:?}",

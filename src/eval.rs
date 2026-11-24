@@ -78,6 +78,7 @@ pub fn read_proc_stats(pid: u32) -> Value {
             .lines()
             .find_map(|line| line.strip_prefix(key)?.trim().parse::<u64>().ok())
     };
+    let device = model_device_stats(pid);
     json!({
         "pid": pid,
         "rss_mib": parse_kib("VmRSS:"),
@@ -85,6 +86,120 @@ pub fn read_proc_stats(pid: u32) -> Value {
         "swap_mib": parse_kib("VmSwap:"),
         "io_rchar_bytes": parse_io("rchar:"),
         "io_read_bytes": parse_io("read_bytes:"),
+        "model_device": device.as_ref().map(|d| d.device.clone()),
+        "model_filesystem": device.as_ref().map(|d| d.fstype.clone()),
+        "model_device_read_bytes": device.as_ref().map(|d| d.read_bytes),
+    })
+}
+
+/// Block device that holds the model file of a running backend, with its lifetime read counter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct ModelDeviceStats {
+    pub device: String,
+    pub fstype: String,
+    pub read_bytes: u64,
+}
+
+/// The model path of a llama.cpp-compatible backend command line (`-m` / `--model`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn model_path_from_cmdline(cmdline: &[u8]) -> Option<String> {
+    let mut args = cmdline
+        .split(|b| *b == 0)
+        .map(|a| String::from_utf8_lossy(a).into_owned());
+    while let Some(arg) = args.next() {
+        if arg == "-m" || arg == "--model" {
+            return args.next().filter(|p| !p.is_empty());
+        }
+        if let Some(path) = arg.strip_prefix("--model=") {
+            return Some(path.to_owned());
+        }
+    }
+    None
+}
+
+/// Mount source and filesystem type of the longest mount point that contains `path`,
+/// from the text of `/proc/<pid>/mountinfo`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn mount_source_for(path: &str, mountinfo: &str) -> Option<(String, String)> {
+    let mut best: Option<(usize, String, String)> = None;
+    for line in mountinfo.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let Some(mount_point) = left.split_whitespace().nth(4) else {
+            continue;
+        };
+        let mount_point = mount_point.replace("\\040", " ");
+        let mut tail = right.split_whitespace();
+        let (Some(fstype), Some(source)) = (tail.next(), tail.next()) else {
+            continue;
+        };
+        let inside = path == mount_point
+            || mount_point == "/"
+            || path
+                .strip_prefix(mount_point.as_str())
+                .is_some_and(|rest| rest.starts_with('/'));
+        if inside && best.as_ref().is_none_or(|b| mount_point.len() >= b.0) {
+            best = Some((mount_point.len(), source.to_owned(), fstype.to_owned()));
+        }
+    }
+    best.map(|(_, source, fstype)| (source, fstype))
+}
+
+/// Bytes read from block device `device` (for example `nvme0n1p2`) since boot, from the text of
+/// `/proc/diskstats`. The sector unit of that file is always 512 bytes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn diskstats_read_bytes(diskstats: &str, device: &str) -> Option<u64> {
+    diskstats.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        (fields.nth(2)? == device).then_some(())?;
+        fields.nth(2)?.parse::<u64>().ok()?.checked_mul(512)
+    })
+}
+
+/// True when reads on this filesystem are done by a userspace helper, so the reading process's own
+/// `/proc/<pid>/io` `read_bytes` does not count them.
+pub fn is_userspace_filesystem(fstype: &str) -> bool {
+    fstype.starts_with("fuse")
+}
+
+#[cfg(target_os = "linux")]
+fn model_device_stats(pid: u32) -> Option<ModelDeviceStats> {
+    let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let model = model_path_from_cmdline(&cmdline)?;
+    let model = fs::canonicalize(&model).ok()?;
+    let mountinfo = fs::read_to_string(format!("/proc/{pid}/mountinfo")).ok()?;
+    let (source, fstype) = mount_source_for(model.to_str()?, &mountinfo)?;
+    let device = source.strip_prefix("/dev/")?.to_owned();
+    let diskstats = fs::read_to_string("/proc/diskstats").ok()?;
+    let read_bytes = diskstats_read_bytes(&diskstats, &device)?;
+    Some(ModelDeviceStats {
+        device,
+        fstype,
+        read_bytes,
+    })
+}
+
+/// Disk-read deltas between two `read_proc_stats` snapshots. The device counter covers every read on
+/// the model's block device; the process counter misses reads done by a userspace filesystem helper.
+pub fn disk_read_deltas(before: Option<&Value>, after: Option<&Value>) -> Value {
+    let delta = |key: &str| -> Option<u64> {
+        let a = before?[key].as_u64()?;
+        let b = after?[key].as_u64()?;
+        Some(b.saturating_sub(a))
+    };
+    let process = delta("io_read_bytes");
+    let device = delta("model_device_read_bytes");
+    let fstype = after.and_then(|p| p["model_filesystem"].as_str());
+    let userspace_fs = fstype.is_some_and(is_userspace_filesystem);
+    json!({
+        "process_read_bytes_delta": process,
+        "model_device": after.map(|p| p["model_device"].clone()),
+        "model_filesystem": fstype,
+        "model_device_read_bytes_delta": device,
+        "process_counter_reliable": !userspace_fs,
+        "best_read_bytes_delta": if userspace_fs { device } else { device.or(process) },
     })
 }
 
@@ -227,13 +342,8 @@ pub async fn run(options: EvalOptions) -> Result<Value> {
     let proc_after = options.pid.map(read_proc_stats);
     let mem_after = crate::memory::observe(100).ok();
 
-    let io_delta_bytes = match (
-        proc_before.as_ref().and_then(|p| p["io_read_bytes"].as_u64()),
-        proc_after.as_ref().and_then(|p| p["io_read_bytes"].as_u64()),
-    ) {
-        (Some(a), Some(b)) => Some(b.saturating_sub(a)),
-        _ => None,
-    };
+    let disk_reads = disk_read_deltas(proc_before.as_ref(), proc_after.as_ref());
+    let io_delta_bytes = disk_reads["best_read_bytes_delta"].as_u64();
 
     Ok(json!({
         "schema": "twarok.eval.v1",
@@ -249,6 +359,7 @@ pub async fn run(options: EvalOptions) -> Result<Value> {
         "process_before": proc_before,
         "process_after": proc_after,
         "physical_disk_read_bytes_delta": io_delta_bytes,
+        "disk_reads": disk_reads,
         "memory_before": mem_before,
         "memory_after": mem_after,
     }))
@@ -257,6 +368,61 @@ pub async fn run(options: EvalOptions) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_model_path_in_backend_command_line() {
+        let cmd = b"llama-server\0-ngl\0999\0-m\0/models/a b.gguf\0--port\x008099\0";
+        assert_eq!(
+            model_path_from_cmdline(cmd).as_deref(),
+            Some("/models/a b.gguf")
+        );
+        let cmd = b"llama-server\0--model=/m/x.gguf\0";
+        assert_eq!(model_path_from_cmdline(cmd).as_deref(), Some("/m/x.gguf"));
+        assert_eq!(model_path_from_cmdline(b"llama-server\0--port\x009\0"), None);
+    }
+
+    #[test]
+    fn picks_longest_mount_and_reads_device_counter() {
+        let mountinfo = "\
+25 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n\
+90 25 0:50 / /mnt/win/E rw,noatime shared:40 - fuseblk /dev/nvme0n1p2 rw,user_id=0\n\
+91 25 0:51 / /mnt/win rw shared:41 - tmpfs tmpfs rw\n";
+        assert_eq!(
+            mount_source_for("/mnt/win/E/Models/x.gguf", mountinfo),
+            Some(("/dev/nvme0n1p2".to_owned(), "fuseblk".to_owned()))
+        );
+        assert_eq!(
+            mount_source_for("/home/u/x.gguf", mountinfo),
+            Some(("/dev/sda2".to_owned(), "ext4".to_owned()))
+        );
+        // "/mnt/win/Extra" is not inside "/mnt/win/E"
+        assert_eq!(
+            mount_source_for("/mnt/win/Extra/x.gguf", mountinfo).map(|m| m.1),
+            Some("tmpfs".to_owned())
+        );
+        let diskstats = " 259 0 nvme0n1 100 2 2000 5 0 0 0 0 0 0 0\n 259 2 nvme0n1p2 90 2 1000 5 0 0 0 0 0 0 0\n";
+        assert_eq!(diskstats_read_bytes(diskstats, "nvme0n1p2"), Some(512_000));
+        assert_eq!(diskstats_read_bytes(diskstats, "nvme0n1"), Some(1_024_000));
+        assert_eq!(diskstats_read_bytes(diskstats, "sdz"), None);
+    }
+
+    #[test]
+    fn device_counter_wins_on_userspace_filesystems() {
+        let before = json!({"io_read_bytes": 10, "model_device_read_bytes": 1000, "model_filesystem": "fuseblk", "model_device": "nvme0n1p2"});
+        let after = json!({"io_read_bytes": 10, "model_device_read_bytes": 5000, "model_filesystem": "fuseblk", "model_device": "nvme0n1p2"});
+        let d = disk_read_deltas(Some(&before), Some(&after));
+        assert_eq!(d["process_read_bytes_delta"], 0);
+        assert_eq!(d["model_device_read_bytes_delta"], 4000);
+        assert_eq!(d["process_counter_reliable"], false);
+        assert_eq!(d["best_read_bytes_delta"], 4000);
+
+        let before = json!({"io_read_bytes": 10});
+        let after = json!({"io_read_bytes": 70});
+        let d = disk_read_deltas(Some(&before), Some(&after));
+        assert_eq!(d["best_read_bytes_delta"], 60);
+        assert_eq!(d["process_counter_reliable"], true);
+        assert!(disk_read_deltas(None, None)["best_read_bytes_delta"].is_null());
+    }
 
     #[test]
     fn validates_tool_call_json_with_or_without_fences() {
