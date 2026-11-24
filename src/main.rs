@@ -1271,11 +1271,11 @@ async fn dispatch(command: Command) -> Result<()> {
             let disk_paged = fit.estimated_ssd_miss_mb_per_token > 50.0;
             let effective_spec_type = spec_type.or_else(|| {
                 (auto_tune && caps["spec_type"] == true)
-                    .then(|| twarok::serving::auto_spec_type(has_nextn, disk_paged).to_string())
+                    .then(|| twarok::serving::auto_spec_type(has_nextn).to_string())
             });
-            if auto_tune && has_nextn && disk_paged && effective_spec_type.as_deref() == Some("ngram-mod") {
+            if auto_tune && has_nextn && effective_spec_type.as_deref() == Some("ngram-mod") {
                 plan.reasons.push(
-                    "draft model: MTP head left off because experts page from disk (measured slower there); pass --spec-type draft-mtp to force it".to_string(),
+                    "draft model: MTP head left off (measured slower on this class of card); pass --spec-type draft-mtp to force it".to_string(),
                 );
             }
             let effective_spec_adaptive =

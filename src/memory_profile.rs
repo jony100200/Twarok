@@ -279,6 +279,81 @@ impl MemoryProfile {
         fallback
     }
 
+    /// Environment override for the hot-plan layout: `cache-first` or `static`.
+    pub const HOT_PLAN_ENV: &'static str = "TWAROK_HOT_PLAN";
+
+    /// Whether to keep every expert layer in host RAM and spend all spare VRAM on the expert cache.
+    ///
+    /// Measured on an RTX 4060 Ti 16 GB (CUDA) with a 19.7 GB model, same 40 questions: the static
+    /// plan (13 host layers, 512 MiB cache) gave 33.9 tok/s, all 40 layers in RAM with a 10 GB cache
+    /// gave 53.3. A 71 GB model showed the same order. Other backends keep the static plan, which is
+    /// what was measured on them and where one cache allocation can be limited to a few GiB.
+    pub fn cache_first_layout(device: Option<&str>, override_value: Option<&str>) -> bool {
+        match override_value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("cache-first" | "cache_first") => true,
+            Some("static") => false,
+            _ => device.is_some_and(|id| id.to_ascii_uppercase().starts_with("CUDA")),
+        }
+    }
+
+    /// All expert layers in host RAM, the largest cache that fits (capped at the usual share of the
+    /// experts). `None` when the dense weights, KV estimate and reserve leave no room for a cache.
+    pub fn plan_hot_cache_first(
+        weight_mib: u64,
+        expert_mib: u64,
+        expert_layers: u64,
+        kv_estimate_mib: u64,
+        free_mib: u64,
+    ) -> Option<HotExpertPlan> {
+        if expert_layers == 0 || expert_mib == 0 || weight_mib < expert_mib {
+            return None;
+        }
+        let reserve_mib = kv_estimate_mib.saturating_add(hot_gpu_reserve_mib(free_mib));
+        let budget = free_mib.checked_sub(reserve_mib)?;
+        if weight_mib <= budget {
+            return None; // the whole model fits; the static planner returns the no-offload plan
+        }
+        let gpu_weight_mib = weight_mib - expert_mib;
+        let spare = budget.checked_sub(gpu_weight_mib)?;
+        if spare < HOT_CACHE_MIN_MIB {
+            return None;
+        }
+        let wanted = expert_mib * HOT_CACHE_FRACTION_PERCENT / 100;
+        let cache_mib = (wanted.min(spare) / HOT_CACHE_STEP_MIB * HOT_CACHE_STEP_MIB).max(HOT_CACHE_MIN_MIB);
+        Some(HotExpertPlan {
+            cpu_expert_layers: expert_layers,
+            cache_mib,
+            gpu_weight_mib,
+            expert_layer_mib: expert_mib.div_ceil(expert_layers),
+            host_expert_mib: expert_mib,
+            kv_estimate_mib,
+            reserve_mib,
+        })
+    }
+
+    /// The hot plan for a device: cache-first where it was measured faster, else the static plan.
+    pub fn plan_hot_for_device(
+        tensors: &Value,
+        kv_estimate_mib: u64,
+        free_mib: u64,
+        device: Option<&str>,
+    ) -> Option<HotExpertPlan> {
+        let override_value = if cfg!(test) { None } else { std::env::var(Self::HOT_PLAN_ENV).ok() };
+        if Self::cache_first_layout(device, override_value.as_deref()) {
+            let plan = Self::plan_hot_cache_first(
+                tensors["weight_bytes"].as_u64()?.div_ceil(MIB),
+                tensors["expert_bytes"].as_u64()?.div_ceil(MIB),
+                tensors["expert_layers"].as_u64()?,
+                kv_estimate_mib,
+                free_mib,
+            );
+            if plan.is_some() {
+                return plan;
+            }
+        }
+        Self::plan_hot_from_tensors(tensors, kv_estimate_mib, free_mib)
+    }
+
     /// Plan native --n-cpu-moe using the exact leading expert-layer byte totals
     /// from GGUF headers. The native flag moves a prefix, not arbitrary experts.
     /// Older receipts without per-layer sizes retain the legacy uniform plan.
@@ -681,7 +756,7 @@ impl MemoryProfile {
         let free = gpu["free_mb"]
             .as_u64()
             .context("selected native GPU free VRAM cannot be measured")?;
-        let plan = Self::plan_hot_from_tensors(tensors, kv_estimate_mib, free)
+        let plan = Self::plan_hot_for_device(tensors, kv_estimate_mib, free, Some(device))
             .with_context(|| format!(
                 "gpu-moe-hot refused: even with all {expert_layers} expert layers in host RAM the dense weights, KV estimate and reserve exceed the {free} MiB free on {device}; use ssd-vram-moe-cache or a smaller quant"
             ))?;
@@ -1385,6 +1460,33 @@ mod tests {
             OversizeStore::Arena.args(20_480),
             vec![OsString::from("--moe-ram-mib"), OsString::from("20480")]
         );
+    }
+
+    #[test]
+    fn cache_first_plan_keeps_all_layers_in_ram_and_fills_the_card_with_cache() {
+        // 19.7 GB model shaped like the measured one: 18,750 MiB weights, 16,320 MiB experts in 40 layers.
+        let plan = MemoryProfile::plan_hot_cache_first(18_750, 16_320, 40, 656, 15_610).unwrap();
+        assert_eq!(plan.cpu_expert_layers, 40);
+        assert_eq!(plan.host_expert_mib, 16_320);
+        assert_eq!(plan.gpu_weight_mib, 2_430);
+        // spare VRAM after dense weights, KV and reserve, rounded down to the cache step
+        let spare = 15_610 - 656 - hot_gpu_reserve_mib(15_610) - 2_430;
+        assert_eq!(plan.cache_mib, spare.min(16_320 * 80 / 100) / 256 * 256);
+        assert!(plan.cache_mib >= 8_192);
+        // a model that fits whole needs no offload plan from this path
+        assert!(MemoryProfile::plan_hot_cache_first(10_000, 9_000, 9, 100, 16_000).is_none());
+        // dense part alone does not fit: no plan
+        assert!(MemoryProfile::plan_hot_cache_first(30_000, 10_000, 10, 100, 16_000).is_none());
+    }
+
+    #[test]
+    fn cache_first_layout_is_chosen_for_cuda_and_can_be_overridden() {
+        assert!(MemoryProfile::cache_first_layout(Some("CUDA0"), None));
+        assert!(!MemoryProfile::cache_first_layout(Some("SYCL0"), None));
+        assert!(!MemoryProfile::cache_first_layout(Some("Vulkan0"), None));
+        assert!(!MemoryProfile::cache_first_layout(None, None));
+        assert!(MemoryProfile::cache_first_layout(Some("SYCL0"), Some("cache-first")));
+        assert!(!MemoryProfile::cache_first_layout(Some("CUDA0"), Some("static")));
     }
 
     #[test]

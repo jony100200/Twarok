@@ -493,7 +493,7 @@ pub fn fallback_if_hot_plan_cannot_fit(
     let reason = if tensors["sizes_complete"] != true {
         "hot plan needs complete tensor sizes and this file has an unknown tensor type".to_string()
     } else {
-        match MemoryProfile::plan_hot_from_tensors(tensors, kv_mib, free) {
+        match MemoryProfile::plan_hot_for_device(tensors, kv_mib, free, plan.device.as_deref()) {
             None => format!(
                 "even with all {layers} expert layers in host RAM the dense weights, KV ({kv_mib} MiB at {context} ctx) and reserve exceed {free} MiB free on {}",
                 plan.device.as_deref().unwrap_or("the device")
