@@ -285,8 +285,8 @@ impl MemoryProfile {
     /// Whether to keep every expert layer in host RAM and spend all spare VRAM on the expert cache.
     ///
     /// Measured on an RTX 4060 Ti 16 GB (CUDA) with a 19.7 GB model, same 40 questions: the static
-    /// plan (13 host layers, 512 MiB cache) gave 33.9 tok/s, all 40 layers in RAM with a 10 GB cache
-    /// gave 53.3. A 71 GB model showed the same order. Other backends keep the static plan, which is
+    /// plan (13 host layers, 512 MiB cache) gave 37.1 tok/s, all 40 layers in RAM with a 12 GB cache
+    /// gave 61.7. A 71 GB model showed the same order. Other backends keep the static plan, which is
     /// what was measured on them and where one cache allocation can be limited to a few GiB.
     pub fn cache_first_layout(device: Option<&str>, override_value: Option<&str>) -> bool {
         match override_value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
