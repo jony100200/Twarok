@@ -1,12 +1,12 @@
 {
   "schema": "twarok.native_source_lock.v1",
   "source_repository": "jony100200/KS_llama.cpp",
-  "source_commit": "09c9e5fe554ddf294859220a7e89774802af1ffb",
-  "source_tree_sha": "22bf465d1d9507ab373be51506c39a233b099990",
+  "source_commit": "51e461a0463355318d0904a7de1a6e696d60231a",
+  "source_tree_sha": "c67fdb68f0f040e92c064244a5a1e622edbc8205",
   "source_total_blobs": 4207,
   "policy": "Native source and build inputs only; exclude devops, manuals, models, binaries, media and local configs. Binary wrapper, audio fixtures and icon files are excluded from the native inference build. Includes two required, pinned CMake scripts for a standalone llama-server build.",
   "source_files_count": 3744,
-  "source_files_bytes": 56393659,
+  "source_files_bytes": 56401832,
   "excluded_blobs_by_reason": {
     "outside native build source": 439,
     "non-source binary or media": 23,
@@ -12913,8 +12913,8 @@
     ],
     [
       "src/llama-moe-cache.cpp",
-      "551ac3350d16f636ad9d3364ba6550c70df04280",
-      96625,
+      "7ed198b01c0aeb5441677c34aaad6b46724a9b4d",
+      104798,
       "100644"
     ],
     [
