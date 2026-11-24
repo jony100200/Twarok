@@ -13,6 +13,11 @@ Twarok remains in **private development**. This is a concise record of verified 
 - Measured on Linux (RTX 4060 Ti 16 GB, 46 GB RAM, Qwen3.8-Flash-Next UD-IQ4_XS, 93.7 GB, 8 GB GPU expert cache, no RAM tier), 40 short questions with one checkable answer each: exact 39/40 at 1.97 tok/s overall; top-2/16 39/40 at 3.47 tok/s (38 of 40 answers identical to exact); top-4/32 39/40 at 4.86 tok/s (39 identical); top-6/32 39/40 at 3.67 tok/s. On three repeated warm prompts the same settings gave 2.5–4.5 tok/s exact and 6–16 tok/s with cache-aware routing. Every arm with a host RAM tier (8, 12 or 26 GB, pinned or not) was slower than the same arm without it on this machine.
 - Verified: 195 Rust unit tests pass (`cargo test --lib`), including new tests for the device counter, the cache curve (hand-worked LRU and best-possible cases) and the speed setting. Not measured: quality on long or hard tasks under cache-aware routing; any machine other than this one.
 
+### Native engine pin `996d6c3a6`: SenseNova Loop in the pinned engine (24 November)
+
+- The SenseNova Loop branch is merged into `ks/tier2-ram-pread-store` (a fast-forward) and Twarok's engine source is locked to and imported from `996d6c3a6`. The imported tree grows from 3,744 to 3,750 files; the three tests that pin that count are updated. The "not done" line in the entry below about merging and re-pinning is now done.
+- The measurements in the entry below were taken with exactly this commit built on the Linux box (SenseNova-Loop-9B 37/40 at 22.5 tok/s; Ornith 35B 37/40 at 58.7 tok/s). 204 unit tests pass. Still not done: image input for SenseNova, and a build of this commit on Windows.
+
 ### SenseNova Loop support ported to the KS engine (24 November)
 
 - KS_llama.cpp branch `ks/sensenova-loop` (commit `996d6c3a6`, on the fork, not merged into the pinned branch): the two OpenSenseNova commits that add the `sensenova_loop` architecture and its MTP head, plus the community fused-Sinkhorn commit. They applied with six hunks placed by hand.
