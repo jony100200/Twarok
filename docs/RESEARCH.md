@@ -17,7 +17,7 @@ prompts, which read 2 to 4 times faster.
 | A little larger than the card, experts fit in RAM | Ornith 1.5 35B-A3B IQ4_XS, 19.7 GB | 56 to 62 tok/s, 0.24 s to first token | Size of the GPU expert cache |
 | Larger than card plus RAM | Ornith 1.5 122B IQ4_XS, 71 GB | 1.25 exact, 2.38 with cache-aware routing | Disk reads for cold experts |
 | Same model at a quant nearer to memory | Ornith 1.5 122B IQ3_XXS, 54 GB | 7.79 routed with prompt routing and the server prompt cache off, 2.5 s to first token (5.01 and 4.7 s with it on) | How much of the expert pool the page cache holds |
-| Larger than card plus RAM, many small experts | Qwen3.8-Flash-Next IQ4_XS, 94 GB | 1.97 exact, 4.86 with routing | Disk reads and cache hit rate |
+| Larger than card plus RAM, many small experts | Qwen3.8-Flash-Next IQ4_XS, 94 GB | 1.97 exact; 4.84 with routing, prompt routing and the server prompt cache off, 3.6 s to first token | Disk reads and cache hit rate |
 | For comparison: Edge0 120B in its own engine and format | 86 GB on disk, 28 GB of experts | 24 tok/s (our earlier run) | Whole expert pool fits in RAM |
 
 The first row is where choosing the layout matters most. The GPU expert cache itself is in upstream llama.cpp
