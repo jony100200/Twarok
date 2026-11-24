@@ -329,6 +329,9 @@ enum Command {
         /// Bytes of one expert across its tensors, to report the kept pool size.
         #[arg(long)]
         expert_bytes: Option<u64>,
+        /// Weigh a use by its place in the token's routing order instead of counting every use once.
+        #[arg(long)]
+        weigh_by_rank: bool,
         /// Where to write the keep list.
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
@@ -1047,6 +1050,7 @@ async fn dispatch(command: Command) -> Result<()> {
             expert_used,
             keep_fraction,
             expert_bytes,
+            weigh_by_rank,
             out,
         } => {
             let report = twarok::expert_keep::run(
@@ -1057,6 +1061,7 @@ async fn dispatch(command: Command) -> Result<()> {
                     expert_used,
                     keep_fraction,
                     expert_bytes,
+                    weigh_by_rank,
                 },
             )?;
             println!("{}", serde_json::to_string_pretty(&report)?);

@@ -27,6 +27,10 @@ pub struct Options {
     pub keep_fraction: f64,
     /// Bytes of one expert across its tensors, to report sizes.
     pub expert_bytes: Option<u64>,
+    /// Weigh each use by its place in the token's routing order (first choice counts `expert_used`,
+    /// last choice 1) instead of counting every use once. The trace lists a token's experts strongest
+    /// first, so this favours experts the router relies on over ones that only fill the last places.
+    pub weigh_by_rank: bool,
 }
 
 /// Per layer (trace layer number): use count of every expert.
@@ -62,7 +66,8 @@ fn count<R: BufRead>(mut reader: R, options: &Options) -> Result<(BTreeMap<u64, 
         for word in words {
             let id = word.parse::<usize>().with_context(|| format!("line {number}: invalid expert id"))?;
             ensure!(id < options.expert_count, "line {number}: expert {id} is not below {}", options.expert_count);
-            row[id] += 1;
+            let rank = seen % options.expert_used;
+            row[id] += if options.weigh_by_rank { (options.expert_used - rank) as u64 } else { 1 };
             seen += 1;
         }
         ensure!(seen == n, "line {number}: {seen} ids for a count of {n}");
@@ -122,6 +127,7 @@ pub fn plan<R: BufRead>(reader: R, options: &Options) -> Result<(Value, String)>
         "lowest_layer_share_kept": worst,
         "experts_never_used_in_trace": never_used,
         "skipped_lines": skipped,
+        "weighed_by_rank": options.weigh_by_rank,
         "kept_expert_bytes": options.expert_bytes.map(|b| b * keep as u64 * n_layers),
         "all_expert_bytes": options.expert_bytes.map(|b| b * options.expert_count as u64 * n_layers),
         "per_layer": layers,
@@ -146,7 +152,25 @@ mod tests {
     use std::io::Cursor;
 
     fn options(keep_fraction: f64) -> Options {
-        Options { expert_count: 8, expert_used: 2, keep_fraction, expert_bytes: Some(100) }
+        Options { expert_count: 8, expert_used: 2, keep_fraction, expert_bytes: Some(100), weigh_by_rank: false }
+    }
+
+    #[test]
+    fn rank_weighting_prefers_first_choices_over_frequent_last_choices() {
+        // expert 3 is the first choice twice (weight 2 each = 4); expert 6 is the last choice three times (3)
+        let trace = "0 2 3 6\n0 2 3 6\n0 2 1 6\n";
+        let mut o = options(0.1); // keeps 2
+        let (_, by_count) = plan(Cursor::new(trace), &o).unwrap();
+        assert_eq!(by_count, "0 3 6\n"); // counts: 6 three times, 3 twice
+        o.weigh_by_rank = true;
+        let (report, by_rank) = plan(Cursor::new(trace), &o).unwrap();
+        assert_eq!(by_rank, "0 3 6\n"); // weights: 3 -> 4, 6 -> 3, 1 -> 2: same set here, different order of merit
+        assert_eq!(report["weighed_by_rank"], true);
+        let trace2 = "0 2 3 6\n0 2 3 6\n0 2 1 6\n0 2 1 5\n0 2 1 5\n";
+        let (_, c) = plan(Cursor::new(trace2), &options(0.1)).unwrap();
+        assert_eq!(c, "0 1 6\n"); // counts: 1 and 6 three times each, 3 and 5 twice
+        let (_, r) = plan(Cursor::new(trace2), &o).unwrap();
+        assert_eq!(r, "0 1 3\n"); // weights: 1 -> 6, 3 -> 4, 6 -> 3, 5 -> 2
     }
 
     #[test]
