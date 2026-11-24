@@ -57,6 +57,13 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
   do this. Measured here on the 122B with half the misses on the CPU: 1.31 against 2.08 tok/s, first token
   13.8 against 16.9 s. The time spent bringing experts to the card fell by two thirds, but four 2015 cores
   compute 5 MB experts more slowly than that saves. A smaller share, or prompt batches only, is untried.
+- **Seeding the GPU cache at start from a saved heat file.** Strata seeds from a profile; our engine could only
+  do it with the RAM tier on, which Twarok no longer uses on Linux. Added without the RAM tier (engine commit
+  after the pinned one, `--moe-heat-file`). Measured on the 54 GB 122B, two runs each. File cache cleared before
+  the start: loading took 36 s against 23 s, and the first four requests waited 14.8 / 10.7 / 10.0 / 10.1 s
+  against 18.5 / 13.2 / 13.7 / 10.9 s, so the time moves from the first requests into loading with little net
+  change. File cache warm: about 15% sooner to first token and 8% faster decode for 2 to 3 s more loading. Not
+  made a default; the cold start is limited by reading 5.6 GB at about 290 MB/s from this mount.
 - **Small prompt batches** (`-b 8 -ub 8`): first token 13.0 to 11.0 s and 30% less disk traffic on the 122B,
   decode 1.96 against 2.38. One run; not a default.
 
