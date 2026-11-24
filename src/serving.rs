@@ -75,13 +75,12 @@ impl SpeedMode {
 
 /// Speculative-decoding types auto-tune picks when the user gave none.
 ///
-/// The MTP draft head is left out when experts are paged from disk: every drafted token pulls its
-/// own experts through the card cache, and on the 122B (71 GB on a 16 GB card, 46 GiB RAM) the same
-/// 40 questions ran at 1.10 tok/s with it against 1.92 without (0.64 against 1.25 with exact routing).
-pub fn auto_spec_type(has_mtp_head: bool, disk_paged: bool) -> &'static str {
-    if has_mtp_head && !disk_paged {
-        "draft-mtp,ngram-mod"
-    } else if has_mtp_head {
+/// The MTP draft head is never picked automatically. It was slower in every measurement on a
+/// 16 GB card: 35.0 tok/s against 45.1 on a 19.7 GB model at 83% acceptance, and 1.10 against 1.92
+/// (0.64 against 1.25 with exact routing) on a 71 GB model paged from disk. Its extra context also
+/// takes VRAM the expert cache would use. `--spec-type draft-mtp` still turns it on.
+pub fn auto_spec_type(has_mtp_head: bool) -> &'static str {
+    if has_mtp_head {
         "ngram-mod"
     } else {
         "ngram-mod,ngram-cache"
@@ -326,11 +325,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_spec_type_skips_the_mtp_draft_when_experts_page_from_disk() {
-        assert_eq!(auto_spec_type(true, false), "draft-mtp,ngram-mod");
-        assert_eq!(auto_spec_type(true, true), "ngram-mod");
-        assert_eq!(auto_spec_type(false, true), "ngram-mod,ngram-cache");
-        assert_eq!(auto_spec_type(false, false), "ngram-mod,ngram-cache");
+    fn auto_spec_type_never_picks_the_mtp_draft() {
+        assert_eq!(auto_spec_type(true), "ngram-mod");
+        assert_eq!(auto_spec_type(false), "ngram-mod,ngram-cache");
     }
 
     #[test]

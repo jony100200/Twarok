@@ -539,7 +539,13 @@ fn hot_plan_lines(
                 .and_then(|d| d["free_mb"].as_u64())
         })
         .unwrap_or(0);
-    match MemoryProfile::plan_hot_experts(weight_mib, expert_mib, layers, kv_mib, free) {
+    let cache_first = MemoryProfile::cache_first_layout(
+        plan.device.as_deref(),
+        std::env::var(MemoryProfile::HOT_PLAN_ENV).ok().as_deref(),
+    )
+    .then(|| MemoryProfile::plan_hot_cache_first(weight_mib, expert_mib, layers, kv_mib, free))
+    .flatten();
+    match cache_first.or_else(|| MemoryProfile::plan_hot_experts(weight_mib, expert_mib, layers, kv_mib, free)) {
         None => {
             report.say(
                 Verdict::Fail,

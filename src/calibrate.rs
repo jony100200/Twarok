@@ -268,7 +268,7 @@ pub async fn probe_hardware_and_fit(
     let mut rec_args = vec![
         "--spec-adaptive".to_string(),
         "--spec-type".to_string(),
-        crate::serving::auto_spec_type(has_nextn, disk_paged).to_string(),
+        crate::serving::auto_spec_type(has_nextn).to_string(),
     ];
     if disk_paged {
         let (j, m) = crate::serving::SpeedMode::Balanced.cache_route().unwrap_or((4, 32));
