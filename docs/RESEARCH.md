@@ -149,13 +149,19 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
 ### A looped model: SenseNova-Loop-9B (measured here)
 
 - Official release of 2026-11-17, Apache-2.0, architecture `sensenova_loop`: layers 4 to 27 run twice with
-  shared weights. Neither stock llama.cpp nor the KS engine loads it; it needs OpenSenseNova/llama.cpp at
-  commit 24ea7bb7.
-- In that engine on the RTX 4060 Ti: Q5_K_M 37/40 on the 40 questions, Q4_K_M 36/40, decode 1.4 to 5.6 tok/s
-  with the card mostly idle and the CPU saturated. Cause, read in `src/models/sensenova-loop.cpp`: each route
-  builds 20 Sinkhorn rounds from elementwise graph operations (tens of thousands of tiny nodes per token), and
-  the FP32 router product falls back to the CPU. A public fix (one commit on a community fork, reported
-  12.1 to 44.5 tok/s on an RTX 3080) fuses the rounds into one operation; it is not built or measured here.
+  shared weights (32 stored layers, 56 executions), text and images in, 512K context. Stock llama.cpp does not
+  load it; it needs OpenSenseNova/llama.cpp at commit 24ea7bb7.
+- In that engine on the RTX 4060 Ti, Q5_K_M (6.7 GB), 40 questions: 37/40 at 2.5 tok/s, with the card mostly
+  idle and the CPU saturated. Cause, read in `src/models/sensenova-loop.cpp`: each route builds 20 Sinkhorn
+  rounds from elementwise graph operations (tens of thousands of tiny nodes per token), and the FP32 router
+  product falls back to the CPU.
+- With the community fix (one commit on yudhanjaya/llama.cpp, branch `sensenova-mhc-fused`, read in full before
+  building: a fused `GGML_OP_MHC_SINKHORN2` with CPU and CUDA kernels, and a rule that keeps the FP32 router on
+  the card): 37/40 at 22.5 tok/s, 0.28 s to first token, all 40 answers identical to the unfused run, 6.7 GB
+  of the card. The author reports 12.1 to 44.5 tok/s on an RTX 3080.
+- Against the 35B agent model on the same card: 22.5 tok/s in 6.7 GB against 56 tok/s in 12.9 GB, both 37/40
+  on this easy set. Its use here is the small footprint beside other GPU work, the long context and image
+  input, not speed.
 
 ## 3. Other engines, for a user choosing one
 

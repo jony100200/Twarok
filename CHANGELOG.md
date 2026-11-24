@@ -13,6 +13,12 @@ Twarok remains in **private development**. This is a concise record of verified 
 - Measured on Linux (RTX 4060 Ti 16 GB, 46 GB RAM, Qwen3.8-Flash-Next UD-IQ4_XS, 93.7 GB, 8 GB GPU expert cache, no RAM tier), 40 short questions with one checkable answer each: exact 39/40 at 1.97 tok/s overall; top-2/16 39/40 at 3.47 tok/s (38 of 40 answers identical to exact); top-4/32 39/40 at 4.86 tok/s (39 identical); top-6/32 39/40 at 3.67 tok/s. On three repeated warm prompts the same settings gave 2.5–4.5 tok/s exact and 6–16 tok/s with cache-aware routing. Every arm with a host RAM tier (8, 12 or 26 GB, pinned or not) was slower than the same arm without it on this machine.
 - Verified: 195 Rust unit tests pass (`cargo test --lib`), including new tests for the device counter, the cache curve (hand-worked LRU and best-possible cases) and the speed setting. Not measured: quality on long or hard tasks under cache-aware routing; any machine other than this one.
 
+### SenseNova-Loop-9B measured, with and without the fused routing fix (24 November)
+
+- SenseNova-Loop-9B Q5_K_M (official release, 6.7 GB) on the RTX 4060 Ti 16 GB in OpenSenseNova/llama.cpp at 24ea7bb7, 40 questions: 37/40 at 2.5 tok/s, 1.46 s to first token. With the community fused-Sinkhorn fix (yudhanjaya/llama.cpp `sensenova-mhc-fused`, reviewed line by line before building): 37/40 at 22.5 tok/s, 0.28 s, every answer identical. Keeping the router on the card as well: 22.8 tok/s, 39 of 40 answers identical.
+- Twarok cannot plan this model yet: neither the pinned engine nor stock llama.cpp knows the `sensenova_loop` architecture. A port of the three commits onto a KS_llama.cpp branch (`ks/sensenova-loop`) applies with six hand-placed hunks and is being built; it is not pinned or measured.
+- The dropped item: the faster NTFS driver for the model drive. The in-kernel driver rejected 13 file records on that volume on 23 November; the owner chose to leave the drive as it is.
+
 ### Native engine pin `51e461a04` (24 November)
 
 - Engine source moved to KS_llama.cpp `51e461a04`, which adds the two switches used in the trials below: `--moe-heat-file` seeding the GPU expert cache without a Tier-2 RAM arena, and `LLAMA_MOE_KEEP_FILE` for pruning trials. Neither is used by Twarok's default plans. Source import only; the build that produced the measurements is the same commit built on the Linux box.
