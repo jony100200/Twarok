@@ -97,8 +97,10 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
   experts (DraftExpert, arXiv 2607.24434). SpecMoE (arXiv 2604.10152) drafts with experts already resident and
   needs no training; its numbers are on other models and batch sizes.
 - No source measures agent traffic (shared system prompt, two slots, tool-call JSON) together with an expert
-  cache. Candidates to measure here, cheapest first: per-slot prompt reuse, two slots against one, eviction
-  policy, seeding the cache from a profile of real prompts.
+  cache. Measured here on the 35B agent service: a shared 2,900-token system prompt costs 12.3 s once and
+  0.30 s per request afterwards, but 6.1 s every time if its first line changes; two clients give 90 tok/s in
+  total against 63 for one, with a 99.6% cache hit rate. Still to measure: eviction policy, seeding the cache
+  from a profile of real prompts, tool-call JSON with a grammar.
 - Not worth porting on current evidence: ik_llama.cpp's merged expert tensors (+10% prompt speed on one model,
   no NVIDIA decode gain shown) and whole-layer pinning (PR #30112 cost 27% prompt speed).
 

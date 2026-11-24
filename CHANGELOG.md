@@ -13,6 +13,13 @@ Twarok remains in **private development**. This is a concise record of verified 
 - Measured on Linux (RTX 4060 Ti 16 GB, 46 GB RAM, Qwen3.8-Flash-Next UD-IQ4_XS, 93.7 GB, 8 GB GPU expert cache, no RAM tier), 40 short questions with one checkable answer each: exact 39/40 at 1.97 tok/s overall; top-2/16 39/40 at 3.47 tok/s (38 of 40 answers identical to exact); top-4/32 39/40 at 4.86 tok/s (39 identical); top-6/32 39/40 at 3.67 tok/s. On three repeated warm prompts the same settings gave 2.5–4.5 tok/s exact and 6–16 tok/s with cache-aware routing. Every arm with a host RAM tier (8, 12 or 26 GB, pinned or not) was slower than the same arm without it on this machine.
 - Verified: 195 Rust unit tests pass (`cargo test --lib`), including new tests for the device counter, the cache curve (hand-worked LRU and best-possible cases) and the speed setting. Not measured: quality on long or hard tasks under cache-aware routing; any machine other than this one.
 
+### Agent traffic on a model with an expert cache: measured (24 November)
+
+- Live agent service (Ornith-1.5-35B-A3B IQ4_XS, all expert layers in RAM, 10 GB GPU expert cache, 16k context, 2 slots, RTX 4060 Ti 16 GB). A 2,900-token system prompt followed by short questions: the first request waited 12.3 s for its first token; the next eight with the same system prompt waited 0.30 s on average (2,874 prompt tokens taken from the slot's cache, 33 evaluated). With a different first line in each system prompt, so the prefix could not be reused, each request waited 6.1 s.
+- One client against two, both slots warmed, eight answers of about 90 tokens, run twice: one client 63.3 and 63.2 tok/s in total; two clients 90.3 and 89.8 tok/s in total (1.43 times), first token 0.22 s against 0.27 s. The expert cache hit rate over the session was 99.6% while generating, so two slots did not push each other's experts out on this model.
+- Consequences for callers: keep anything that changes per request (time, session id, task) after the fixed part of the prompt, and send two requests at once when there is work for two. No Twarok code changed for this; it is recorded so the numbers can be quoted and rechecked.
+- Not measured: more than two slots, long contexts near the 16k limit, or models that page from disk, where a second slot may compete for the expert cache.
+
 ### Gateway `/health`, mapped loading for the cache-first plan (24 November)
 
 - The gateway now answers `/health` (200 only when the engine behind it answers), as clients written for llama.cpp-style servers expect; it returned 404 before. `/twarok/v1/ready` is unchanged.
