@@ -259,19 +259,18 @@ pub async fn probe_hardware_and_fit(
             m.iter().any(|(k, v)| k.ends_with(".nextn_predict_layers") && v.as_u64().unwrap_or(0) > 0)
         });
 
-    let mut rec_args = vec!["--spec-adaptive".to_string()];
-    if has_nextn {
-        rec_args.push("--spec-type".into());
-        rec_args.push("draft-mtp,ngram-mod".into());
-    } else {
-        rec_args.push("--spec-type".into());
-        rec_args.push("ngram-mod,ngram-cache".into());
-    }
-    if fit.estimated_ssd_miss_mb_per_token > 50.0 {
+    let disk_paged = fit.estimated_ssd_miss_mb_per_token > 50.0;
+    let mut rec_args = vec![
+        "--spec-adaptive".to_string(),
+        "--spec-type".to_string(),
+        crate::serving::auto_spec_type(has_nextn, disk_paged).to_string(),
+    ];
+    if disk_paged {
+        let (j, m) = crate::serving::SpeedMode::Balanced.cache_route().unwrap_or((4, 32));
         rec_args.push("--moe-cache-route-j".into());
-        rec_args.push("2".into());
+        rec_args.push(j.to_string());
         rec_args.push("--moe-cache-route-m".into());
-        rec_args.push("16".into());
+        rec_args.push(m.to_string());
     }
 
     let report = json!({

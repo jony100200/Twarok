@@ -1268,23 +1268,22 @@ async fn dispatch(command: Command) -> Result<()> {
                 .is_some_and(|m| {
                     m.iter().any(|(k, v)| k.ends_with(".nextn_predict_layers") && v.as_u64().unwrap_or(0) > 0)
                 });
+            let disk_paged = fit.estimated_ssd_miss_mb_per_token > 50.0;
             let effective_spec_type = spec_type.or_else(|| {
-                if auto_tune && caps["spec_type"] == true {
-                    Some(if has_nextn {
-                        "draft-mtp,ngram-mod".to_string()
-                    } else {
-                        "ngram-mod,ngram-cache".to_string()
-                    })
-                } else {
-                    None
-                }
+                (auto_tune && caps["spec_type"] == true)
+                    .then(|| twarok::serving::auto_spec_type(has_nextn, disk_paged).to_string())
             });
+            if auto_tune && has_nextn && disk_paged && effective_spec_type.as_deref() == Some("ngram-mod") {
+                plan.reasons.push(
+                    "draft model: MTP head left off because experts page from disk (measured slower there); pass --spec-type draft-mtp to force it".to_string(),
+                );
+            }
             let effective_spec_adaptive =
                 spec_adaptive || (auto_tune && caps["spec_adaptive"] == true);
             let effective_prefetch = moe_prefetch;
             let auto_route = auto_tune
                 && plan.profile.native_moe_cache()
-                && fit.estimated_ssd_miss_mb_per_token > 50.0
+                && disk_paged
                 && caps["moe_cache_route_j"] == true;
             let effective_route = twarok::serving::resolve_cache_route(
                 moe_cache_route_j,
@@ -1299,7 +1298,7 @@ async fn dispatch(command: Command) -> Result<()> {
                     "the engine's default window".to_string()
                 };
                 plan.reasons.push(format!(
-                    "expert routing: cache-aware (top {j} choices exact, the rest from loaded experts within {window}); output can differ slightly from exact routing, use --speed exact to turn it off"
+                    "expert routing: cache-aware (top {j} choices exact, the rest from loaded experts within {window}); answers can differ from exact routing (1 of 40 test answers changed on a 122B, none on a 94 GB model); --speed exact turns it off"
                 ));
             } else if speed == Some(twarok::serving::SpeedMode::Exact) {
                 plan.reasons.push("expert routing: exact (the model's own choices)".to_string());

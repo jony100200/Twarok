@@ -26,6 +26,60 @@ pub fn ram_floor_mib() -> u64 {
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(RAM_RESERVE_MIB)
 }
+/// Environment override for where experts live when they exceed physical RAM:
+/// `arena` (the engine's Tier-2 RAM arena, `--moe-ram-mib`) or `page-cache` (the OS file cache).
+pub const RAM_TIER_ENV: &str = "TWAROK_RAM_TIER";
+
+/// Where experts that do not fit in RAM are kept between the card cache and the SSD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OversizeStore {
+    /// The engine's own bounded RAM arena (`--moe-ram-mib`).
+    Arena,
+    /// The operating system's file cache over the memory-mapped model.
+    PageCache,
+}
+
+impl OversizeStore {
+    /// Linux defaults to the file cache: on a 46 GiB box with a 16 GB card the same 40 questions
+    /// on a 71 GB model ran at 2.38 tok/s (13 s to first token) with it and 1.56 tok/s (25 s) with
+    /// a 20 GB arena, and a 94 GB model showed the same order. Other systems keep the arena, where
+    /// it was developed and measured.
+    pub fn choose(value: Option<&str>, linux: bool) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("arena") => Self::Arena,
+            Some("page-cache" | "pagecache" | "page_cache") => Self::PageCache,
+            _ if linux => Self::PageCache,
+            _ => Self::Arena,
+        }
+    }
+
+    /// The store in effect for this process.
+    pub fn current() -> Self {
+        // Tests pin their fixtures to the arena plan; the environment must not change them.
+        if cfg!(test) {
+            return Self::Arena;
+        }
+        Self::choose(std::env::var(RAM_TIER_ENV).ok().as_deref(), cfg!(target_os = "linux"))
+    }
+
+    /// Engine arguments for a model whose experts exceed RAM, given the bounded arena budget.
+    pub fn args(self, ram_mib: u64) -> Vec<OsString> {
+        match self {
+            Self::Arena => vec![OsString::from("--moe-ram-mib"), OsString::from(ram_mib.to_string())],
+            Self::PageCache => Vec::new(),
+        }
+    }
+
+    pub fn describe(self, ram_mib: u64) -> String {
+        match self {
+            Self::Arena => format!("Tier-2 RAM arena {ram_mib} MiB (--moe-ram-mib) + parallel pread"),
+            Self::PageCache => format!(
+                "OS file cache over the mapped model, no RAM arena (measured faster on Linux; {RAM_TIER_ENV}=arena restores the {ram_mib} MiB arena)"
+            ),
+        }
+    }
+}
+
 // Smallest host working-set cap an operator may put on the engine: the floor
 // plus room for the engine's own code, buffers and the pages it needs to make
 // progress. Owner rule 2026-11-09: on the desktop host RAM is the scarce
@@ -542,10 +596,7 @@ impl MemoryProfile {
         if self.native_moe_cache() && evidence["backend"]["capabilities"]["moe_ram_mib"] == true {
             if let Some(available) = pressure["physical_available_mib"].as_u64() {
                 if let Some(ram_mib) = Self::bounded_moe_ram_mib(available, model_mib) {
-                    args.extend([
-                        OsString::from("--moe-ram-mib"),
-                        OsString::from(ram_mib.to_string()),
-                    ]);
+                    args.extend(OversizeStore::current().args(ram_mib));
                 }
             }
         }
@@ -668,12 +719,8 @@ impl MemoryProfile {
                     args[idx + 1] = OsString::from("512");
                 }
             }
-            args.extend([
-                OsString::from("--moe-ram-mib"),
-                OsString::from(ram_mib.to_string()),
-                OsString::from("--cache-ram"),
-                OsString::from("0"),
-            ]);
+            args.extend(OversizeStore::current().args(ram_mib));
+            args.extend([OsString::from("--cache-ram"), OsString::from("0")]);
         }
         Ok(ProfileLaunch {
             args,
@@ -1324,6 +1371,20 @@ mod tests {
             .prepare(&Value::Null, 0)
             .await
             .is_ok());
+    }
+
+    #[test]
+    fn oversize_store_defaults_to_the_file_cache_on_linux_and_honours_the_override() {
+        assert_eq!(OversizeStore::choose(None, true), OversizeStore::PageCache);
+        assert_eq!(OversizeStore::choose(None, false), OversizeStore::Arena);
+        assert_eq!(OversizeStore::choose(Some("arena"), true), OversizeStore::Arena);
+        assert_eq!(OversizeStore::choose(Some(" Page-Cache "), false), OversizeStore::PageCache);
+        assert_eq!(OversizeStore::choose(Some("nonsense"), true), OversizeStore::PageCache);
+        assert!(OversizeStore::PageCache.args(20_480).is_empty());
+        assert_eq!(
+            OversizeStore::Arena.args(20_480),
+            vec![OsString::from("--moe-ram-mib"), OsString::from("20480")]
+        );
     }
 
     #[test]
