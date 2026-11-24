@@ -85,6 +85,56 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
 - **Tail skip.** Edge0 skips a missed expert that every token in the window ranks seventh or lower; its authors
   report KL 0.003 to 0.006. It changes output.
 
+## 2b. Research sweeps of 24 November 2026 (sources read, not yet tested here unless marked)
+
+### Models near the card's size
+
+- Upstream llama.cpp already has what matters most: the expert cache (PR #29887, 2026-10-07), a ClassLRU
+  eviction policy reported at +7% decode (PR #31233, 2026-11-06), CUDA graphs for MoE that help only with many
+  parallel sequences (PR #26802: 1.13x at 16 sequences, nothing at batch 1), and a mat-vec kernel for batches
+  of 2 to 8 (PR #20905: 1.2 to 1.8x on Q4_0 and MXFP4, not measured on IQ4_XS or Q6_K).
+- Why drafting is slower with an expert cache: verifying a block of drafted tokens needs the union of their
+  experts (DraftExpert, arXiv 2607.24434). SpecMoE (arXiv 2604.10152) drafts with experts already resident and
+  needs no training; its numbers are on other models and batch sizes.
+- No source measures agent traffic (shared system prompt, two slots, tool-call JSON) together with an expert
+  cache. Candidates to measure here, cheapest first: per-slot prompt reuse, two slots against one, eviction
+  policy, seeding the cache from a profile of real prompts.
+- Not worth porting on current evidence: ik_llama.cpp's merged expert tensors (+10% prompt speed on one model,
+  no NVIDIA decode gain shown) and whole-layer pinning (PR #30112 cost 27% prompt speed).
+
+### Models larger than memory
+
+- Measured here: the model drive, a Lexar NM610 Pro NVMe formatted NTFS and mounted with ntfs-3g, reads cold
+  data at 325 MB/s sequentially and 613 / 442 / 338 MB/s for random 4 MB reads on 1 / 4 / 16 threads; cached
+  data reads at 4.6 GB/s. More threads are slower because ntfs-3g serves reads from one process, so parallel
+  reads cannot help on this mount. The in-kernel ntfs3 driver rejected 13 file records on this volume and
+  marked it dirty; it needs a Windows disk check first.
+- The 1.1 GB/s at which missed experts reach the card is far below PCIe 3.0 x8 (about 7.9 GB/s in theory), so
+  the loss is in the mount, page faults and the pageable copy, not the link.
+- Shrinking the expert pool has the highest ceiling. REAP (arXiv 2510.13999, ICLR 2026) pruned half the
+  experts of two very large MoE models for at most 2% accuracy loss on code, by its authors' measurement. Half
+  of a 59.5 GB pool fits in 46 GB of RAM, the condition under which Edge0 ran at 24 tok/s here.
+- Prediction of the next layer's experts is 90 to 97% accurate on models with 8 to 128 experts; nothing was
+  found for 512 experts with 10 active. Prefetch-Steered Routing (arXiv 2610.34721) reports 2.2 to 2.3x over
+  exact routing with LRU on a small MoE with benchmark changes within half a point.
+- Cache policy: admission control or lookahead gives modest gains elsewhere (arXiv 2611.15842: 2.1x fewer
+  copies than LRU with Belady lookahead on a small MoE), consistent with the 72% to 80% ceiling replayed here.
+- GPUDirect Storage is not supported on GeForce cards; compressing already-quantized experts gains nothing.
+- Two machines on 1 GbE: no MoE measurement exists. Dense models lose 13 to 15% over RPC. A layer split adds
+  cache and page cache on the second machine; serving experts across the link cannot work at 100 to 300 MB of
+  misses per token.
+
+### A looped model: SenseNova-Loop-9B (measured here)
+
+- Official release of 2026-11-17, Apache-2.0, architecture `sensenova_loop`: layers 4 to 27 run twice with
+  shared weights. Neither stock llama.cpp nor the KS engine loads it; it needs OpenSenseNova/llama.cpp at
+  commit 24ea7bb7.
+- In that engine on the RTX 4060 Ti: Q5_K_M 37/40 on the 40 questions, Q4_K_M 36/40, decode 1.4 to 5.6 tok/s
+  with the card mostly idle and the CPU saturated. Cause, read in `src/models/sensenova-loop.cpp`: each route
+  builds 20 Sinkhorn rounds from elementwise graph operations (tens of thousands of tiny nodes per token), and
+  the FP32 router product falls back to the CPU. A public fix (one commit on a community fork, reported
+  12.1 to 44.5 tok/s on an RTX 3080) fuses the rounds into one operation; it is not built or measured here.
+
 ## 3. Other engines, for a user choosing one
 
 - Strata, Edge0, Avalon and Basalt need their own model packs or one specific model; Edge0's weights restrict
