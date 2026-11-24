@@ -13,6 +13,13 @@ Twarok remains in **private development**. This is a concise record of verified 
 - Measured on Linux (RTX 4060 Ti 16 GB, 46 GB RAM, Qwen3.8-Flash-Next UD-IQ4_XS, 93.7 GB, 8 GB GPU expert cache, no RAM tier), 40 short questions with one checkable answer each: exact 39/40 at 1.97 tok/s overall; top-2/16 39/40 at 3.47 tok/s (38 of 40 answers identical to exact); top-4/32 39/40 at 4.86 tok/s (39 identical); top-6/32 39/40 at 3.67 tok/s. On three repeated warm prompts the same settings gave 2.5–4.5 tok/s exact and 6–16 tok/s with cache-aware routing. Every arm with a host RAM tier (8, 12 or 26 GB, pinned or not) was slower than the same arm without it on this machine.
 - Verified: 195 Rust unit tests pass (`cargo test --lib`), including new tests for the device counter, the cache curve (hand-worked LRU and best-possible cases) and the speed setting. Not measured: quality on long or hard tasks under cache-aware routing; any machine other than this one.
 
+### Gateway `/health`, mapped loading for the cache-first plan (24 November)
+
+- The gateway now answers `/health` (200 only when the engine behind it answers), as clients written for llama.cpp-style servers expect; it returned 404 before. `/twarok/v1/ready` is unchanged.
+- On Linux, when the plan keeps every expert layer in host RAM and they fit there, the model is memory-mapped instead of loaded with direct I/O. Measured through `twarok run` on the 19.7 GB model with the file cached: ready in 30 s against 58 to 140 s, same decode speed.
+- `docs/RESEARCH.md` now states that the GPU expert cache itself is upstream llama.cpp (PR #29887); Twarok's part is choosing the layout and cache size.
+- Verified: 199 unit tests pass; `/health` returned 200 and three prompts ran end to end. Not measured: mapped loading with a cold file cache, or on Windows (unchanged there).
+
 ### Prompt reading on disk-paged models: clean measurements (24 November)
 
 - Ornith-1.5-122B IQ4_XS (71 GB), 5.5 GB GPU expert cache, routing top-4/32, same 40 questions, nothing else running, engine build with stage timers (`LLAMA_MOE_TIMING=1`). Baseline: 39/40, 2.08 tok/s, 16.9 s to first token, 157 GB read from the NVMe. Routing prompt batches of up to 32 tokens as well (`LLAMA_MOE_ROUTE_BATCH=32`, tokens of a batch also share experts with each other): 40/40, 2.16 tok/s, 10.1 s to first token, 106 GB. Half the misses computed on the CPU (`--moe-cache-cpu-share 0.5`): 38/40, 1.31 tok/s, 13.8 s.

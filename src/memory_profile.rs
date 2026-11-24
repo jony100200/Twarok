@@ -784,6 +784,16 @@ impl MemoryProfile {
             );
         }
         let mut args = self.launch_args_with_plan(None, Some(plan));
+        // Every expert layer in host RAM and the experts fit there: map the file instead of copying
+        // it into private memory. Measured on Linux with the 19.7 GB model: a mapped load took 3 to
+        // 7 s with the file cached, the direct-I/O load 58 to 140 s, at the same decode speed.
+        if cfg!(target_os = "linux") && tier2_ram_mib.is_none() && plan.cpu_expert_layers == expert_layers {
+            for idx in 0..args.len().saturating_sub(1) {
+                if args[idx] == "--load-mode" {
+                    args[idx + 1] = OsString::from("mmap");
+                }
+            }
+        }
         if let Some(ram_mib) = tier2_ram_mib {
             // Tier-2 bounded RAM + Tier-3 parallel pread: keep virtual mmap instead of dio malloc,
             // cap ubatch-size to 512 to bound CUDA copy staging, and pass --moe-ram-mib.
