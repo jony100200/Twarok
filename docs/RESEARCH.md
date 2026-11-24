@@ -4,29 +4,31 @@ Last updated 24 November 2026. Written for someone deciding what to build next i
 
 Every outside number here is the authors' own unless it says "measured here". Measured-here numbers come from
 one machine: RTX 4060 Ti 16 GB, 46 GB RAM, Intel i5-6600K (4 cores), models on an NVMe mounted through ntfs-3g.
-Speeds are decode tokens per second over 40 short questions with one checkable answer each, not three repeated
+A model download ran during some 24 November runs and slowed CPU-bound settings up to five times; figures
+here are from quiet-machine runs unless marked. Speeds are decode tokens per second over 40 short questions with one checkable answer each, not three repeated
 prompts, which read 2 to 4 times faster.
 
 ## 1. Where Twarok stands, by model size
 
 | Model against the machine | Example | Measured here | What decides the speed |
 |---|---|---|---|
-| A little larger than the card, experts fit in RAM | Ornith 1.5 35B-A3B IQ4_XS, 19.7 GB | 50 to 60 tok/s, 0.25 s to first token | Size of the GPU expert cache |
+| A little larger than the card, experts fit in RAM | Ornith 1.5 35B-A3B IQ4_XS, 19.7 GB | 56 to 62 tok/s, 0.24 s to first token | Size of the GPU expert cache |
 | Larger than card plus RAM | Ornith 1.5 122B IQ4_XS, 71 GB | 1.25 exact, 2.38 with cache-aware routing | Disk reads for cold experts |
 | Larger than card plus RAM, many small experts | Qwen3.8-Flash-Next IQ4_XS, 94 GB | 1.97 exact, 4.86 with routing | Disk reads and cache hit rate |
 | For comparison: Edge0 120B in its own engine and format | 86 GB on disk, 28 GB of experts | 24 tok/s (our earlier run) | Whole expert pool fits in RAM |
 
 The first row is where Twarok has a measured advantage over a stock llama.cpp launch on the same hardware and
-the same file: 5.2 tok/s with automatic fit against 54.2 with all expert layers in RAM and a 10 GB expert cache.
-`twarok run --auto-tune` chooses that layout by itself on a CUDA card (60.9 tok/s through Twarok on the same questions).
+the same file: 30.9 tok/s with automatic fit against 56.2 with all expert layers in RAM and a 10 GB expert cache
+(1.8 times, and 2 GB less of the card).
+`twarok run --auto-tune` chooses that layout by itself on a CUDA card (about 61 tok/s through Twarok on the same questions).
 
 ## 2. Ideas from the literature, and their status here
 
 ### Adopted
 
 - **GPU expert cache in front of host-resident experts.** llama.cpp PR #29887 (merged 2026-10-07) serves batches
-  of 32 tokens or fewer from the cache. Measured here: the cache is the whole difference on the 35B (5.4 without,
-  45 to 60 with) and about 4 times on Flash-Next (0.85 to 3.4 on three prompts).
+  of 32 tokens or fewer from the cache. Measured here: the cache is the whole difference on the 35B (5.8 without,
+  45 to 62 with) and about 4 times on Flash-Next (0.85 to 3.4 on three prompts).
 - **Cache-aware routing.** Cache-Prior, arXiv 2412.00099 (TMLR 2025): keep the top J experts exact and fill the
   rest from experts already loaded, within the top M. The paper reports the miss rate halved for a perplexity
   rise of 0.1 to 2.9% on models with 8 to 64 experts. Measured here on disk-paged models: 1.9 times on the 122B
@@ -40,7 +42,7 @@ the same file: 5.2 tok/s with automatic fit against 54.2 with all expert layers 
 ### Tested here and not adopted
 
 - **Draft tokens from the model's MTP head.** Avalon reports 1.4 to 1.5 times; Edge0 documents 1.6 to 1.8 times
-  with a three-token verify window. Measured here it was slower every time: 35B 35.0 against 45.1 tok/s at 83%
+  with a three-token verify window. Measured here it was slower every time: 35B 34.9 against 44.5 tok/s at 83%
   acceptance; 122B 1.10 against 1.92 with routing and 0.64 against 1.25 exact. Auto-tune no longer selects it. Why it pays for Edge0 and not here is open; see section 4.
 - **Static n-gram drafting.** Cascade, arXiv 2506.20675, finds it ranges from +39% to -54% depending on workload.
   Measured here: no change on the 35B (44.8 against 45.1).
@@ -50,11 +52,12 @@ the same file: 5.2 tok/s with automatic fit against 54.2 with all expert layers 
 - **Page-locked RAM for uploads.** No gain on Flash-Next. The engine also reported pageable memory as pinned
   when the driver refused the allocation; that report is fixed in the engine.
 - **Computing missed experts on the CPU instead of uploading them.** Fiddler, arXiv 2402.07033, and Edge0 both
-  do this. Measured here on the 122B with half the misses on the CPU: 0.78 against 2.38 tok/s. Four 2015 cores
-  and 5 MB experts are the wrong side of that trade.
+  do this. One run on the 122B with half the misses on the CPU gave 0.78 against 2.38 tok/s, but a download
+  was using CPU during it; to be repeated before this is called a result.
 - **Cache-aware routing for prompt batches** (our own extension: tokens in one batch also share experts with
   each other). Prompt misses on the 122B fell from 125,381 to 67,104, the wait for the first token only from
-  13.0 to 12.3 s, and decode fell to 1.67. Left behind a switch, off.
+  13.0 to 12.3 s, and decode fell to 1.67. Left behind a switch, off. Also measured during the
+  download; to be repeated.
 - **Small prompt batches** (`-b 8 -ub 8`): first token 13.0 to 11.0 s and 30% less disk traffic on the 122B,
   decode 1.96 against 2.38. One run; not a default.
 

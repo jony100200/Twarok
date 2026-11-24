@@ -76,7 +76,7 @@ impl SpeedMode {
 /// Speculative-decoding types auto-tune picks when the user gave none.
 ///
 /// The MTP draft head is never picked automatically. It was slower in every measurement on a
-/// 16 GB card: 35.0 tok/s against 45.1 on a 19.7 GB model at 83% acceptance, and 1.10 against 1.92
+/// 16 GB card: 34.9 tok/s against 44.5 on a 19.7 GB model at 83% acceptance, and 1.10 against 1.92
 /// (0.64 against 1.25 with exact routing) on a 71 GB model paged from disk. Its extra context also
 /// takes VRAM the expert cache would use. `--spec-type draft-mtp` still turns it on.
 pub fn auto_spec_type(has_mtp_head: bool) -> &'static str {
