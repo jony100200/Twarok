@@ -60,12 +60,13 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
 - **Small prompt batches** (`-b 8 -ub 8`): first token 13.0 to 11.0 s and 30% less disk traffic on the 122B,
   decode 1.96 against 2.38. One run; not a default.
 
-### Works, not yet a default
+### Works, on by default with cache-aware routing
 
 - **Cache-aware routing for prompt batches** (our own extension of Cache-Prior: batches of up to 32 tokens are
   routed too, and tokens in one batch share experts with each other). Measured here on the 122B: first token
-  16.9 to 10.1 s, decode unchanged (2.08 and 2.16), 39/40 and 40/40 right, disk traffic 157 to 106 GB. Off by
-  default (`LLAMA_MOE_ROUTE_BATCH=32`) until it is checked on a second model and on harder prompts.
+  16.9 to 10.1 s, decode unchanged (2.08 and 2.16), 39/40 and 40/40 right, disk traffic 157 to 106 GB. Also 6.6 to 4.7 s on the
+  54 GB quant of the same model. Twarok sets `LLAMA_MOE_ROUTE_BATCH=32` whenever cache-aware routing is on; it
+  is not yet checked on a second model family or on harder prompts.
 
 ### Not yet tried
 

@@ -45,7 +45,8 @@ pub async fn managed(
     command
         .args(backend.arguments_for_profile(memory_profile)?)
         .args(&profile.args)
-        .args(&serving.args);
+        .args(&serving.args)
+        .envs(serving.env.iter().map(|(key, value)| (*key, value.as_str())));
     drop(reservation);
     let mut child = command
         .spawn()
