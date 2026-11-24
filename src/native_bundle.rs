@@ -414,7 +414,7 @@ pub(crate) mod tests {
             });
         let report = generate_full_fixture(&folder);
         assert_eq!(report["status"], "validated_dry_run");
-        assert_eq!(report["imported_file_count"], 3744);
+        assert_eq!(report["imported_file_count"], 3750);
         if chosen.is_none() {
             fs::remove_dir_all(folder).unwrap();
         }
@@ -493,7 +493,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let report = verify(root, folder).unwrap();
-        assert_eq!(report["imported_file_count"], 3744);
+        assert_eq!(report["imported_file_count"], 3750);
         assert_eq!(report["status"], "validated_dry_run");
         assert_eq!(report["content_manifest_sha256"], expected_digest);
         assert_eq!(report["imported_bytes"], sum);
@@ -522,7 +522,7 @@ pub(crate) mod tests {
             "privacy_redactions":lock.overrides,
             "files":records,
         });
-        assert_eq!(validate_manifest(&lock, &valid).unwrap().len(), 3744);
+        assert_eq!(validate_manifest(&lock, &valid).unwrap().len(), 3750);
         let mut wrong_sha = valid.clone();
         wrong_sha["files"][0][2] = json!("0000000000000000000000000000000000000000");
         assert!(validate_manifest(&lock, &wrong_sha).is_err());

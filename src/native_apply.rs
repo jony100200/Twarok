@@ -492,7 +492,7 @@ mod tests {
         assert!(!repo.join("engine/native/old.cpp").exists());
         let verified = native_integrity::snapshot_report(&repo).unwrap();
         assert_eq!(verified["source_complete"], true);
-        assert_eq!(verified["imported_file_count"], 3744);
+        assert_eq!(verified["imported_file_count"], 3750);
         assert_eq!(verified["source_digest_verified"], true);
         assert!(!Lock::active_or_unrecognised(&repo.join("engine")).unwrap());
         assert!(!fs::read_dir(repo.join("engine")).unwrap().any(|e| {
