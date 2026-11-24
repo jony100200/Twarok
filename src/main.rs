@@ -315,8 +315,12 @@ enum Command {
     /// Choose the most used experts of each layer from a routing trace, for a pruning trial.
     /// Writes a keep list the engine applies at routing time (LLAMA_MOE_KEEP_FILE); no model file changes.
     ExpertKeep {
-        #[arg(long, value_name = "TRACE")]
-        trace: PathBuf,
+        /// Engine routing trace (LLAMA_MOE_TRACE): rank experts by how often, or how early, they are chosen.
+        #[arg(long, value_name = "TRACE", required_unless_present = "saliency", conflicts_with = "saliency")]
+        trace: Option<PathBuf>,
+        /// Output of the engine's llama-moe-saliency tool: rank experts by router-weighted output norm.
+        #[arg(long, value_name = "FILE")]
+        saliency: Option<PathBuf>,
         /// Routed expert count per layer for this model.
         #[arg(long)]
         experts: usize,
@@ -1046,6 +1050,7 @@ async fn dispatch(command: Command) -> Result<()> {
         }
         Command::ExpertKeep {
             trace,
+            saliency,
             experts,
             expert_used,
             keep_fraction,
@@ -1053,17 +1058,18 @@ async fn dispatch(command: Command) -> Result<()> {
             weigh_by_rank,
             out,
         } => {
-            let report = twarok::expert_keep::run(
-                &trace,
-                &out,
-                &twarok::expert_keep::Options {
-                    expert_count: experts,
-                    expert_used,
-                    keep_fraction,
-                    expert_bytes,
-                    weigh_by_rank,
-                },
-            )?;
+            let options = twarok::expert_keep::Options {
+                expert_count: experts,
+                expert_used,
+                keep_fraction,
+                expert_bytes,
+                weigh_by_rank,
+            };
+            let report = match (trace, saliency) {
+                (_, Some(file)) => twarok::expert_keep::run_saliency(&file, &out, &options)?,
+                (Some(file), None) => twarok::expert_keep::run(&file, &out, &options)?,
+                (None, None) => anyhow::bail!("give --trace or --saliency"),
+            };
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Bench {

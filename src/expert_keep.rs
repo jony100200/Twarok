@@ -136,6 +136,86 @@ pub fn plan<R: BufRead>(reader: R, options: &Options) -> Result<(Value, String)>
     Ok((report, text))
 }
 
+/// Keep list from a saliency file written by the engine's `llama-moe-saliency` tool: one line per expert,
+/// `layer expert sum uses`, where `sum` adds up the norm of the expert's router-weighted output over the
+/// calibration tokens that used it (the quantity REAP, arXiv 2510.13999, ranks by). Experts are ranked by
+/// that sum; an expert absent from the file scores 0.
+pub fn plan_from_saliency<R: BufRead>(reader: R, options: &Options) -> Result<(Value, String)> {
+    ensure!(options.expert_count > 0 && options.expert_used > 0, "expert counts must be positive");
+    ensure!(options.expert_used <= options.expert_count, "experts per token exceed the expert count");
+    ensure!(
+        options.keep_fraction > 0.0 && options.keep_fraction <= 1.0,
+        "keep fraction must be above 0 and at most 1"
+    );
+    let mut scores = BTreeMap::<u64, Vec<(f64, u64)>>::new();
+    for (index, line) in reader.lines().enumerate() {
+        let line = line?;
+        let number = index + 1;
+        ensure!(line.len() <= MAX_LINE, "line {number}: too long");
+        let words: Vec<&str> = line.split_ascii_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        ensure!(words.len() == 4, "line {number}: expected `layer expert sum uses`");
+        let layer = words[0].parse::<u64>().with_context(|| format!("line {number}: invalid layer"))?;
+        let expert = words[1].parse::<usize>().with_context(|| format!("line {number}: invalid expert"))?;
+        let sum = words[2].parse::<f64>().with_context(|| format!("line {number}: invalid sum"))?;
+        let uses = words[3].parse::<u64>().with_context(|| format!("line {number}: invalid use count"))?;
+        ensure!(expert < options.expert_count, "line {number}: expert {expert} is not below {}", options.expert_count);
+        ensure!(sum.is_finite() && sum >= 0.0, "line {number}: sum must be finite and not negative");
+        scores.entry(layer).or_insert_with(|| vec![(0.0, 0); options.expert_count])[expert] = (sum, uses);
+    }
+    ensure!(!scores.is_empty(), "no usable saliency lines");
+    let keep = ((options.expert_count as f64 * options.keep_fraction).ceil() as usize)
+        .clamp(options.expert_used, options.expert_count);
+    let mut text = String::new();
+    let (mut all, mut kept_sum, mut uses_all, mut uses_kept, mut worst) = (0.0f64, 0.0f64, 0u64, 0u64, 1.0f64);
+    for (layer, row) in &scores {
+        let mut order: Vec<usize> = (0..row.len()).collect();
+        order.sort_by(|&a, &b| row[b].0.total_cmp(&row[a].0).then(a.cmp(&b)));
+        order.truncate(keep);
+        order.sort_unstable();
+        let total: f64 = row.iter().map(|c| c.0).sum();
+        let covered: f64 = order.iter().map(|&e| row[e].0).sum();
+        worst = worst.min(if total > 0.0 { covered / total } else { 1.0 });
+        all += total;
+        kept_sum += covered;
+        uses_all += row.iter().map(|c| c.1).sum::<u64>();
+        uses_kept += order.iter().map(|&e| row[e].1).sum::<u64>();
+        text.push_str(&layer.to_string());
+        for e in &order {
+            text.push(' ');
+            text.push_str(&e.to_string());
+        }
+        text.push('\n');
+    }
+    let n_layers = scores.len() as u64;
+    let report = json!({
+        "schema": "twarok.expert_keep.v1",
+        "ranked_by": "saliency",
+        "layers": n_layers,
+        "experts_per_layer": options.expert_count,
+        "kept_per_layer": keep,
+        "share_of_saliency_kept": if all > 0.0 { kept_sum / all } else { 1.0 },
+        "lowest_layer_share_kept": worst,
+        "calibration_uses": uses_all,
+        "share_of_calibration_uses_kept": if uses_all == 0 { 1.0 } else { uses_kept as f64 / uses_all as f64 },
+        "kept_expert_bytes": options.expert_bytes.map(|b| b * keep as u64 * n_layers),
+        "all_expert_bytes": options.expert_bytes.map(|b| b * options.expert_count as u64 * n_layers),
+        "note": "Shares are measured on the calibration prompts, which overstates coverage on other prompts. Score the trial on prompts that are not in the calibration set.",
+    });
+    Ok((report, text))
+}
+
+pub fn run_saliency(saliency: &Path, out: &Path, options: &Options) -> Result<Value> {
+    let meta = std::fs::metadata(saliency).context("saliency file missing")?;
+    ensure!(meta.is_file() && meta.len() <= MAX_FILE, "saliency file is not a file of at most 1 GiB");
+    let (mut report, text) = plan_from_saliency(BufReader::new(File::open(saliency)?), options)?;
+    File::create(out).context("cannot write the keep list")?.write_all(text.as_bytes())?;
+    report["keep_file"] = json!(out.display().to_string());
+    Ok(report)
+}
+
 pub fn run(trace: &Path, out: &Path, options: &Options) -> Result<Value> {
     let meta = std::fs::metadata(trace).context("routing trace missing")?;
     ensure!(meta.is_file() && meta.len() <= MAX_FILE, "routing trace is not a file of at most 1 GiB");
@@ -194,6 +274,20 @@ mod tests {
         assert_eq!(report["kept_per_layer"], 2); // 10% of 8 would be 1, but a token needs 2
         assert_eq!(text, "0 0 5\n"); // layer 0 keeps 5 (3 uses) and 0 (2 uses, wins the tie with 1 by lower id)
         assert_eq!(report["share_of_trace_uses_kept"], 5.0 / 8.0);
+    }
+
+    #[test]
+    fn saliency_ranking_keeps_the_strongest_experts_not_the_most_frequent() {
+        // expert 2 is used often but contributes little; expert 7 is used once and contributes most
+        let file = "0 2 1.5 30\n0 7 9.0 1\n0 4 4.0 5\n\n1 0 2.0 3\n";
+        let (report, text) = plan_from_saliency(Cursor::new(file), &options(0.1)).unwrap(); // keeps 2 per layer
+        assert_eq!(text, "0 4 7\n1 0 1\n"); // layer 1 has one scored expert; the lowest unscored id fills the place
+        assert_eq!(report["ranked_by"], "saliency");
+        assert_eq!(report["share_of_saliency_kept"], (13.0 + 2.0) / (14.5 + 2.0));
+        assert_eq!(report["share_of_calibration_uses_kept"], (6.0 + 3.0) / 39.0);
+        assert!(plan_from_saliency(Cursor::new("0 9 1.0 1\n"), &options(0.5)).is_err()); // expert out of range
+        assert!(plan_from_saliency(Cursor::new("0 1 -1.0 1\n"), &options(0.5)).is_err());
+        assert!(plan_from_saliency(Cursor::new("0 1 1.0\n"), &options(0.5)).is_err());
     }
 
     #[test]
