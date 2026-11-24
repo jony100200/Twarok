@@ -13,6 +13,13 @@ Twarok remains in **private development**. This is a concise record of verified 
 - Measured on Linux (RTX 4060 Ti 16 GB, 46 GB RAM, Qwen3.8-Flash-Next UD-IQ4_XS, 93.7 GB, 8 GB GPU expert cache, no RAM tier), 40 short questions with one checkable answer each: exact 39/40 at 1.97 tok/s overall; top-2/16 39/40 at 3.47 tok/s (38 of 40 answers identical to exact); top-4/32 39/40 at 4.86 tok/s (39 identical); top-6/32 39/40 at 3.67 tok/s. On three repeated warm prompts the same settings gave 2.5–4.5 tok/s exact and 6–16 tok/s with cache-aware routing. Every arm with a host RAM tier (8, 12 or 26 GB, pinned or not) was slower than the same arm without it on this machine.
 - Verified: 195 Rust unit tests pass (`cargo test --lib`), including new tests for the device counter, the cache curve (hand-worked LRU and best-possible cases) and the speed setting. Not measured: quality on long or hard tasks under cache-aware routing; any machine other than this one.
 
+### Prompt reading on disk-paged models: clean measurements (24 November)
+
+- Ornith-1.5-122B IQ4_XS (71 GB), 5.5 GB GPU expert cache, routing top-4/32, same 40 questions, nothing else running, engine build with stage timers (`LLAMA_MOE_TIMING=1`). Baseline: 39/40, 2.08 tok/s, 16.9 s to first token, 157 GB read from the NVMe. Routing prompt batches of up to 32 tokens as well (`LLAMA_MOE_ROUTE_BATCH=32`, tokens of a batch also share experts with each other): 40/40, 2.16 tok/s, 10.1 s to first token, 106 GB. Half the misses computed on the CPU (`--moe-cache-cpu-share 0.5`): 38/40, 1.31 tok/s, 13.8 s.
+- Where prompt reading spends its time, from the timers: bringing missed experts to the card (page faults, disk reads and the copy) took 560 s over the baseline run and 203 s with prompt routing; waiting for the card and choosing slots took under 1 s in total. Prompt misses fell from 125,418 to 67,515.
+- The same baseline settings gave 2.38 tok/s and 13.0 s the day before, so one run of this model varies by 15 to 20%.
+- These engine switches are in KS_llama.cpp after the pinned commit and are off by default; Twarok does not set them yet. The earlier versions of the prompt-routing and CPU-share runs were taken during a download and are withdrawn.
+
 ### Models a little larger than the card: GPU expert cache measurements (24 November)
 
 - **Correction.** The first version of this entry gave 5.2 tok/s for the stock build and 5.4 for some other rows. A model download was writing to the same drive through ntfs-3g during those runs and took CPU time from them. Everything below was re-measured with nothing else running; the earlier figures are withdrawn.
@@ -23,7 +30,7 @@ Twarok remains in **private development**. This is a concise record of verified 
 - `twarok run` on a CUDA device now plans cache-first: every expert layer in host RAM and all spare VRAM as expert cache (up to 80% of the experts). Engine-level comparison on a quiet machine: 61.7 tok/s (all layers, 12 GB cache) against 37.1 (the previous plan's 13 host layers and 512 MiB cache), both 37/40. Through `twarok run --auto-tune`, measured while the download was running: 60.9 against 38.6. Cost: the load took 58 to 140 s against 32 s. Other backends keep the previous plan, which is what was measured on them; `TWAROK_HOT_PLAN=static|cache-first` overrides.
 - `--auto-tune` and `twarok calibrate` no longer pick the MTP draft head at all (slower in every measurement here, and its extra context did not fit beside the larger cache: the engine failed to start with it). `--spec-type draft-mtp` still turns it on.
 - New `docs/RESEARCH.md`: the papers and engines studied, what was measured here against each idea, and which are adopted, rejected or untried.
-- Verified: 199 unit tests pass. Not measured: the cache-first plan on Windows or on a second NVIDIA card. To be repeated on a quiet machine: the 122B prompt-routing and CPU-share runs of 24 November.
+- Verified: 199 unit tests pass. Not measured: the cache-first plan on Windows or on a second NVIDIA card.
 
 ### Planner defaults from the 122B and 94 GB measurements (branch `twarok/linux-dev`)
 

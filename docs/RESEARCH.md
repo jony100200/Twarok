@@ -52,14 +52,18 @@ the same file: 30.9 tok/s with automatic fit against 56.2 with all expert layers
 - **Page-locked RAM for uploads.** No gain on Flash-Next. The engine also reported pageable memory as pinned
   when the driver refused the allocation; that report is fixed in the engine.
 - **Computing missed experts on the CPU instead of uploading them.** Fiddler, arXiv 2402.07033, and Edge0 both
-  do this. One run on the 122B with half the misses on the CPU gave 0.78 against 2.38 tok/s, but a download
-  was using CPU during it; to be repeated before this is called a result.
-- **Cache-aware routing for prompt batches** (our own extension: tokens in one batch also share experts with
-  each other). Prompt misses on the 122B fell from 125,381 to 67,104, the wait for the first token only from
-  13.0 to 12.3 s, and decode fell to 1.67. Left behind a switch, off. Also measured during the
-  download; to be repeated.
+  do this. Measured here on the 122B with half the misses on the CPU: 1.31 against 2.08 tok/s, first token
+  13.8 against 16.9 s. The time spent bringing experts to the card fell by two thirds, but four 2015 cores
+  compute 5 MB experts more slowly than that saves. A smaller share, or prompt batches only, is untried.
 - **Small prompt batches** (`-b 8 -ub 8`): first token 13.0 to 11.0 s and 30% less disk traffic on the 122B,
   decode 1.96 against 2.38. One run; not a default.
+
+### Works, not yet a default
+
+- **Cache-aware routing for prompt batches** (our own extension of Cache-Prior: batches of up to 32 tokens are
+  routed too, and tokens in one batch share experts with each other). Measured here on the 122B: first token
+  16.9 to 10.1 s, decode unchanged (2.08 and 2.16), 39/40 and 40/40 right, disk traffic 157 to 106 GB. Off by
+  default (`LLAMA_MOE_ROUTE_BATCH=32`) until it is checked on a second model and on harder prompts.
 
 ### Not yet tried
 
@@ -92,8 +96,9 @@ the same file: 30.9 tok/s with automatic fit against 56.2 with all expert layers
 
 1. Why the MTP draft is slower here at 83% acceptance. The likely cause is that each drafted token runs its own
    expert lookups; Edge0 shares experts across the tokens of a verify window. Not verified.
-2. Where the 13 s before the first token on the 122B goes. About 2.5 GB is read from disk per prompt; the rest
-   is unmeasured. Stage timers exist in the engine source (`LLAMA_MOE_TIMING`) and have not been run yet.
+2. How the time to bring experts to the card splits between disk reads, page faults and the copy. The stage
+   timers put almost all of prompt reading there (560 s of a 47-prompt run) and almost none in waiting or
+   planning; about a quarter of the bytes come from disk.
 3. How much the in-kernel NTFS driver or a native filesystem changes the disk-paged numbers.
 4. Whether the 122B at a quant that fits RAM is faster overall than IQ4_XS with routing, and what it costs in
    answers.
