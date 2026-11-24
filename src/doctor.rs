@@ -570,7 +570,8 @@ fn hot_plan_lines(
             };
             let ram_desc = match tier2_ram_mib {
                 Some(ram_mib) => format!(
-                    "host experts {needed} MiB bounded via Tier-2 RAM {ram_mib} MiB (--moe-ram-mib) + parallel pread"
+                    "host experts {needed} MiB exceed RAM: {}",
+                    crate::memory_profile::OversizeStore::current().describe(ram_mib)
                 ),
                 None => format!("host RAM needed {needed} MiB"),
             };

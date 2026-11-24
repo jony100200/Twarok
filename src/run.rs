@@ -528,7 +528,8 @@ pub fn fallback_if_hot_plan_cannot_fit(
                         MemoryProfile::bounded_moe_ram_mib(available, hot.host_expert_mib)
                     {
                         let line = format!(
-                            "Tier-2 bounded RAM: {ram_mib} MiB arena (--moe-ram-mib) + parallel pread for {} host expert layers ({} MiB exceeds {available} MiB available RAM)",
+                            "experts beyond RAM: {} for {} host expert layers ({} MiB exceeds {available} MiB available RAM)",
+                            crate::memory_profile::OversizeStore::current().describe(ram_mib),
                             hot.cpu_expert_layers, hot.host_expert_mib
                         );
                         plan.reasons.push(line.clone());

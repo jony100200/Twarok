@@ -73,6 +73,21 @@ impl SpeedMode {
     }
 }
 
+/// Speculative-decoding types auto-tune picks when the user gave none.
+///
+/// The MTP draft head is left out when experts are paged from disk: every drafted token pulls its
+/// own experts through the card cache, and on the 122B (71 GB on a 16 GB card, 46 GiB RAM) the same
+/// 40 questions ran at 1.10 tok/s with it against 1.92 without (0.64 against 1.25 with exact routing).
+pub fn auto_spec_type(has_mtp_head: bool, disk_paged: bool) -> &'static str {
+    if has_mtp_head && !disk_paged {
+        "draft-mtp,ngram-mod"
+    } else if has_mtp_head {
+        "ngram-mod"
+    } else {
+        "ngram-mod,ngram-cache"
+    }
+}
+
 /// Cache-aware routing to launch with. An explicit `J` wins (0 turns routing off), then the speed
 /// mode, then the balanced preset when auto-tuning asked for a default.
 pub fn resolve_cache_route(
@@ -309,6 +324,14 @@ fn resolve_existing_dir(path: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_spec_type_skips_the_mtp_draft_when_experts_page_from_disk() {
+        assert_eq!(auto_spec_type(true, false), "draft-mtp,ngram-mod");
+        assert_eq!(auto_spec_type(true, true), "ngram-mod");
+        assert_eq!(auto_spec_type(false, true), "ngram-mod,ngram-cache");
+        assert_eq!(auto_spec_type(false, false), "ngram-mod,ngram-cache");
+    }
 
     #[test]
     fn cache_route_follows_explicit_flag_then_speed_then_auto_default() {
