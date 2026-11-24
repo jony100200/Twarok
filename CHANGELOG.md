@@ -16,7 +16,7 @@ Twarok remains in **private development**. This is a concise record of verified 
 ### Native engine pin `996d6c3a6`: SenseNova Loop in the pinned engine (24 November)
 
 - The SenseNova Loop branch is merged into `ks/tier2-ram-pread-store` (a fast-forward) and Twarok's engine source is locked to and imported from `996d6c3a6`. The imported tree grows from 3,744 to 3,750 files; the three tests that pin that count are updated. The "not done" line in the entry below about merging and re-pinning is now done.
-- The measurements in the entry below were taken with exactly this commit built on the Linux box (SenseNova-Loop-9B 37/40 at 22.5 tok/s; Ornith 35B 37/40 at 58.7 tok/s). 204 unit tests pass. Still not done: image input for SenseNova, and a build of this commit on Windows.
+- The measurements in the entry below were taken with exactly this commit built on the Linux box (SenseNova-Loop-9B 37/40 at 22.5 tok/s; Ornith 35B 37/40 at 58.7 tok/s). 204 unit tests pass. Image input checked with the same commit built with multimodal support and the model's mmproj file: three questions about a 1280-pixel-wide terminal screenshot (a number in a table, two memory values, a function name) were all answered correctly, 5 to 7 s each for about 920 prompt tokens, 8.4 GB of the card with the image encoder loaded. Still not done: a build of this commit on Windows; Twarok does not pass an mmproj file itself.
 
 ### SenseNova Loop support ported to the KS engine (24 November)
 
