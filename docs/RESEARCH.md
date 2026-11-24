@@ -161,6 +161,8 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
   of the card. The author reports 12.1 to 44.5 tok/s on an RTX 3080.
 - Ported to a KS_llama.cpp branch (`ks/sensenova-loop`): same speed (22.5 tok/s) and all 40 answers identical
   to the OpenSenseNova build; the 35B is unaffected on that build. The MTP draft was slower here too (17.5).
+- Image input works in the KS build with the mmproj file: three checkable questions about a screenshot were
+  answered correctly in 5 to 7 s each, 8.4 GB of the card in total.
 - Against the 35B agent model on the same card: 22.5 tok/s in 6.7 GB against 56 tok/s in 12.9 GB, both 37/40
   on this easy set. Its use here is the small footprint beside other GPU work, the long context and image
   input, not speed.
