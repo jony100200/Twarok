@@ -69,8 +69,8 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
   criterion, use count on 40 calibration prompts, applied at routing time (`twarok expert-keep` plus the
   engine's `LLAMA_MOE_KEEP_FILE`), on the 122B IQ4_XS, scored on 40 other questions: all experts 40/40 at
   2.16 tok/s; half 37/40 at 3.93; 35% 35/40 at 5.46. The IQ3_XXS quant of the whole model gave 38/40 at 5.01.
-  Use count alone is not good enough; the better criterion needs router and activation statistics the trace
-  does not carry.
+  Weighing uses by routing rank (`--weigh-by-rank`) recovered one answer: 38/40 at 4.07. Still short of the
+  unpruned model; the published criterion needs router and activation statistics the trace does not carry.
 - **Small prompt batches** (`-b 8 -ub 8`): first token 13.0 to 11.0 s and 30% less disk traffic on the 122B,
   decode 1.96 against 2.38. One run; not a default.
 
@@ -79,8 +79,8 @@ layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of t
 - **Cache-aware routing for prompt batches** (our own extension of Cache-Prior: batches of up to 32 tokens are
   routed too, and tokens in one batch share experts with each other). Measured here on the 122B: first token
   16.9 to 10.1 s, decode unchanged (2.08 and 2.16), 39/40 and 40/40 right, disk traffic 157 to 106 GB. Also 6.6 to 4.7 s on the
-  54 GB quant of the same model. Twarok sets `LLAMA_MOE_ROUTE_BATCH=32` whenever cache-aware routing is on; it
-  is not yet checked on a second model family or on harder prompts.
+  54 GB quant of the same model. Twarok sets `LLAMA_MOE_ROUTE_BATCH=32` whenever cache-aware routing is on; on
+  Flash-Next it gave 7.9 to 4.1 s and 3.36 to 4.14 tok/s at the same 39/40. Not yet checked on harder prompts.
 
 ### Not yet tried
 
