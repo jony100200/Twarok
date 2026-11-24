@@ -35,7 +35,8 @@ Twarok remains in **private development**. This is a concise record of verified 
 
 - Earlier entries say swap use grew by 6 to 9 GB in every run of a model larger than memory and that no setting avoided it. The cause was the engine server's in-RAM prompt cache (`--cache-ram`, 8 GB by default), which the hand-launched test runs left on. With `--cache-ram 0`, same machine and questions, routing top-4/32 with prompt routing: 122B IQ3_XXS 38/40 at 7.79 tok/s, 2.5 s to first token, 8.5 GB read from disk, swap +0.3 GB (with the cache on: 5.01 tok/s, 4.7 s, 24 GB, +5.9 GB); 122B IQ4_XS 40/40 at 3.31 tok/s, 6.1 s, 61 GB, swap +0.4 GB (with it on: 2.16 tok/s, 10.1 s, 106 GB, +6.2 GB).
 - `twarok run` already passes `--cache-ram 0` when a model's experts exceed RAM, so runs through Twarok were not affected; this explains why its end-to-end run of the IQ3_XXS quant was faster than the hand-launched one. The hand-launched figures for the 122B and Flash-Next in the entries below are therefore lower than what Twarok delivers, though each comparison within them was made under the same condition.
-- Not re-measured with the prompt cache off: Flash-Next, the pruning trial, the RAM-tier and MTP comparisons.
+- Re-measured with the prompt cache off: Flash-Next UD-IQ4_XS, routing top-4/32 with prompt routing, 39/40 at 4.84 tok/s, 3.6 s to first token, swap +1.0 GB (4.14 tok/s and 4.1 s with the cache on). The 20 GB Tier-2 RAM arena on the 122B IQ4_XS: 39/40 at 1.72 tok/s, 17.6 s to first token, 212 GB read from disk, against 40/40 at 3.31 tok/s, 6.1 s and 61 GB without the arena. So leaving the arena off on Linux holds under the corrected conditions.
+- Not re-measured with the prompt cache off: the pruning trial and the MTP comparison on the 122B (the draft was also slower on a fully resident model, see the SenseNova entry above).
 
 ### Prompt routing confirmed on a second model; rank-weighted keep lists (24 November)
 
