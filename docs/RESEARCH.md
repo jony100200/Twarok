@@ -4,7 +4,9 @@ Last updated 24 November 2026. Written for someone deciding what to build next i
 
 Every outside number here is the authors' own unless it says "measured here". Measured-here numbers come from
 one machine: RTX 4060 Ti 16 GB, 46 GB RAM, Intel i5-6600K (4 cores), models on an NVMe mounted through ntfs-3g.
-A model download ran during some 24 November runs and slowed CPU-bound settings up to five times; figures
+The 122B and Flash-Next figures below were taken with the engine server's 8 GB in-RAM prompt cache left on,
+which costs these models about a third of their speed and all of the swap growth; `twarok run` turns it off
+for them (122B IQ4_XS with it off: 40/40 at 3.31 tok/s, 6.1 s to first token). A model download ran during some 24 November runs and slowed CPU-bound settings up to five times; figures
 here are from quiet-machine runs unless marked. Speeds are decode tokens per second over 40 short questions with one checkable answer each, not three repeated
 prompts, which read 2 to 4 times faster.
 
@@ -14,7 +16,7 @@ prompts, which read 2 to 4 times faster.
 |---|---|---|---|
 | A little larger than the card, experts fit in RAM | Ornith 1.5 35B-A3B IQ4_XS, 19.7 GB | 56 to 62 tok/s, 0.24 s to first token | Size of the GPU expert cache |
 | Larger than card plus RAM | Ornith 1.5 122B IQ4_XS, 71 GB | 1.25 exact, 2.38 with cache-aware routing | Disk reads for cold experts |
-| Same model at a quant nearer to memory | Ornith 1.5 122B IQ3_XXS, 54 GB | 2.73 exact, 4.80 routed, 5.01 with prompt routing; 4.7 to 6.9 s to first token | How much of the expert pool the page cache holds |
+| Same model at a quant nearer to memory | Ornith 1.5 122B IQ3_XXS, 54 GB | 7.79 routed with prompt routing and the server prompt cache off, 2.5 s to first token (5.01 and 4.7 s with it on) | How much of the expert pool the page cache holds |
 | Larger than card plus RAM, many small experts | Qwen3.8-Flash-Next IQ4_XS, 94 GB | 1.97 exact, 4.86 with routing | Disk reads and cache hit rate |
 | For comparison: Edge0 120B in its own engine and format | 86 GB on disk, 28 GB of experts | 24 tok/s (our earlier run) | Whole expert pool fits in RAM |
 
