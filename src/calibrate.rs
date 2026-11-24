@@ -103,8 +103,13 @@ pub fn estimate_fit(
         expert_mib,
     )
     .unwrap_or(0);
+    // Experts that fit in free RAM stay there in the OS file cache with no arena at all; counting
+    // them as absent made a 16 GB expert pool on a 46 GB machine look like a disk-streamed model.
+    let experts_fit_ram = expert_mib > 0
+        && avail_ram_mib >= crate::memory_profile::ram_floor_mib().saturating_add(expert_mib);
+    let ram_resident_mib = if experts_fit_ram { expert_mib } else { recommended_ram_mib };
 
-    let resident_mib = estimated_vram_slots_mib.saturating_add(recommended_ram_mib).min(expert_mib);
+    let resident_mib = estimated_vram_slots_mib.saturating_add(ram_resident_mib).min(expert_mib);
     let estimated_resident_pct = if expert_mib > 0 {
         (resident_mib as f64 / expert_mib as f64) * 100.0
     } else {
@@ -372,5 +377,10 @@ mod tests {
         assert!(fit.active_mb_per_token > 1500.0);
         assert!(fit.guidance.contains("fuseblk"));
         assert!(fit.guidance.contains("MTP/NextN"));
+
+        // the same experts on a machine with RAM to hold them all are not a disk-streamed model
+        let roomy = estimate_fit(&inspected, 15_500, 400_000, 8192, Some(&fs));
+        assert_eq!(roomy.regime, "ram-vram-resident");
+        assert_eq!(roomy.estimated_ssd_miss_mb_per_token, 0.0);
     }
 }
