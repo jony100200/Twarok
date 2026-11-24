@@ -47,6 +47,49 @@ pub struct ServingOptions {
     pub moe_cache_route: Option<(u32, u32)>,
 }
 
+/// How closely expert routing follows the model on a machine that cannot hold every expert in memory.
+///
+/// `Exact` uses the experts the model picks. The other two keep the model's top `J` picks and fill
+/// the remaining slots from experts that are already in memory, chosen inside the model's top `M`.
+/// That removes most expert uploads and disk reads per token, and it changes the output slightly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum SpeedMode {
+    /// The model's own expert choices, bit-exact routing.
+    Exact,
+    /// Keep the top 4 choices exact, fill the rest from loaded experts within the top 32.
+    Balanced,
+    /// Keep the top 2 choices exact, fill the rest from loaded experts within the top 16.
+    Fast,
+}
+
+impl SpeedMode {
+    /// Cache-aware routing `(top_j_exact, top_m_window)` for this mode.
+    pub fn cache_route(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Exact => None,
+            Self::Balanced => Some((4, 32)),
+            Self::Fast => Some((2, 16)),
+        }
+    }
+}
+
+/// Cache-aware routing to launch with. An explicit `J` wins (0 turns routing off), then the speed
+/// mode, then the balanced preset when auto-tuning asked for a default.
+pub fn resolve_cache_route(
+    explicit_j: Option<u32>,
+    explicit_m: Option<u32>,
+    speed: Option<SpeedMode>,
+    auto_default: bool,
+) -> Option<(u32, u32)> {
+    match (explicit_j, speed) {
+        (Some(0), _) => None,
+        (Some(j), _) => Some((j, explicit_m.unwrap_or(0))),
+        (None, Some(mode)) => mode.cache_route(),
+        (None, None) if auto_default => SpeedMode::Balanced.cache_route(),
+        (None, None) => None,
+    }
+}
+
 #[derive(Debug)]
 pub struct ServingLaunch {
     pub args: Vec<OsString>,
@@ -266,6 +309,17 @@ fn resolve_existing_dir(path: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_route_follows_explicit_flag_then_speed_then_auto_default() {
+        assert_eq!(resolve_cache_route(None, None, None, false), None);
+        assert_eq!(resolve_cache_route(None, None, None, true), Some((4, 32)));
+        assert_eq!(resolve_cache_route(None, None, Some(SpeedMode::Exact), true), None);
+        assert_eq!(resolve_cache_route(None, None, Some(SpeedMode::Fast), false), Some((2, 16)));
+        assert_eq!(resolve_cache_route(Some(3), None, Some(SpeedMode::Fast), true), Some((3, 0)));
+        assert_eq!(resolve_cache_route(Some(3), Some(24), None, false), Some((3, 24)));
+        assert_eq!(resolve_cache_route(Some(0), Some(24), Some(SpeedMode::Fast), true), None);
+    }
 
     fn all_capabilities() -> Value {
         json!({
