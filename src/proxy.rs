@@ -197,6 +197,9 @@ pub fn router_with_grant(
     Ok(Router::new()
         .route("/twarok/v1/health", get(health))
         .route("/twarok/v1/ready", get(ready))
+        // Clients written for llama.cpp or other OpenAI-style servers probe /health before sending
+        // work. It answers like /twarok/v1/ready: 200 only when the engine behind the gateway does.
+        .route("/health", get(ready))
         .route("/twarok/v1/stats", get(stats))
         .route("/twarok/v1/status", get(status))
         .route("/v1/models", get(forward))

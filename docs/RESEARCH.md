@@ -17,9 +17,10 @@ prompts, which read 2 to 4 times faster.
 | Larger than card plus RAM, many small experts | Qwen3.8-Flash-Next IQ4_XS, 94 GB | 1.97 exact, 4.86 with routing | Disk reads and cache hit rate |
 | For comparison: Edge0 120B in its own engine and format | 86 GB on disk, 28 GB of experts | 24 tok/s (our earlier run) | Whole expert pool fits in RAM |
 
-The first row is where Twarok has a measured advantage over a stock llama.cpp launch on the same hardware and
-the same file: 30.9 tok/s with automatic fit against 56.2 with all expert layers in RAM and a 10 GB expert cache
-(1.8 times, and 2 GB less of the card).
+The first row is where choosing the layout matters most. The GPU expert cache itself is in upstream llama.cpp
+(PR #29887, merged 2026-10-07); what Twarok adds is picking the layout and cache size from the file and the
+machine. A llama.cpp launch left on automatic fit, on the same hardware and the same file, gave 30.9 tok/s; all expert
+layers in RAM with a 10 GB expert cache gave 56.2 (1.8 times, and 2 GB less of the card).
 `twarok run --auto-tune` chooses that layout by itself on a CUDA card (about 61 tok/s through Twarok on the same questions).
 
 ## 2. Ideas from the literature, and their status here
