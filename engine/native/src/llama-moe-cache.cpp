@@ -702,6 +702,64 @@ struct llama_moe_cache::impl {
         size_t  lookups   = 0;
     };
 
+    // KS: pruning trial. LLAMA_MOE_KEEP_FILE names a text file with one line per layer, "layer id id ...".
+    // Experts of a listed layer that are not on its line are never routed to while cache-aware routing
+    // handles the batch, so their weights are never read. Layers without a line are untouched.
+    // Returns nullptr when the layer is not restricted.
+    static const std::vector<uint8_t> * keep_mask_for(int32_t il, int32_t n_exp) {
+        static const std::vector<std::vector<uint8_t>> masks = [] () {
+            std::vector<std::vector<uint8_t>> m;
+            const char * path = std::getenv("LLAMA_MOE_KEEP_FILE");
+            if (path == nullptr || path[0] == '\0') {
+                return m;
+            }
+            FILE * f = std::fopen(path, "r");
+            if (f == nullptr) {
+                LLAMA_LOG_WARN("llama_moe_cache: cannot open the expert keep file %s; no pruning\n", path);
+                return m;
+            }
+            std::vector<char> line(1 << 20);
+            size_t n_layers = 0;
+            size_t n_kept   = 0;
+            while (std::fgets(line.data(), (int) line.size(), f) != nullptr) {
+                char * cur = line.data();
+                char * end = nullptr;
+                const long layer = std::strtol(cur, &end, 10);
+                if (end == cur || layer < 0 || layer > 4096) {
+                    continue;
+                }
+                if ((size_t) layer >= m.size()) {
+                    m.resize((size_t) layer + 1);
+                }
+                std::vector<uint8_t> & mask = m[(size_t) layer];
+                cur = end;
+                while (true) {
+                    const long e = std::strtol(cur, &end, 10);
+                    if (end == cur) {
+                        break;
+                    }
+                    cur = end;
+                    if (e >= 0 && e < 65536) {
+                        if ((size_t) e >= mask.size()) {
+                            mask.resize((size_t) e + 1, 0);
+                        }
+                        n_kept += mask[(size_t) e] == 0;
+                        mask[(size_t) e] = 1;
+                    }
+                }
+                n_layers += !mask.empty();
+            }
+            std::fclose(f);
+            LLAMA_LOG_WARN("llama_moe_cache: expert keep file %s: %zu layers restricted, %zu experts kept\n", path, n_layers, n_kept);
+            return m;
+        }();
+        if (il < 0 || (size_t) il >= masks.size() || masks[(size_t) il].empty()) {
+            return nullptr;
+        }
+        GGML_UNUSED(n_exp);
+        return &masks[(size_t) il];
+    }
+
     static constexpr int64_t max_batch = 32;
     static constexpr int64_t max_route_batch = 32; // sizes the route_chosen buffer; never above max_batch
 
@@ -721,6 +779,7 @@ struct llama_moe_cache::impl {
 
     int32_t n_expert_used;
 
+    uint64_t stats_keep_violations = 0; // picks outside the keep file because the candidate window had too few allowed experts
     stats stats_small; // up to 8 tokens per ubatch
     stats stats_large;
     stats stats_copy;  // experts copied from the cache for large batches
@@ -1083,6 +1142,9 @@ struct llama_moe_cache::impl {
                 }
             }
             init_tier2_ram(model);
+        } else if (!heat_file_path.empty() && !no_alloc) {
+            // KS: no Tier-2 RAM arena: the heat file still seeds the GPU cache
+            load_heat_and_prewarm();
         }
     }
 
@@ -1258,9 +1320,9 @@ struct llama_moe_cache::impl {
         const bool any_ram = std::any_of(groups.begin(), groups.end(), [](const group & g) { return g.n_ram_slots > 0; });
         if (any_ram) {
             pool.start(4);
-            if (!heat_file_path.empty()) {
-                load_heat_and_prewarm();
-            }
+        }
+        if (!heat_file_path.empty()) {
+            load_heat_and_prewarm();
         }
 #endif
     }
@@ -1463,6 +1525,69 @@ struct llama_moe_cache::impl {
                 break;
             }
             if (g.n_ram_slots == 0) {
+                // KS: no Tier-2 RAM arena. Restore the heat scores and fill the GPU cache with the hottest
+                // experts straight from the host weights (page cache or disk), so the first requests after a
+                // start do not pay for an empty cache.
+                const size_t count = std::min<size_t>((size_t) n_lay, layers.size()) * (size_t) n_exp;
+                if (g.lru.crf.size() < count || g.lru.last_use.size() < count || g.n_slots <= 0) {
+                    continue;
+                }
+                bool host_ok = true;
+                for (int32_t il : g.layers) {
+                    for (const ggml_tensor * w : layers[il].experts) {
+                        host_ok = host_ok && w->data != nullptr && w->buffer != nullptr && ggml_backend_buffer_is_host(w->buffer);
+                    }
+                }
+                if (!host_ok) {
+                    continue;
+                }
+                for (size_t k = 0; k < count; ++k) {
+                    g.lru.crf[k]      = std::isfinite(saved[k]) && saved[k] > 0.0f ? saved[k] : 0.0f;
+                    g.lru.last_use[k] = 0;
+                }
+                struct seed_item {
+                    float       score;
+                    int32_t     il;
+                    int32_t     e;
+                    int32_t     slot;
+                    const void * addr;
+                };
+                std::vector<seed_item> seed;
+                for (int32_t il : g.layers) {
+                    for (int32_t e = 0; e < (int32_t) n_exp; ++e) {
+                        const float sc = g.lru.crf[g.lru.make_key(il, e)];
+                        if (sc > 0.0f) {
+                            seed.push_back({ sc, il, e, -1, nullptr });
+                        }
+                    }
+                }
+                std::sort(seed.begin(), seed.end(), [](const seed_item & a, const seed_item & b) { return a.score > b.score; });
+                seed.resize(std::min<size_t>(seed.size(), (size_t) g.n_slots));
+                for (size_t slot = 0; slot < seed.size(); ++slot) {
+                    seed_item & it = seed[slot];
+                    const int32_t key = g.lru.make_key(it.il, it.e);
+                    it.slot = (int32_t) slot;
+                    it.addr = (const uint8_t *) layers[it.il].experts[0]->data + (size_t) it.e * layers[it.il].experts[0]->nb[2];
+                    g.lru.slot_map[it.il][it.e] = (int32_t) slot;
+                    g.lru.key_of[slot]          = key;
+                    g.lru.n_filled++;
+                    g.lru.move((int32_t) slot, g.lru.class_of(key));
+                }
+                // read in address order so a cold start streams the file instead of seeking
+                std::sort(seed.begin(), seed.end(), [](const seed_item & a, const seed_item & b) { return a.addr < b.addr; });
+                ggml_backend_t dev_backend = devices[g.id].backend;
+                for (const seed_item & it : seed) {
+                    const layer & l = layers[it.il];
+                    for (size_t ip = 0; ip < g.banks.size() && ip < l.experts.size(); ++ip) {
+                        const ggml_tensor * w = l.experts[ip];
+                        const size_t esize = w->nb[2];
+                        ggml_backend_tensor_set_async(dev_backend, g.banks[ip],
+                            (const uint8_t *) w->data + (size_t) it.e * esize, (size_t) it.slot * esize, esize);
+                        bytes_warmed += esize;
+                    }
+                }
+                ggml_backend_synchronize(dev_backend);
+                total_vram_warmed += seed.size();
                 continue;
             }
             const size_t copy_layers = std::min<size_t>((size_t) n_lay, layers.size());
@@ -1565,8 +1690,8 @@ struct llama_moe_cache::impl {
         std::fclose(f);
         stats_pread_bytes += bytes_warmed;
         const double sec = (ggml_time_us() - t0) / 1e6;
-        LLAMA_LOG_INFO("%s: pre-warmed %zu Tier-2 RAM slots (%.2f MiB) and %zu Tier-1 VRAM slots from heat file in %.2f s\n",
-            __func__, total_ram_warmed, bytes_warmed / 1024.0 / 1024.0, total_vram_warmed, sec);
+        LLAMA_LOG_WARN("%s: pre-warmed %zu Tier-2 RAM slots and %zu GPU cache slots (%.2f MiB read) from the heat file in %.2f s\n",
+            __func__, total_ram_warmed, total_vram_warmed, bytes_warmed / 1024.0 / 1024.0, sec);
     }
 
     void save_heat() const {
@@ -1899,13 +2024,19 @@ struct llama_moe_cache::impl {
 
             // experts this batch already needs (every token's exact top-J, then each fill as it is chosen):
             // a later token that reuses one of them costs no extra upload
+            const std::vector<uint8_t> * keep = keep_mask_for(il, n_exp);
+            auto kept = [keep](int32_t e) {
+                return keep == nullptr || ((size_t) e < keep->size() && (*keep)[(size_t) e] != 0);
+            };
             std::vector<uint8_t> in_batch(n_exp, 0);
             if (n_tokens > 1) {
                 for (int64_t t = 0; t < n_tokens; ++t) {
-                    for (int32_t j = 0; j < J; ++j) {
-                        const int32_t e = ids[t * M + j];
-                        if (e >= 0 && e < n_exp) {
+                    int32_t n_exact = 0;
+                    for (int32_t r = 0; r < M && n_exact < J; ++r) {
+                        const int32_t e = ids[t * M + r];
+                        if (e >= 0 && e < n_exp && kept(e)) {
                             in_batch[e] = 1;
+                            n_exact++;
                         }
                     }
                 }
@@ -1916,19 +2047,28 @@ struct llama_moe_cache::impl {
                 const int32_t * cand = ids.data() + t * M;
                 int32_t * dst_row    = out_chosen + t * K;
                 std::fill(taken.begin(), taken.end(), 0);
-                for (int32_t j = 0; j < J; ++j) {
-                    const int32_t e = cand[j];
-                    dst_row[j] = e;
-                    if (e >= 0 && e < n_exp) {
+                // the J best candidates that pruning allows keep their place (all of the top J without a keep file)
+                int32_t n_exact = 0;
+                for (int32_t r = 0; r < M && n_exact < J; ++r) {
+                    const int32_t e = cand[r];
+                    if (e >= 0 && e < n_exp && kept(e)) {
+                        dst_row[n_exact++] = e;
                         taken[e] = 1;
                     }
+                }
+                for (; n_exact < J; ++n_exact) { // fewer than J allowed candidates in the window: take the model's own
+                    dst_row[n_exact] = cand[n_exact];
+                    if (cand[n_exact] >= 0 && cand[n_exact] < n_exp) {
+                        taken[cand[n_exact]] = 1;
+                    }
+                    stats_keep_violations++;
                 }
                 for (int32_t k_idx = J; k_idx < K; ++k_idx) {
                     int32_t pick = -1;
                     // 1) Tier-1 VRAM resident within top-M
                     for (int32_t r = J; r < M; ++r) {
                         const int32_t e = cand[r];
-                        if (e >= 0 && e < n_exp && !taken[e] && (vram_slots[e] < g.n_slots || in_batch[e])) {
+                        if (e >= 0 && e < n_exp && !taken[e] && kept(e) && (vram_slots[e] < g.n_slots || in_batch[e])) {
                             pick = e;
                             break;
                         }
@@ -1937,18 +2077,28 @@ struct llama_moe_cache::impl {
                     if (pick < 0 && ram_slots != nullptr) {
                         for (int32_t r = J; r < M; ++r) {
                             const int32_t e = cand[r];
-                            if (e >= 0 && e < n_exp && !taken[e] && ram_slots[e] >= 0 && ram_slots[e] != g.ram_lru.empty) {
+                            if (e >= 0 && e < n_exp && !taken[e] && kept(e) && ram_slots[e] >= 0 && ram_slots[e] != g.ram_lru.empty) {
                                 pick = e;
                                 break;
                             }
                         }
                     }
-                    // 3) Fallback to highest-scoring remaining candidate in top-M
+                    // 3) Fallback to highest-scoring remaining candidate in top-M (an allowed one first)
+                    if (pick < 0) {
+                        for (int32_t r = 0; r < M; ++r) {
+                            const int32_t e = cand[r];
+                            if (e >= 0 && e < n_exp && !taken[e] && kept(e)) {
+                                pick = e;
+                                break;
+                            }
+                        }
+                    }
                     if (pick < 0) {
                         for (int32_t r = 0; r < M; ++r) {
                             const int32_t e = cand[r];
                             if (e >= 0 && e < n_exp && !taken[e]) {
                                 pick = e;
+                                stats_keep_violations++;
                                 break;
                             }
                         }
@@ -2174,6 +2324,10 @@ struct llama_moe_cache::impl {
                     name, st.lookups, st.us_wait/1e6, st.us_plan/1e6, st.us_read/1e6, st.us_upload/1e6);
             }
         };
+        if (std::getenv("LLAMA_MOE_KEEP_FILE") != nullptr) {
+            LLAMA_LOG_WARN("llama_moe_cache: keep file: %llu routed picks fell outside it (window had too few allowed experts)\n",
+                (unsigned long long) stats_keep_violations);
+        }
         log("ubatch <= 8", stats_small);
         log("ubatch  > 8", stats_large);
         if (stats_copy.hits > 0) {
