@@ -1,14 +1,14 @@
 {
   "schema": "twarok.native_source_lock.v1",
   "source_repository": "jony100200/KS_llama.cpp",
-  "source_commit": "51e461a0463355318d0904a7de1a6e696d60231a",
-  "source_tree_sha": "c67fdb68f0f040e92c064244a5a1e622edbc8205",
-  "source_total_blobs": 4207,
+  "source_commit": "996d6c3a634818949e20ff13fce266e6132d00eb",
+  "source_tree_sha": "08fa4b882c9ff8ca60b49e8b6f290286f0eb5340",
+  "source_total_blobs": 4214,
   "policy": "Native source and build inputs only; exclude devops, manuals, models, binaries, media and local configs. Binary wrapper, audio fixtures and icon files are excluded from the native inference build. Includes two required, pinned CMake scripts for a standalone llama-server build.",
-  "source_files_count": 3744,
-  "source_files_bytes": 56401832,
+  "source_files_count": 3750,
+  "source_files_bytes": 56451313,
   "excluded_blobs_by_reason": {
-    "outside native build source": 439,
+    "outside native build source": 440,
     "non-source binary or media": 23,
     "private configuration examples": 1
   },
@@ -841,8 +841,8 @@
     ],
     [
       "conversion/__init__.py",
-      "6800093ae4be421d2f271bb71d73d4be75e103e5",
-      19033,
+      "4eabade5cb57dffca371bd1102af64587f6fa12e",
+      19369,
       "100644"
     ],
     [
@@ -1449,6 +1449,12 @@
       "conversion/sarashina2.py",
       "fdb3e78da66a96c7926b3972805b15878e9c9e13",
       1074,
+      "100644"
+    ],
+    [
+      "conversion/sensenova_loop.py",
+      "99e26783050cdd6486605a14abae049ef45d1a34",
+      5582,
       "100644"
     ],
     [
@@ -2887,8 +2893,8 @@
     ],
     [
       "ggml/include/ggml.h",
-      "2341fa6c107e84004d2b604d41f632962e9a54f2",
-      109072,
+      "c4c3348f9a4a4977818f36fa0b7fb1a7d7434fc6",
+      109656,
       "100644"
     ],
     [
@@ -3181,8 +3187,8 @@
     ],
     [
       "ggml/src/ggml-cpu/ggml-cpu.c",
-      "a76af8487e11d48e1d39bd65fcaa9f4589ac7d29",
-      133459,
+      "b0c00a09b60fb5c56da7381f70bc91aa7ed89e8c",
+      133706,
       "100644"
     ],
     [
@@ -3247,14 +3253,14 @@
     ],
     [
       "ggml/src/ggml-cpu/ops.cpp",
-      "eed5d69e3c19ae85cc8661ee8578e80f34178f5f",
-      426859,
+      "c8adfd9a6cbe519782a19fbea4ddfe1eb0f2ef99",
+      428807,
       "100644"
     ],
     [
       "ggml/src/ggml-cpu/ops.h",
-      "aac527a64c54d17ae6618a67c76ac145f346eda4",
-      10135,
+      "0053346fee26ba1b42ca0f31be015787f9262f6c",
+      10245,
       "100644"
     ],
     [
@@ -3877,8 +3883,8 @@
     ],
     [
       "ggml/src/ggml-cuda/ggml-cuda.cu",
-      "99eee7999904a05ff9a3f8e893e5e6febee48d06",
-      295174,
+      "95f3796c430e51d1ec29239498d970cb471a4ba5",
+      296252,
       "100644"
     ],
     [
@@ -3933,6 +3939,18 @@
       "ggml/src/ggml-cuda/mean.cuh",
       "2b9b10433438e8310a401b4ebcc5b29ed8735923",
       99,
+      "100644"
+    ],
+    [
+      "ggml/src/ggml-cuda/mhc-sinkhorn.cu",
+      "b090f3a7fd1a25c177e8d82f745f8b2a230ddf44",
+      2761,
+      "100644"
+    ],
+    [
+      "ggml/src/ggml-cuda/mhc-sinkhorn.cuh",
+      "adb09738b6edfa3648d66b30253d0da6df4db773",
+      108,
       "100644"
     ],
     [
@@ -12283,8 +12301,8 @@
     ],
     [
       "ggml/src/ggml.c",
-      "1fca258a531d89c7615e071c0f51c6ba73a749aa",
-      260600,
+      "04cfbedcd8d45b5fd4358e99d72c1c303963bd5f",
+      261290,
       "100644"
     ],
     [
@@ -12331,8 +12349,8 @@
     ],
     [
       "gguf-py/gguf/constants.py",
-      "6dc59fa84204ed40497269813396863e966f50ed",
-      286814,
+      "5f020d36bca2d65e77d0bb2358bacb3daf8ba63d",
+      288482,
       "100644"
     ],
     [
@@ -12415,8 +12433,8 @@
     ],
     [
       "gguf-py/gguf/tensor_mapping.py",
-      "bb7d6dcaeec41458665bfd4aa0f3f00071dbdb87",
-      155976,
+      "e4b686b0221372f1d414080f1b389165c02990e7",
+      156095,
       "100644"
     ],
     [
@@ -12589,14 +12607,14 @@
     ],
     [
       "src/llama-arch.cpp",
-      "6dcf34e77501447c053428789074b765a56b06a5",
-      108115,
+      "1ef15adf0ca563e094b6891360f69c2f38d6efd6",
+      109147,
       "100644"
     ],
     [
       "src/llama-arch.h",
-      "3b8f45d26f9bdc393997d49e2b5de070c38d0668",
-      30042,
+      "4e4ef13faa55bedc8aa05c065566224c83072661",
+      30289,
       "100644"
     ],
     [
@@ -12637,8 +12655,8 @@
     ],
     [
       "src/llama-context.cpp",
-      "8f10f4a3fd3162b741181447476cac165e9c194b",
-      190178,
+      "990cfee178fc29a5bb7e6f3c09bada21a4525406",
+      190627,
       "100644"
     ],
     [
@@ -12697,8 +12715,8 @@
     ],
     [
       "src/llama-hparams.h",
-      "5217b6535dea3d38c1fb02762de50f937b22e586",
-      22185,
+      "14f6dd66ac1f910deb8095a21e6057796f797108",
+      22526,
       "100644"
     ],
     [
@@ -12889,8 +12907,8 @@
     ],
     [
       "src/llama-model-saver.cpp",
-      "b667bc49ff37eeb6cab749f7cc6c11d84c0ef0c5",
-      32925,
+      "3ea96ea89681ed66a86a4a4b873bff96773c4f92",
+      33597,
       "100644"
     ],
     [
@@ -12901,14 +12919,14 @@
     ],
     [
       "src/llama-model.cpp",
-      "e97250a064a0dfa81b1feb1082e044ed065a1d21",
-      199657,
+      "f88a5bca9525b0fff29279c67183d8b264d1e4d1",
+      199913,
       "100644"
     ],
     [
       "src/llama-model.h",
-      "439cfc13ba0690dc6b5eea25e95b42e86eebf5ce",
-      45223,
+      "76886c519430d431574ebf960b2914b19f4595c3",
+      45321,
       "100644"
     ],
     [
@@ -12925,8 +12943,8 @@
     ],
     [
       "src/llama-quant.cpp",
-      "4ae396101faefbddeff4c197fd42f3499dbcaa92",
-      69675,
+      "a287f903e4cff3d74de57b3d6c61773872c9192d",
+      69604,
       "100644"
     ],
     [
@@ -13645,8 +13663,8 @@
     ],
     [
       "src/models/models.h",
-      "cfef363b6a10d5853a9db1bc8db2abe22de69659",
-      129110,
+      "8cda23db46c470babbe154b393be1a14fda9fd5b",
+      130297,
       "100644"
     ],
     [
@@ -13843,8 +13861,8 @@
     ],
     [
       "src/models/qwen35.cpp",
-      "5b05fc63fdd977c6ca67d5cc6f4964f8850f2b93",
-      29082,
+      "40f1d300b11a58c9576e5682d9395a984dd00f40",
+      29390,
       "100644"
     ],
     [
@@ -13941,6 +13959,12 @@
       "src/models/seed-oss.cpp",
       "c7940dc806b4ce0fa74303dac62553cba88bc622",
       4838,
+      "100644"
+    ],
+    [
+      "src/models/sensenova-loop.cpp",
+      "13b9a8ad02770a90f287f9f7ebd22988feddec3f",
+      11628,
       "100644"
     ],
     [
@@ -14065,8 +14089,8 @@
     ],
     [
       "tests/CMakeLists.txt",
-      "9efbbc2074b59b5122da4ffdd3a7554a7812b646",
-      21287,
+      "0486c2e79607ade408b6c4f206a86a3b4ab079de",
+      21503,
       "100644"
     ],
     [
@@ -14509,8 +14533,8 @@
     ],
     [
       "tests/test-llama-archs.cpp",
-      "431dc90377eed89157e5a17f14951415db644408",
-      86761,
+      "e2302ac88acfe0a797a455567a55c691161ea154",
+      91145,
       "100644"
     ],
     [
@@ -14553,6 +14577,12 @@
       "tests/test-metal-graph-optimize.cpp",
       "c46987b12c4ef805b6850f6b6aaf7d8c3d143e77",
       12141,
+      "100644"
+    ],
+    [
+      "tests/test-mhc-sinkhorn2.cpp",
+      "d8f19445c6fd50bbc4bc47b3769115c497e3ac00",
+      4303,
       "100644"
     ],
     [
@@ -14751,6 +14781,12 @@
       "tests/test_conversion_fp8.py",
       "be9c3228ca271a033b142a8d8e05a58b6de332d1",
       21039,
+      "100644"
+    ],
+    [
+      "tests/test_conversion_sensenova_loop.py",
+      "94fd1281451edd0c51b78bb455232c03da5207fd",
+      9200,
       "100644"
     ],
     [
