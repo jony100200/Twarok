@@ -6,6 +6,7 @@
     "temperature": 0.0,
     "seed": 42,
     "max_tokens": 512,
+    "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "none"},
     "system": "You are a careful assistant. Answer concisely. When the question asks for a final answer, end your reply with a line of the form 'Final answer: <answer>'."
   },
   "prompts": [
