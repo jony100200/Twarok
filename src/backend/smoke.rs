@@ -150,7 +150,8 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command
         .args(smoke_arguments(&backend, &model_id, memory_profile)?)
-        .args(&profile.args);
+        .args(&profile.args)
+        .envs(profile.env.iter().map(|(key, value)| (key, value)));
     drop(reservation);
 
     let mut child = command
