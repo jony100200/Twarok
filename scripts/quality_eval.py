@@ -212,7 +212,10 @@ def run(args: argparse.Namespace) -> int:
         for prompt in data["prompts"]:
             for run_index in range(1, args.runs + 1):
                 started = time.perf_counter()
-                content, tool_calls, usage = ask(args.server, args.model_id, data["settings"], prompt, args.timeout)
+                try:
+                    content, tool_calls, usage = ask(args.server, args.model_id, data["settings"], prompt, args.timeout)
+                except Exception as exc:  # a server error is a failed answer, not the end of the run
+                    content, tool_calls, usage = f"SERVER ERROR: {exc}", [], {}
                 latency = time.perf_counter() - started
                 ok, note = grade(prompt["check"], content, tool_calls)
                 # The server assigns a random id to every tool call; hash the call itself
