@@ -2558,6 +2558,40 @@ static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int c
     return true;
 }
 
+// KS-CUDA host fetch registry: MoE cache view -> device address of the same layer's experts in pinned, mapped host memory.
+// Written once by llama's MoE cache at load (before any graph runs), read by the MMVQ path.
+static std::unordered_map<const ggml_tensor *, const void *> & ggml_cuda_moe_host_registry() {
+    static std::unordered_map<const ggml_tensor *, const void *> reg;
+    return reg;
+}
+
+const void * ggml_cuda_moe_host_ptr(const ggml_tensor * view) {
+    const auto & reg = ggml_cuda_moe_host_registry();
+    if (reg.empty()) {
+        return nullptr;
+    }
+    const auto it = reg.find(view);
+    return it == reg.end() ? nullptr : it->second;
+}
+
+// returns false if host_data is not in pinned, mapped host memory (then the caller must not emit ids -(e+1) for view)
+static bool ggml_backend_cuda_moe_set_host(const ggml_tensor * view, const void * host_data) {
+    if (view == nullptr) {
+        return false;
+    }
+    if (host_data == nullptr) {
+        ggml_cuda_moe_host_registry().erase(view);
+        return true;
+    }
+    void * dev = nullptr;
+    if (cudaHostGetDevicePointer(&dev, const_cast<void *>(host_data), 0) != cudaSuccess || dev == nullptr) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    ggml_cuda_moe_host_registry()[view] = dev;
+    return true;
+}
+
 static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
@@ -2581,6 +2615,8 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
                     ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst);
                     return;
                 }
+                // KS-CUDA host fetch graphs are built only for batches MMVQ takes
+                GGML_ASSERT(ggml_cuda_moe_host_ptr(src0) == nullptr && "MoE host fetch needs the MMVQ path");
             } else if (src0->type == GGML_TYPE_F8_E4M3 &&
                     ggml_cuda_should_use_mmvf(src0, cc, warp_size, ne2)) {
                 ggml_cuda_mul_mat_vec_f(ctx, src0, src1, ids, dst);
@@ -6903,6 +6939,9 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
 
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
+    if (strcmp(name, "ggml_backend_cuda_moe_set_host") == 0) { // KS-CUDA host fetch
+        return (void *)ggml_backend_cuda_moe_set_host;
+    }
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
         return (void *)ggml_backend_cuda_comm_init;
     }

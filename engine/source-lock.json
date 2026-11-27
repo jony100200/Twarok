@@ -1,12 +1,12 @@
 {
   "schema": "twarok.native_source_lock.v1",
   "source_repository": "jony100200/KS_llama.cpp",
-  "source_commit": "996d6c3a634818949e20ff13fce266e6132d00eb",
-  "source_tree_sha": "08fa4b882c9ff8ca60b49e8b6f290286f0eb5340",
+  "source_commit": "2f72f584a37fdc201aa34b168672b51da2ef0547",
+  "source_tree_sha": "ef4bac5a19b0e7cc237191986d786b999e3f1164",
   "source_total_blobs": 4214,
   "policy": "Native source and build inputs only; exclude devops, manuals, models, binaries, media and local configs. Binary wrapper, audio fixtures and icon files are excluded from the native inference build. Includes two required, pinned CMake scripts for a standalone llama-server build.",
   "source_files_count": 3750,
-  "source_files_bytes": 56451313,
+  "source_files_bytes": 56484167,
   "excluded_blobs_by_reason": {
     "outside native build source": 440,
     "non-source binary or media": 23,
@@ -3577,8 +3577,8 @@
     ],
     [
       "ggml/src/ggml-cuda/common.cuh",
-      "2859a226a53b66187d308c05f6952f44bd89d472",
-      60036,
+      "50b5a9fee7e65f928609fd7544a02e10cdc1f384",
+      60411,
       "100644"
     ],
     [
@@ -3883,8 +3883,8 @@
     ],
     [
       "ggml/src/ggml-cuda/ggml-cuda.cu",
-      "95f3796c430e51d1ec29239498d970cb471a4ba5",
-      296252,
+      "72dd01e5dfd89391466ade0cc64c1efbda8802ee",
+      297897,
       "100644"
     ],
     [
@@ -4093,8 +4093,8 @@
     ],
     [
       "ggml/src/ggml-cuda/mmvq.cu",
-      "c6d895db4e77eb69b0bb9b0ab016a99d9e764e01",
-      76348,
+      "6d581b9f313a4f67f61a3716d617e8447d52ec63",
+      77335,
       "100644"
     ],
     [
@@ -12655,8 +12655,8 @@
     ],
     [
       "src/llama-context.cpp",
-      "990cfee178fc29a5bb7e6f3c09bada21a4525406",
-      190627,
+      "20bd64eb96f4818c4c9f08479a237f1ad5cca9bd",
+      190932,
       "100644"
     ],
     [
@@ -12697,8 +12697,8 @@
     ],
     [
       "src/llama-graph.cpp",
-      "22546d868df548219e2dd32f4070a88922586451",
-      176168,
+      "e2805c02c3657ed09e65626bb902fe40f6cbe444",
+      177876,
       "100644"
     ],
     [
@@ -12931,14 +12931,14 @@
     ],
     [
       "src/llama-moe-cache.cpp",
-      "7ed198b01c0aeb5441677c34aaad6b46724a9b4d",
-      104798,
+      "4fb1f8a86968ea6b0b127ab5257c3f6a6b144f7a",
+      131823,
       "100644"
     ],
     [
       "src/llama-moe-cache.h",
-      "46456c3bb2d31c006beb77f69178a78df9e4551e",
-      3190,
+      "7176f448dff10660da9344bb85074858944efad0",
+      3999,
       "100644"
     ],
     [

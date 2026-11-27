@@ -46,6 +46,18 @@ public:
     // for large batches: upload missing experts via Tier-2 RAM and Tier-3 parallel pread instead of mmap page faults
     bool upload_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t first, int64_t count, size_t tail_padding);
 
+    // KS-CUDA host fetch (LLAMA_MOE_GPU_FETCH=1): decode graphs of up to a few tokens read a device slot map, misses in place
+    bool fetch_graph(int64_t n_tokens) const;
+    // the graph builder reports the selected experts of layer il when slot_map is a fetch map (the tensor is kept as an output)
+    void fetch_note(int32_t il, const ggml_tensor * slot_map, ggml_tensor * selected);
+    // around each ubatch: begin admits the previous ubatch's misses and uploads the maps, end reads the selections back
+    void fetch_begin(int64_t n_tokens);
+    void fetch_end(int64_t n_tokens);
+
+    // KS-CUDA VRAM prefetch (LLAMA_MOE_VRAM_PREFETCH=1): predicted next-layer experts are copied into VRAM early
+    bool prefetch_graph(int64_t n_tokens) const;
+    void prefetch_note(int32_t il, ggml_tensor * pred);
+
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
 
     // KS: cumulative hit/miss/upload counters, readable while serving

@@ -657,7 +657,17 @@ static __global__ void mul_mat_vec_q(
     uint32_t sample_dst;
 
     ggml_cuda_pdl_sync();
-    channel_x  = shared_expert ? 0 : ncols_dst == 1 && ids ? ids[channel_dst] : fastdiv(channel_dst, channel_ratio);
+    bool from_host = false; // KS-CUDA host fetch
+    if (!shared_expert && ncols_dst == 1 && ids) {
+        const int32_t id = ids[channel_dst];
+        from_host = id < 0;
+        channel_x = from_host ? (uint32_t) (-id - 1) : (uint32_t) id;
+        if (from_host) {
+            vx = fusion.x_host;
+        }
+    } else {
+        channel_x = shared_expert ? 0 : fastdiv(channel_dst, channel_ratio);
+    }
     channel_y  = ncols_dst == 1 && ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
     sample_dst = blockIdx.z;
 
@@ -681,7 +691,7 @@ static __global__ void mul_mat_vec_q(
         use_gate      = fusion.gate      != nullptr;
         use_bias      = fusion.x_bias    != nullptr;
         use_gate_bias = fusion.gate_bias != nullptr && use_gate;
-        vgate         = shared_expert ? fusion.shared_gate : fusion.gate;
+        vgate         = shared_expert ? fusion.shared_gate : (from_host ? fusion.gate_host : fusion.gate);
         x_bias        = (const float *) fusion.x_bias;
         gate_bias     = (const float *) fusion.gate_bias;
         active_glu    = fusion.glu_op;
@@ -937,7 +947,19 @@ static __global__ void mul_mat_vec_q_moe(
     }
 
     ggml_cuda_pdl_sync();
-    const uint32_t channel_x = shared_expert ? 0 : ids[channel_dst + token_idx * ids_stride];
+    uint32_t channel_x = 0;
+    if (!shared_expert) {
+        const int32_t id = ids[channel_dst + token_idx * ids_stride];
+        if (id < 0) { // KS-CUDA host fetch: read expert -(id+1) in place from mapped host memory
+            channel_x = (uint32_t) (-id - 1);
+            vx = fusion.x_host;
+            if constexpr (has_fusion) {
+                vgate = fusion.gate_host;
+            }
+        } else {
+            channel_x = (uint32_t) id;
+        }
+    }
     const uint32_t channel_y = fastmodulo(channel_dst, nchannels_y);
 
     const block_q8_1 * y = ((const block_q8_1 *) vy) + channel_y*stride_channel_y + token_idx*stride_col_y;
@@ -1532,6 +1554,14 @@ void ggml_cuda_mul_mat_vec_q(
         }
         fusion_local.glu_op = fusion->glu_op;
         fusion_local.glu_limit = fusion->glu_limit;
+    }
+
+    // KS-CUDA host fetch: ids -(e+1) read expert e in place from mapped host memory
+    if (ids) {
+        fusion_local.x_host = ggml_cuda_moe_host_ptr(src0);
+        if (fusion && fusion->gate) {
+            fusion_local.gate_host = ggml_cuda_moe_host_ptr(fusion->gate);
+        }
     }
 
     // If src0 is a temporary compute buffer, clear any potential padding.

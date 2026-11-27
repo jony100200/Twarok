@@ -2292,6 +2292,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             ggml_prec_set_acc(logits, GGML_PREC_F32);
         }
         cb(logits, "ffn_moe_logits", il);
+        // KS-CUDA VRAM prefetch (LLAMA_MOE_VRAM_PREFETCH=1): this layer's router input through the NEXT layer's router
+        // predicts most of the next layer's experts (77-82 % of the top 8, measured 81a4ffe01); the MoE cache copies the
+        // predicted misses into VRAM on a second stream while this layer computes.
+        if (moe_cache != nullptr && moe_cache->prefetch_graph(n_tokens) && il + 1 < (int) model.layers.size()) {
+            ggml_tensor * next_gate = model.layers[il + 1].ffn_gate_inp;
+            if (next_gate != nullptr && next_gate->ne[0] == cur->ne[0]) {
+                ggml_tensor * pl   = ggml_mul_mat(ctx0, next_gate, cur);                        // [n_expert, n_tokens]
+                static const int pf_k = [] { const char * e = getenv("LLAMA_MOE_PREFETCH_K"); return e ? atoi(e) : 0; }();
+                // default top-6: on the 4060 Ti over PCIe 3.0 x8 fewer, surer guesses win (2/5/10 GB cache: top-6 +15/+9/+3 %, top-12 loses)
+                const int k_pred = (int) std::min<int64_t>(pl->ne[0], std::min<int64_t>(n_expert_used, pf_k > 0 ? pf_k : 6));
+                ggml_tensor * pred = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, pl, k_pred)); // [K, n_tokens], contiguous for the read-back
+                ggml_set_output(pred);
+                ggml_build_forward_expand(gf, pred);
+                const_cast<llama_moe_cache *>(moe_cache)->prefetch_note(il, pred);
+            }
+        }
     } else {
         logits = probs_in;
     }
@@ -2781,6 +2797,11 @@ llm_graph_moe_cache_slots llm_graph_context::build_moe_cache_slots(
     ggml_tensor * ids = selected_experts;
     if (!ggml_is_contiguous(ids)) {
         ids = ggml_cont(ctx0, ids);
+    }
+    if (moe_cache->fetch_graph(selected_experts->ne[1])) {
+        // KS-CUDA host fetch: keep the selections so the cache can replay them after the ubatch
+        ggml_set_output(ids);
+        const_cast<llama_moe_cache *>(moe_cache)->fetch_note(il, slot_map, ids);
     }
     ids = ggml_reshape_1d(ctx0, ids, ggml_nelements(ids));
 
