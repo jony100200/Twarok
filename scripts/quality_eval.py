@@ -187,7 +187,7 @@ def ask(server: str, model_id: str, settings: dict, prompt: dict, timeout: float
                      {"role": "user", "content": prompt["prompt"]}],
         "temperature": settings.get("temperature", 0.0),
         "seed": settings.get("seed", 42),
-        "max_tokens": settings.get("max_tokens", 512),
+        "max_tokens": prompt.get("max_tokens", settings.get("max_tokens", 512)),
         "stream": False,
     }
     if prompt.get("tools"):
