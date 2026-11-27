@@ -1464,6 +1464,9 @@ struct ggml_backend_cuda_context {
     }
 };
 
+// KS-CUDA host fetch: the device address of the host experts behind a MoE cache view, nullptr if not registered
+const void * ggml_cuda_moe_host_ptr(const ggml_tensor * view);
+
 struct ggml_cuda_mm_fusion_args_host {
     const ggml_tensor * x_bias = nullptr;
     const ggml_tensor * gate = nullptr;
@@ -1489,6 +1492,9 @@ struct ggml_cuda_mm_fusion_args_device {
     const void * shared_gate = nullptr;
     float * shared_dst = nullptr;
     uint32_t shared_stride_col_dst = 0;
+    // KS-CUDA host fetch: an id -(e+1) reads expert e in place from pinned, mapped host memory at these device addresses
+    const void * x_host    = nullptr;
+    const void * gate_host = nullptr;
 };
 
 struct ggml_cuda_kernel_launch_params {
