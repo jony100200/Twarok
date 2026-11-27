@@ -602,6 +602,7 @@ impl MemoryProfile {
         if !self.active() {
             return Ok(ProfileLaunch {
                 args: Vec::new(),
+                env: Vec::new(),
                 receipt: Value::Null,
             });
         }
@@ -677,6 +678,7 @@ impl MemoryProfile {
         }
         Ok(ProfileLaunch {
             args,
+            env: Vec::new(),
             receipt: json!({
                 "schema": "twarok.ssd_vram_preflight.v1",
                 "memory_profile": self.name(),
@@ -794,6 +796,16 @@ impl MemoryProfile {
                 }
             }
         }
+        // CUDA + every planned host expert fits in RAM: pin them and copy predicted next-layer experts early.
+        let prefetch_env = moe_vram_prefetch_env(device, tier2_ram_mib.is_none(), host_expert_mib);
+        if prefetch_env.is_some() {
+            for idx in 0..args.len().saturating_sub(1) {
+                if args[idx] == "--load-mode" {
+                    args[idx + 1] = OsString::from("none");
+                }
+            }
+        }
+        let env = prefetch_env.clone().unwrap_or_default();
         if let Some(ram_mib) = tier2_ram_mib {
             // Tier-2 bounded RAM + Tier-3 parallel pread: keep virtual mmap instead of dio malloc,
             // cap ubatch-size to 512 to bound CUDA copy staging, and pass --moe-ram-mib.
@@ -809,9 +821,11 @@ impl MemoryProfile {
         }
         Ok(ProfileLaunch {
             args,
+            env,
             receipt: json!({
                 "schema": "twarok.gpu_moe_hot_preflight.v1",
                 "memory_profile": self.name(),
+                "moe_vram_prefetch": prefetch_env.is_some(),
                 "backend_flags_verified": true,
                 "gpu_device_enumerated": true,
                 "gpu_reported_free_mib": free,
@@ -902,12 +916,43 @@ impl MemoryProfile {
 #[derive(Debug)]
 pub struct ProfileLaunch {
     pub args: Vec<OsString>,
+    /// Environment for the native process (empty unless a plan needs engine opt-ins).
+    pub env: Vec<(OsString, OsString)>,
     pub receipt: Value,
+}
+
+/// Next-layer VRAM prefetch of the KS engine (LLAMA_MOE_VRAM_PREFETCH, engine 2f72f584a): the experts the next layer is
+/// predicted to need are copied to the GPU expert cache on a second CUDA stream while the current layer runs. It needs the
+/// host experts in pinned RAM (`--load-mode none`). Measured on an RTX 4060 Ti (PCIe 3.0 x8), Ornith 35B, exact output:
+/// +17 % / +9 % / +3 % decode at a 2 / 5 / 10 GB expert cache; neutral for a 122B streamed from NVMe, so it stays off
+/// when the experts do not fit in RAM. CUDA only (the copy path is CUDA streams/events); Vulkan and SYCL keep their plan.
+/// `TWAROK_MOE_PREFETCH=0` turns it off.
+pub fn moe_vram_prefetch_env(device: &str, experts_ram_resident: bool, host_expert_mib: u64) -> Option<Vec<(OsString, OsString)>> {
+    let opted_out = std::env::var("TWAROK_MOE_PREFETCH").map(|v| v == "0").unwrap_or(false);
+    if opted_out || !device.starts_with("CUDA") || !experts_ram_resident || host_expert_mib == 0 {
+        return None;
+    }
+    let pinned_mib = host_expert_mib + host_expert_mib / 10 + 1024; // experts + 10 % + 1 GiB for the engine's own host buffers
+    Some(vec![
+        (OsString::from("LLAMA_MOE_VRAM_PREFETCH"), OsString::from("1")),
+        (OsString::from("GGML_CUDA_MAX_PINNED_MB"), OsString::from(pinned_mib.to_string())),
+    ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moe_vram_prefetch_only_on_cuda_with_ram_resident_experts() {
+        let env = moe_vram_prefetch_env("CUDA0", true, 16_000).expect("CUDA + RAM-resident experts");
+        assert!(env.iter().any(|(k, v)| k == "LLAMA_MOE_VRAM_PREFETCH" && v == "1"));
+        assert!(env.iter().any(|(k, v)| k == "GGML_CUDA_MAX_PINNED_MB" && v == "18624"));
+        assert!(moe_vram_prefetch_env("CUDA0", false, 16_000).is_none(), "disk-streamed experts: off");
+        assert!(moe_vram_prefetch_env("Vulkan0", true, 16_000).is_none(), "Vulkan: off");
+        assert!(moe_vram_prefetch_env("SYCL0", true, 16_000).is_none(), "SYCL: off");
+        assert!(moe_vram_prefetch_env("CUDA0", true, 0).is_none(), "no host experts: off");
+    }
 
     #[test]
     fn host_ram_cap_refuses_below_floor_plus_one_gib() {
