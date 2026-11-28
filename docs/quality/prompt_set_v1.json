@@ -47,7 +47,7 @@
      "check": {"type": "contains_any", "any": ["শাপলা"], "min": 1, "script": "bengali", "script_ratio": 0.6}},
     {"id": "bn-02", "category": "bengali",
      "prompt": "একটি দোকানে ১২টি ডিমের দাম ১৪৪ টাকা। একই দামে ৫টি ডিমের দাম কত টাকা? শেষ লাইনে 'Final answer: <সংখ্যা>' লিখুন।",
-     "check": {"type": "final_answer", "accept": ["60", "60 টাকা", "৬০", "৬০ টাকা"]}},
+     "check": {"type": "final_answer", "accept": ["60", "60 টাকা", "৬০", "৬০ টাকা"], "forbid_any": ["৲"]}},
     {"id": "bn-03", "category": "bengali",
      "prompt": "Translate into Bengali: \"The sun rises in the east.\" Reply with the Bengali sentence only.",
      "check": {"type": "contains_any", "any": ["সূর্য", "পূর্ব"], "min": 2, "script": "bengali", "script_ratio": 0.8}},
