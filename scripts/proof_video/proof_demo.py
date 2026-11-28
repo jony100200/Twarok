@@ -28,11 +28,17 @@ def banner(title, subtitle=""):
     print(f"{CYAN}{RULE}{RESET}\n", flush=True)
 
 
+GPU_MEMORY_CMD = None  # set from the config's "gpu_memory_cmd" (a shell command printing one line)
+
+
 def gpu_memory():
-    """Used/total GPU memory as text, or 'n/a' where nvidia-smi is not available."""
+    """Used/total GPU memory as text: the config's gpu_memory_cmd, else nvidia-smi, else 'n/a'."""
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader"],
-                             capture_output=True, text=True, timeout=10).stdout.strip()
+        if GPU_MEMORY_CMD:
+            out = subprocess.run(GPU_MEMORY_CMD, shell=True, capture_output=True, text=True, timeout=10).stdout.strip()
+        else:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader"],
+                                 capture_output=True, text=True, timeout=10).stdout.strip()
         return out.splitlines()[0] if out else "n/a"
     except (OSError, subprocess.SubprocessError):
         return "n/a"
@@ -44,6 +50,46 @@ def swap_mib():
         return (int(info["SwapTotal"].split()[0]) - int(info["SwapFree"].split()[0])) / 1024.0
     except (OSError, KeyError, ValueError):
         return 0.0
+
+
+def server_command(act, cfg, port):
+    """The server command line. An optional "launcher" (.bat/.cmd/.sh) sets up the environment
+    (for example oneAPI for SYCL) and then runs the server with the arguments it is given."""
+    cmd = [act["server"]] + act.get("args", []) + cfg.get("common_args", []) + ["--host", "127.0.0.1", "--port", str(port)]
+    launcher = act.get("launcher")
+    if not launcher:
+        return cmd
+    if os.name == "nt" and launcher.lower().endswith((".bat", ".cmd")):
+        return ["cmd", "/c", launcher] + cmd
+    return [launcher] + cmd
+
+
+def stop_server(proc):
+    """Stop the server and everything it started (a launcher's child would otherwise keep the port)."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+class Tee:
+    """Copy everything printed to a log file (Windows has no tee)."""
+    def __init__(self, path):
+        self.f, self.out = open(path, "w", encoding="utf-8"), sys.stdout
+
+    def write(self, s):
+        self.out.write(s)
+        self.f.write(s)
+
+    def flush(self):
+        self.out.flush()
+        self.f.flush()
 
 
 def wait_ready(base, proc, timeout):
@@ -110,7 +156,7 @@ def run_act(cfg, act):
     for badge in act.get("badges", []):
         print(f"  {GREEN}*{RESET} {badge}")
     print(f"\n{DIM}Starting the engine...{RESET}", flush=True)
-    cmd = [act["server"]] + act.get("args", []) + cfg.get("common_args", []) + ["--host", "127.0.0.1", "--port", str(port)]
+    cmd = server_command(act, cfg, port)
     env = dict(os.environ, **{k: str(v) for k, v in act.get("env", {}).items()})
     swap0 = swap_mib()
     log = open(cfg.get("server_log", os.devnull), "w")
@@ -134,12 +180,7 @@ def run_act(cfg, act):
         time.sleep(cfg.get("pause_s", 5))
         return res
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        stop_server(proc)
         log.close()
         time.sleep(1.5)
 
@@ -149,8 +190,15 @@ def main():
     ap.add_argument("config")
     ap.add_argument("--summary", default="proof_summary.json")
     ap.add_argument("--acts", default="", help="comma-separated act names to run (default: all)")
+    ap.add_argument("--log", default="", help="also write the console to this file")
     a = ap.parse_args()
+    if os.name == "nt":
+        os.system("")  # turn on ANSI colours in older Windows consoles
+    if a.log:
+        sys.stdout = Tee(a.log)
     cfg = json.load(open(a.config, encoding="utf-8"))
+    global GPU_MEMORY_CMD
+    GPU_MEMORY_CMD = cfg.get("gpu_memory_cmd")
     wanted = [x for x in a.acts.split(",") if x]
     acts = [act for act in cfg["acts"] if not wanted or act["name"] in wanted]
     banner(cfg.get("title", "LIVE PROOF"), cfg.get("subtitle", ""))

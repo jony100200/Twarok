@@ -1,30 +1,97 @@
 {
   "title": "NEW MODELS ON OUR OWN ENGINE  -  LIVE",
   "subtitle": "same prompt, same machine, live tokens",
-  "intro_lines": ["Machine : <CPU>  |  <RAM>  |  <GPU>", "Engine  : Twarok native build"],
+  "intro_lines": [
+    "Machine : <CPU>  |  <RAM>  |  <GPU>",
+    "Engine  : Twarok native build"
+  ],
   "port": 8099,
-  "common_args": ["-c", "8192", "-np", "1", "-fa", "on", "--jinja", "--reasoning", "off"],
-  "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "none"},
+  "common_args": [
+    "-c",
+    "8192",
+    "-np",
+    "1",
+    "-fa",
+    "on",
+    "--jinja",
+    "--reasoning",
+    "off"
+  ],
+  "chat_template_kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "none"
+  },
   "prompt": "Write a Python function that returns the n-th Fibonacci number using a loop. Reply with only the code.",
   "max_tokens": 400,
-  "warmup": {"prompt": "Explain how a CPU cache works in about 150 words.", "max_tokens": 220},
+  "warmup": {
+    "prompt": "Explain how a CPU cache works in about 150 words.",
+    "max_tokens": 220
+  },
   "acts": [
     {
       "name": "moe_fits_card",
       "title": "MODEL A  (fits on the card)",
       "subtitle": "the engine fits the whole model to the GPU",
-      "badges": ["Greedy, thinking off"],
+      "badges": [
+        "Greedy, thinking off"
+      ],
       "server": "<path to llama-server>",
-      "args": ["-m", "<path to model-a.gguf>", "--fit", "on", "--fit-target", "512", "-b", "256", "-ub", "256"]
+      "args": [
+        "-m",
+        "<path to model-a.gguf>",
+        "--fit",
+        "on",
+        "--fit-target",
+        "512",
+        "-b",
+        "256",
+        "-ub",
+        "256"
+      ]
     },
     {
       "name": "moe_bigger_than_card",
       "title": "MODEL B  (bigger than the card)",
       "subtitle": "experts in RAM, the busy ones cached on the GPU",
-      "badges": ["GPU expert cache + next-layer prefetch", "Greedy, thinking off"],
+      "badges": [
+        "GPU expert cache + next-layer prefetch",
+        "Greedy, thinking off"
+      ],
       "server": "<path to llama-server>",
-      "args": ["-m", "<path to model-b.gguf>", "-ngl", "999", "--cpu-moe", "--moe-cache-mib", "10240", "--load-mode", "none"],
-      "env": {"LLAMA_MOE_VRAM_PREFETCH": "1", "GGML_CUDA_MAX_PINNED_MB": "24000"}
+      "args": [
+        "-m",
+        "<path to model-b.gguf>",
+        "-ngl",
+        "999",
+        "--cpu-moe",
+        "--moe-cache-mib",
+        "10240",
+        "--load-mode",
+        "none"
+      ],
+      "env": {
+        "LLAMA_MOE_VRAM_PREFETCH": "1",
+        "GGML_CUDA_MAX_PINNED_MB": "24000"
+      }
+    },
+    {
+      "name": "windows_sycl",
+      "title": "MODEL C  (Windows, Intel GPU via SYCL)",
+      "subtitle": "a launcher sets up oneAPI, then starts the server",
+      "badges": [
+        "Greedy, thinking off"
+      ],
+      "launcher": "<path to env_then_run.bat>",
+      "server": "<path to llama-server.exe>",
+      "args": [
+        "-m",
+        "<path to model-c.gguf>",
+        "--fit",
+        "on",
+        "-fa",
+        "off"
+      ]
     }
-  ]
+  ],
+  "gpu_memory_cmd": null
 }
