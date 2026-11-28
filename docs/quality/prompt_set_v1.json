@@ -5,7 +5,7 @@
   "settings": {
     "temperature": 0.0,
     "seed": 42,
-    "max_tokens": 512,
+    "max_tokens": 1024,
     "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "none"},
     "system": "You are a careful assistant. Answer concisely. When the question asks for a final answer, end your reply with a line of the form 'Final answer: <answer>'."
   },
@@ -78,10 +78,10 @@
      "prompt": "What is 7 times 8?",
      "tools": [{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "unit": {"type": "string"}}, "required": ["city", "unit"]}}}],
      "check": {"type": "no_tool_call", "contains_any": ["56"], "min": 1}},
-    {"id": "game-01", "category": "gamedev", "max_tokens": 1500,
+    {"id": "game-01", "category": "gamedev", "max_tokens": 2000,
      "prompt": "Write a Unity C# MonoBehaviour PlayerController for a third-person character: walk with WASD relative to the camera, jump with Space only when grounded, and apply gravity, using CharacterController. Reply with one ```csharp code block.",
      "check": {"type": "contains_any", "any": ["CharacterController", "Input.GetAxis", "isGrounded", "Physics.gravity", "gravity", "Camera.main", ".Move(", "Jump"], "min": 6}},
-    {"id": "game-02", "category": "gamedev", "max_tokens": 1200,
+    {"id": "game-02", "category": "gamedev", "max_tokens": 2000,
      "prompt": "Write a Godot 4 GDScript for a CharacterBody2D platformer player: left/right movement, jump when on the floor, and gravity from the project settings. Reply with one ```gdscript code block.",
      "check": {"type": "contains_any", "any": ["extends CharacterBody2D", "move_and_slide()", "is_on_floor()", "velocity", "Input.is_action_just_pressed", "ProjectSettings.get_setting", "_physics_process"], "min": 6}},
     {"id": "game-03", "category": "gamedev",
@@ -90,7 +90,7 @@
     {"id": "game-04", "category": "gamedev",
      "prompt": "A Unity game runs its FixedUpdate at the default fixed timestep. How many times per second is FixedUpdate called? Give the number only.",
      "check": {"type": "final_answer", "accept": ["50"]}},
-    {"id": "game-05", "category": "gamedev", "max_tokens": 1200,
+    {"id": "game-05", "category": "gamedev", "max_tokens": 2000,
      "prompt": "Write a Unity C# script that spawns an enemy prefab at a random point on a circle of radius 10 around the player every 3 seconds, using a coroutine. Reply with one ```csharp code block.",
      "check": {"type": "contains_any", "any": ["IEnumerator", "StartCoroutine", "WaitForSeconds(3", "Instantiate(", "Random.insideUnitCircle", "Random.Range", "Mathf.Cos", "Mathf.Sin"], "min": 4}}
   ]
