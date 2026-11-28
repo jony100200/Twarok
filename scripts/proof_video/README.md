@@ -10,7 +10,14 @@ scripts/proof_video/record.sh ~/.config/twarok/proof_video/my_models.json ~/Vide
 - **Config:** keep your real config outside the repo, because it holds your machine's paths.
 - **Demo only:** `proof_demo.py <config>` runs the demo without recording.
 - **Selected acts:** `record.sh ... act1,act2` records only those acts.
-- **Requirements:** Linux with X11, ffmpeg, and gnome-terminal or xterm.
+- **Linux:** `record.sh <config> <out_dir> [acts]`. Needs X11, ffmpeg, and gnome-terminal or xterm. Uses NVENC if it exists, else x264.
+- **Windows:** `record.ps1 <config> <out_dir> [acts]`. Needs ffmpeg (PATH or `$env:FFMPEG`) and Python. Opens the demo in a maximised Windows Terminal and captures the desktop with gdigrab.
+  - Encoder order: `h264_amf`, `h264_qsv`, `h264_nvenc`, then x264. `$env:PROOF_ENCODER` forces one.
+  - Pick an encoder that is not on the inference GPU, so the measurement stays fair.
+- **Config extras:**
+  - `"launcher"` (per act): a .bat/.cmd/.sh that sets up the environment (e.g. oneAPI for SYCL) and then runs the command it is given.
+  - `"gpu_memory_cmd"`: a shell command printing one line of GPU memory, for GPUs without nvidia-smi.
+  - `"server_log"`: where server output goes.
 - **Busy GPU:** if other jobs use the GPU, stop them with the `PROOF_BEFORE` and `PROOF_AFTER` hooks so the measurement is fair.
 
 ## Getting honest numbers (learned the hard way)
