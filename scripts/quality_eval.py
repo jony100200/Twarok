@@ -140,6 +140,10 @@ def match_argument(expected, got) -> bool:
 
 
 def grade(check: dict, content: str, tool_calls: list) -> tuple[bool, str]:
+    # forbid_any: text that must not appear anywhere in the answer (e.g. a corrupted digit), checked first
+    bad = [w for w in check.get("forbid_any", []) if w in content]
+    if bad:
+        return False, f"forbidden text {bad!r}"
     kind = check["type"]
     if kind == "python_tests":
         if not EXEC_UNTRUSTED["enabled"]:
