@@ -65,9 +65,12 @@ pub fn enforce_correctness(receipt: &Value) -> Result<()> {
         "arithmetic correctness gate is not valid for long-decode workload"
     );
     ensure!(
-        receipt["all_output_pairs_match"] == true
-            && receipt["arithmetic_fixture"]["all_correct"] == true,
-        "strict acceptance failed: paired outputs must match and both answer the arithmetic fixture correctly"
+        receipt["all_output_pairs_match"] == true,
+        "strict acceptance failed: direct and gateway output parity not verified"
+    );
+    ensure!(
+        receipt["arithmetic_fixture"]["all_correct"] == true,
+        "strict acceptance failed: matching outputs did not satisfy the exact-answer arithmetic fixture"
     );
     Ok(())
 }
@@ -868,7 +871,10 @@ mod tests {
         assert_eq!(report["all_output_pairs_match"], true);
         assert_eq!(report["arithmetic_fixture"]["all_correct"], false);
         assert_eq!(report["arithmetic_fixture"]["direct_exact_matches"], 0);
-        assert!(enforce_correctness(&report).is_err());
+        assert!(enforce_correctness(&report)
+            .unwrap_err()
+            .to_string()
+            .contains("matching outputs did not satisfy"));
         d.abort();
         g.abort();
     }
@@ -894,7 +900,10 @@ mod tests {
         .unwrap();
         assert_eq!(report["all_output_pairs_match"], false);
         assert_eq!(report["arithmetic_fixture"]["direct_exact_matches"], 1);
-        assert!(enforce_correctness(&report).is_err());
+        assert!(enforce_correctness(&report)
+            .unwrap_err()
+            .to_string()
+            .contains("output parity not verified"));
         d.abort();
         g.abort();
     }
