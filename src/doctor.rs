@@ -10,7 +10,7 @@
 use crate::{
     gguf, memory,
     memory_profile::MemoryProfile,
-    probe::{self, BackendKind},
+    native_backend_probe::{self, BackendKind},
     run,
 };
 use anyhow::{Context, Result};
@@ -133,7 +133,7 @@ pub async fn run(options: DoctorOptions) -> Result<Report> {
             );
             None
         }
-        Ok(server) => match probe::probe_server_binary(&server).await {
+        Ok(server) => match native_backend_probe::probe_server_binary(&server).await {
             Err(error) => {
                 report.say(
                     Verdict::Fail,
@@ -420,7 +420,7 @@ fn model_section(
         "model",
         format!("{} ({arch}, {model_mib} MiB on disk)", model.display()),
     );
-    let fs_info = crate::calibrate::detect_mount_fs(model);
+    let fs_info = crate::hardware_calibration::detect_mount_fs(model);
     if let Some(fs) = &fs_info {
         if fs.is_fuse_ntfs {
             report.say(
@@ -545,7 +545,9 @@ fn hot_plan_lines(
     )
     .then(|| MemoryProfile::plan_hot_cache_first(weight_mib, expert_mib, layers, kv_mib, free))
     .flatten();
-    match cache_first.or_else(|| MemoryProfile::plan_hot_experts(weight_mib, expert_mib, layers, kv_mib, free)) {
+    match cache_first
+        .or_else(|| MemoryProfile::plan_hot_experts(weight_mib, expert_mib, layers, kv_mib, free))
+    {
         None => {
             report.say(
                 Verdict::Fail,
@@ -584,7 +586,9 @@ fn hot_plan_lines(
             report.say(
                 if host_ok { Verdict::Ok } else { Verdict::Fail },
                 "plan",
-                format!("gpu-moe-hot: {placement}; KV estimate {kv_mib} MiB ({kv_source}); {ram_desc}"),
+                format!(
+                    "gpu-moe-hot: {placement}; KV estimate {kv_mib} MiB ({kv_source}); {ram_desc}"
+                ),
             );
             if !host_ok {
                 report.note("fix: free host RAM, lower --context-size, or choose a smaller quant");

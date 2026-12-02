@@ -7,7 +7,7 @@
 //! plan with an explicit layer count, and runs at 8k context; a dense model
 //! that fits with 2 GiB to spare is fully resident, otherwise the native
 //! `--fit` tiered profile places it. Nothing here allocates GPU memory.
-use crate::{memory_profile::MemoryProfile, probe::BackendKind};
+use crate::{memory_profile::MemoryProfile, native_backend_probe::BackendKind};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

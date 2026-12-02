@@ -60,7 +60,10 @@ fn parse<R: BufRead>(mut reader: R, options: &Options) -> Result<Trace> {
             break;
         }
         number += 1;
-        ensure!(size <= MAX_LINE, "line {number}: longer than {MAX_LINE} bytes");
+        ensure!(
+            size <= MAX_LINE,
+            "line {number}: longer than {MAX_LINE} bytes"
+        );
         let mut words = line.split_ascii_whitespace();
         let Some(first) = words.next() else {
             continue;

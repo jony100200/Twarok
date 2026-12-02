@@ -30,9 +30,15 @@ impl ClientApp {
 
 fn validate_local_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).context("invalid endpoint URL")?;
-    ensure!(url.scheme() == "http", "endpoint URL must start with http://");
     ensure!(
-        matches!(url.host_str(), Some("127.0.0.1" | "::1" | "[::1]" | "localhost")),
+        url.scheme() == "http",
+        "endpoint URL must start with http://"
+    );
+    ensure!(
+        matches!(
+            url.host_str(),
+            Some("127.0.0.1" | "::1" | "[::1]" | "localhost")
+        ),
         "twarok connect targets loopback local servers only"
     );
     Ok(url)
@@ -86,9 +92,15 @@ pub fn render_snippets(app: ClientApp, url: &str, model: &str) -> Result<Value> 
     });
 
     Ok(match app {
-        ClientApp::ClaudeCode => json!({ "app": "claude-code", "url": root, "model": model, "config": claude }),
-        ClientApp::Codex => json!({ "app": "codex", "url": openai_v1, "model": model, "config": codex }),
-        ClientApp::OpenCode => json!({ "app": "opencode", "url": openai_v1, "model": model, "config": opencode }),
+        ClientApp::ClaudeCode => {
+            json!({ "app": "claude-code", "url": root, "model": model, "config": claude })
+        }
+        ClientApp::Codex => {
+            json!({ "app": "codex", "url": openai_v1, "model": model, "config": codex })
+        }
+        ClientApp::OpenCode => {
+            json!({ "app": "opencode", "url": openai_v1, "model": model, "config": opencode })
+        }
         ClientApp::Zed => json!({ "app": "zed", "url": openai_v1, "model": model, "config": zed }),
         ClientApp::All => json!({
             "openai_base_url": openai_v1,
@@ -120,8 +132,16 @@ pub async fn verify_live_endpoint(url: &str, model: &str, timeout_seconds: u64) 
         "max_tokens": 16,
         "temperature": 0.0,
     });
-    let resp = client.post(chat_url.clone()).json(&probe_body).send().await?;
-    ensure!(resp.status().is_success(), "chat check failed with {}", resp.status());
+    let resp = client
+        .post(chat_url.clone())
+        .json(&probe_body)
+        .send()
+        .await?;
+    ensure!(
+        resp.status().is_success(),
+        "chat check failed with {}",
+        resp.status()
+    );
     let chat_json: Value = resp.json().await?;
     let chat_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -150,7 +170,11 @@ pub async fn verify_live_endpoint(url: &str, model: &str, timeout_seconds: u64) 
         "temperature": 0.0
     });
     let resp2 = client.post(chat_url).json(&tool_body).send().await?;
-    ensure!(resp2.status().is_success(), "tool-call check failed with {}", resp2.status());
+    ensure!(
+        resp2.status().is_success(),
+        "tool-call check failed with {}",
+        resp2.status()
+    );
     let tool_json: Value = resp2.json().await?;
     let tool_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
@@ -178,8 +202,14 @@ mod tests {
         let out = render_snippets(ClientApp::All, "http://127.0.0.1:8098", "ornith-122b").unwrap();
         assert_eq!(out["openai_base_url"], "http://127.0.0.1:8098/v1");
         assert_eq!(out["anthropic_base_url"], "http://127.0.0.1:8098");
-        assert!(out["clients"]["claude_code"]["shell"].as_str().unwrap().contains("127.0.0.1:8098"));
-        assert!(out["clients"]["codex"]["config_toml"].as_str().unwrap().contains("wire_api = \"responses\""));
+        assert!(out["clients"]["claude_code"]["shell"]
+            .as_str()
+            .unwrap()
+            .contains("127.0.0.1:8098"));
+        assert!(out["clients"]["codex"]["config_toml"]
+            .as_str()
+            .unwrap()
+            .contains("wire_api = \"responses\""));
     }
 
     #[test]

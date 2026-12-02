@@ -4,9 +4,9 @@
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::Path,
 };
 
@@ -46,39 +46,48 @@ struct Layer {
     accesses: u64,
     prev_hits: u64,
     prev_accesses: u64,
-    previous: BTreeSet<usize>,
+    previous: Vec<u16>,
     segment_calls: usize,
-    counts: BTreeMap<usize, u64>,
+    counts: BTreeMap<u16, u64>,
     oracle_hits: u64,
     segments: u64,
 }
 
 impl Layer {
-    fn feed(&mut self, ids: BTreeSet<usize>, options: Options) {
+    fn feed(&mut self, ids: &mut Vec<u16>, options: Options, frequency: &mut Vec<u64>) {
         self.calls += 1;
         self.accesses += ids.len() as u64;
         if self.calls > 1 {
-            self.prev_hits += ids.iter().filter(|id| self.previous.contains(id)).count() as u64;
+            self.prev_hits += ids
+                .iter()
+                .filter(|id| self.previous.binary_search(id).is_ok())
+                .count() as u64;
             self.prev_accesses += ids.len() as u64;
         }
-        for &id in &ids {
+        for &id in ids.iter() {
             *self.counts.entry(id).or_default() += 1;
         }
-        self.previous = ids;
+        // Reuse both allocations: the old callback storage becomes the next scratch buffer.
+        std::mem::swap(&mut self.previous, ids);
         self.segment_calls += 1;
         if self.segment_calls == options.segment_lookups {
-            self.finish(options.cache_entries);
+            self.finish(options.cache_entries, frequency);
         }
     }
 
-    fn finish(&mut self, cache: usize) {
+    fn finish(&mut self, cache: usize, frequency: &mut Vec<u64>) {
         if self.segment_calls == 0 {
             return;
         }
         // Hindsight-only fixed set, not a deployable/causal cache.
-        let mut frequency: Vec<_> = self.counts.iter().map(|(&id, &n)| (id, n)).collect();
-        frequency.sort_unstable_by(|(a, na), (b, nb)| nb.cmp(na).then(a.cmp(b)));
-        self.oracle_hits += frequency.iter().take(cache).map(|(_, n)| *n).sum::<u64>();
+        frequency.clear();
+        frequency.extend(self.counts.values().copied());
+        let keep = cache.min(frequency.len());
+        // Only the sum of the largest frequencies matters, not their ordering.
+        if keep < frequency.len() {
+            frequency.select_nth_unstable_by(keep, |a, b| b.cmp(a));
+        }
+        self.oracle_hits += frequency[..keep].iter().sum::<u64>();
         self.counts.clear();
         self.segment_calls = 0;
         self.segments += 1;
@@ -103,15 +112,23 @@ fn analyse_reader<R: BufRead>(mut reader: R, options: Options) -> Result<Value> 
     let mut raw = 0u64;
     let mut unique = 0u64;
     let mut line = String::new();
+    let mut selected = Vec::<u16>::new();
+    let mut frequency = Vec::<u64>::new();
+    let mut bytes_read = 0u64;
     loop {
         line.clear();
-        let size = reader.read_line(&mut line)?;
+        // Cap each read before allocating; also enforce the total even for a growing file.
+        let size = reader
+            .by_ref()
+            .take((MAX_LINE + 1) as u64)
+            .read_line(&mut line)?;
         if size == 0 {
             break;
         }
         lines += 1;
+        bytes_read += size as u64;
         ensure!(
-            lines <= MAX_LINES && size <= MAX_LINE,
+            lines <= MAX_LINES && size <= MAX_LINE && bytes_read <= MAX_FILE,
             "trace line or file limit exceeded at {lines}"
         );
         let mut words = line.split_ascii_whitespace();
@@ -129,7 +146,7 @@ fn analyse_reader<R: BufRead>(mut reader: R, options: Options) -> Result<Value> 
             (1..=4096).contains(&n),
             "line {lines}: invalid number of ids"
         );
-        let mut selected = BTreeSet::new();
+        selected.clear();
         for _ in 0..n {
             let expert = words
                 .next()
@@ -140,15 +157,20 @@ fn analyse_reader<R: BufRead>(mut reader: R, options: Options) -> Result<Value> 
                 expert < options.expert_count,
                 "line {lines}: expert outside configured range"
             );
-            selected.insert(expert);
+            selected.push(expert as u16);
         }
         ensure!(words.next().is_none(), "line {lines}: extra fields");
+        selected.sort_unstable();
+        selected.dedup();
         if !layers.contains_key(&layer) {
             ensure!(layers.len() < MAX_LAYERS, "too many layers");
         }
         raw += n as u64;
         unique += selected.len() as u64;
-        layers.entry(layer).or_default().feed(selected, options);
+        layers
+            .entry(layer)
+            .or_default()
+            .feed(&mut selected, options, &mut frequency);
     }
     ensure!(lines != 0, "empty trace");
     let mut per_layer = Vec::with_capacity(layers.len());
@@ -157,7 +179,7 @@ fn analyse_reader<R: BufRead>(mut reader: R, options: Options) -> Result<Value> 
     let mut prev_accesses = 0;
     let mut segments = 0;
     for (layer, stats) in &mut layers {
-        stats.finish(options.cache_entries);
+        stats.finish(options.cache_entries, &mut frequency);
         oracle_hits += stats.oracle_hits;
         prev_hits += stats.prev_hits;
         prev_accesses += stats.prev_accesses;
@@ -246,6 +268,32 @@ mod tests {
         let r = run("10 3 3 3 3", 8, 2, 10).unwrap();
         assert!(r["previous_callback_recall"].is_null());
         assert_eq!(r["hindsight_fixed_set_coverage"], 1.0);
+    }
+
+    #[test]
+    fn compact_ids_preserve_maximum_expert_and_reused_layer_buffers() {
+        let r = run("0 4 65535 2 65535 1\n1 2 3 2\n0 3 2 65535 4\n", 65536, 2, 2).unwrap();
+        assert_eq!(r["selected_ids"], 9);
+        assert_eq!(r["distinct_within_callback_accesses"], 8);
+        assert_eq!(r["duplicates_removed_within_callbacks"], 1);
+        assert_eq!(r["previous_callback_recall"], 2.0 / 3.0);
+        assert_eq!(r["hindsight_fixed_set_coverage"], 0.75);
+    }
+
+    #[test]
+    fn oversized_line_is_rejected_without_reading_the_remainder() {
+        let data = vec![b' '; MAX_LINE * 4];
+        let mut reader = Cursor::new(data);
+        assert!(analyse_reader(
+            &mut reader,
+            Options {
+                expert_count: 8,
+                cache_entries: 1,
+                segment_lookups: 2,
+            }
+        )
+        .is_err());
+        assert_eq!(reader.position(), (MAX_LINE + 1) as u64);
     }
 
     #[test]

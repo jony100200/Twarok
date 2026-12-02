@@ -46,12 +46,17 @@ fn count<R: BufRead>(mut reader: R, options: &Options) -> Result<(BTreeMap<u64, 
             break;
         }
         number += 1;
-        ensure!(size <= MAX_LINE, "line {number}: longer than {MAX_LINE} bytes");
+        ensure!(
+            size <= MAX_LINE,
+            "line {number}: longer than {MAX_LINE} bytes"
+        );
         let mut words = line.split_ascii_whitespace();
         let Some(first) = words.next() else {
             continue;
         };
-        let layer = first.parse::<u64>().with_context(|| format!("line {number}: invalid layer"))?;
+        let layer = first
+            .parse::<u64>()
+            .with_context(|| format!("line {number}: invalid layer"))?;
         let n = words
             .next()
             .with_context(|| format!("line {number}: missing count"))?
@@ -61,13 +66,25 @@ fn count<R: BufRead>(mut reader: R, options: &Options) -> Result<(BTreeMap<u64, 
             skipped += 1;
             continue;
         }
-        let row = counts.entry(layer).or_insert_with(|| vec![0; options.expert_count]);
+        let row = counts
+            .entry(layer)
+            .or_insert_with(|| vec![0; options.expert_count]);
         let mut seen = 0usize;
         for word in words {
-            let id = word.parse::<usize>().with_context(|| format!("line {number}: invalid expert id"))?;
-            ensure!(id < options.expert_count, "line {number}: expert {id} is not below {}", options.expert_count);
+            let id = word
+                .parse::<usize>()
+                .with_context(|| format!("line {number}: invalid expert id"))?;
+            ensure!(
+                id < options.expert_count,
+                "line {number}: expert {id} is not below {}",
+                options.expert_count
+            );
             let rank = seen % options.expert_used;
-            row[id] += if options.weigh_by_rank { (options.expert_used - rank) as u64 } else { 1 };
+            row[id] += if options.weigh_by_rank {
+                (options.expert_used - rank) as u64
+            } else {
+                1
+            };
             seen += 1;
         }
         ensure!(seen == n, "line {number}: {seen} ids for a count of {n}");
@@ -85,8 +102,14 @@ fn keep_of(row: &[u64], keep: usize) -> Vec<usize> {
 }
 
 pub fn plan<R: BufRead>(reader: R, options: &Options) -> Result<(Value, String)> {
-    ensure!(options.expert_count > 0 && options.expert_used > 0, "expert counts must be positive");
-    ensure!(options.expert_used <= options.expert_count, "experts per token exceed the expert count");
+    ensure!(
+        options.expert_count > 0 && options.expert_used > 0,
+        "expert counts must be positive"
+    );
+    ensure!(
+        options.expert_used <= options.expert_count,
+        "experts per token exceed the expert count"
+    );
     ensure!(
         options.keep_fraction > 0.0 && options.keep_fraction <= 1.0,
         "keep fraction must be above 0 and at most 1"
@@ -102,7 +125,11 @@ pub fn plan<R: BufRead>(reader: R, options: &Options) -> Result<(Value, String)>
         let kept = keep_of(row, keep);
         let total: u64 = row.iter().sum();
         let covered: u64 = kept.iter().map(|&e| row[e]).sum();
-        let share = if total == 0 { 1.0 } else { covered as f64 / total as f64 };
+        let share = if total == 0 {
+            1.0
+        } else {
+            covered as f64 / total as f64
+        };
         worst = worst.min(share);
         uses_all += total;
         uses_kept += covered;
@@ -138,7 +165,10 @@ pub fn plan<R: BufRead>(reader: R, options: &Options) -> Result<(Value, String)>
 
 pub fn run(trace: &Path, out: &Path, options: &Options) -> Result<Value> {
     let meta = std::fs::metadata(trace).context("routing trace missing")?;
-    ensure!(meta.is_file() && meta.len() <= MAX_FILE, "routing trace is not a file of at most 1 GiB");
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_FILE,
+        "routing trace is not a file of at most 1 GiB"
+    );
     let (mut report, text) = plan(BufReader::new(File::open(trace)?), options)?;
     let mut file = File::create(out).context("cannot write the keep list")?;
     file.write_all(text.as_bytes())?;
@@ -152,7 +182,13 @@ mod tests {
     use std::io::Cursor;
 
     fn options(keep_fraction: f64) -> Options {
-        Options { expert_count: 8, expert_used: 2, keep_fraction, expert_bytes: Some(100), weigh_by_rank: false }
+        Options {
+            expert_count: 8,
+            expert_used: 2,
+            keep_fraction,
+            expert_bytes: Some(100),
+            weigh_by_rank: false,
+        }
     }
 
     #[test]

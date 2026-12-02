@@ -77,6 +77,14 @@ class PortableSourceImportTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             importer.safe_source_path("/outside/private.txt")
 
+    def test_server_cidr_comment_does_not_exempt_private_hosts(self) -> None:
+        name = "tools/server/server-common.cpp"
+        importer.audit_text(name, b"guard(); // 192.168.0.0/16")
+        with self.assertRaisesRegex(RuntimeError, "privacy review required"):
+            importer.audit_text(name, b'connect("192.168.3.7"); // 192.168.0.0/16')
+        with self.assertRaisesRegex(RuntimeError, "privacy review required"):
+            importer.audit_text("other.cpp", b"// 192.168.0.0/16")
+
     def test_privacy_gate_refuses_private_hosts_without_echoing_values(self) -> None:
         for data in [b"host 192.168.1.25", b"location C:\\Users\\private", b"/home/someone/config"]:
             with self.subTest(value=data):

@@ -22,4 +22,4 @@ November 24 development service on RTX 4060 Ti 16 GB, Ornith 35B IQ4_XS, 10 GB e
 
 Keep the model file, hardware, context, prompt corpus, output budget and sampling settings identical. Measure quality, startup, warm/cold throughput, first-token latency and peak RAM/VRAM. For agents include all planning requests, tool calls, retries and total task completion time. Do not interpret synthetic schema bytes as model token savings.
 
-Historical methods: [expert placement](maintainers/HOT_EXPERTS.md), [research and corrections](maintainers/RESEARCH.md), [reproduction guide](maintainers/REAL_MODEL_ACCEPTANCE.md).
+For the B60 constrained-memory comparison, the cache-on settings were `--n-cpu-moe 8 --moe-cache-mib 3072 --flash-attn on -b 2048 -ub 2048`. The automatic planner must still be tested separately from this hand-tuned configuration. See the [command reference](REFERENCE.md) and [reproduction guide](maintainers/REAL_MODEL_ACCEPTANCE.md).

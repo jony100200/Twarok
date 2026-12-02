@@ -73,7 +73,7 @@ Twarok can verify that sealed bundle independently, without a private Git
 checkout, through:
 
 ```sh
-python scripts/import_native_bundle.py --bundle PATH_TO_EXTRACTED_PRIVATE_BUNDLE
+cargo run --locked -- native-bundle --bundle PATH_TO_EXTRACTED_PRIVATE_BUNDLE
 ```
 
 The default is a **dry-run**, which rejects missing, added, renamed, modified,
@@ -104,7 +104,7 @@ path traversal, and replaces the staged native directory without mixing
 unrelated files. The manifest then records the new content digest.
 
 ```sh
-python scripts/verify_engine_snapshot.py
+cargo run --locked -- native-snapshot
 python -m unittest discover -s scripts -p "test_*.py"
 ```
 
@@ -120,7 +120,7 @@ refer to a developer's drive letter or a fixed local model installation.
 
 A SYCL or CUDA engine build additionally needs vendor runtime DLLs that are not
 ggml/llama/mtmd names, so a bundle built without them exits with
-`STATUS_DLL_NOT_FOUND`. `scripts/package_release.py build` accepts repeatable
+`STATUS_DLL_NOT_FOUND`. `twarok release-build` accepts repeatable
 `--runtime-dir PATH` and `--runtime-lib NAME` options; each requested name must
 match the strict vendor allowlist, exist in exactly one supplied directory, and is
 then recorded under `runtime_libraries` in `MANIFEST.json` and named in the bundle's

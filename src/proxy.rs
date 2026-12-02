@@ -1,4 +1,4 @@
-use crate::{config::Config, grant::ExecutionGrant};
+use crate::{config::Config, execution_grant::ExecutionGrant};
 use anyhow::Result;
 use async_stream::stream;
 use axum::{
@@ -210,18 +210,18 @@ pub fn router_with_grant(
         // Engine counters (Prometheus text), read-only: expert-cache hit rate
         // and token totals, so a client sees the same numbers the operator does.
         .route("/metrics", get(forward))
-        .with_state(state))
+        .with_state(Arc::new(state)))
 }
 
 async fn health() -> impl IntoResponse {
     Json(json!({"status": "UP", "mode": "proxy"}))
 }
 
-async fn stats(State(state): State<AppState>) -> impl IntoResponse {
+async fn stats(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.stats.report(state.limits.max_in_flight))
 }
 
-async fn status(State(state): State<AppState>) -> impl IntoResponse {
+async fn status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let bounded = state.grant.as_ref();
     Json(json!({
         "schema": "twarok.gateway_status.v1",
@@ -235,7 +235,7 @@ async fn status(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 // Discovery reachability and the granted model ID are not proof of token generation.
-async fn ready(State(state): State<AppState>) -> Response {
+async fn ready(State(state): State<Arc<AppState>>) -> Response {
     if state
         .grant
         .as_ref()
@@ -243,7 +243,7 @@ async fn ready(State(state): State<AppState>) -> Response {
     {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "execution grant expired");
     }
-    let mut target = state.upstream;
+    let mut target = state.upstream.clone();
     target.set_path("/v1/models");
     match state
         .client
@@ -311,7 +311,7 @@ fn failure(status: StatusCode, message: &'static str) -> Response {
     (status, Json(json!({"error": {"message": message}}))).into_response()
 }
 
-async fn forward(State(state): State<AppState>, request: Request<Body>) -> Response {
+async fn forward(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
     // The permit lives in the streaming response until completion or disconnect.
     let permit = match state.slots.clone().try_acquire_owned() {
         Ok(permit) => permit,
@@ -345,7 +345,7 @@ async fn forward(State(state): State<AppState>, request: Request<Body>) -> Respo
         }
     }
 
-    let mut target = state.upstream;
+    let mut target = state.upstream.clone();
     target.set_path(parts.uri.path());
     target.set_query(parts.uri.query());
 

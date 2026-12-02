@@ -389,4 +389,4 @@ The `serve` options `--max-in-flight`, `--upstream-timeout-seconds` and `--strea
 
 ## Further help
 
-[Getting started](GETTING_STARTED.md) ? [Agent integration](AGENT_INTEGRATION.md) ? [Maintainer instructions](maintainers/RELEASE.md)
+[Getting started](GETTING_STARTED.md) | [Agent integration](AGENT_INTEGRATION.md) | [Maintainer instructions](maintainers/RELEASE.md)
