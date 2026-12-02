@@ -32,6 +32,7 @@ pub mod repository_privacy;
 pub mod routing_trace;
 pub mod run;
 pub mod serving;
+pub mod tool_plan;
 #[cfg(windows)]
 pub(crate) mod windows_gpu;
 pub mod windows_imports;

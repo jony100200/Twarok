@@ -207,6 +207,7 @@ pub fn router_with_grant(
         .route("/v1/completions", post(forward))
         .route("/v1/embeddings", post(forward))
         .route("/v1/decision", post(forward))
+        .route("/twarok/v1/tool-plan", post(tool_plan))
         // Engine counters (Prometheus text), read-only: expert-cache hit rate
         // and token totals, so a client sees the same numbers the operator does.
         .route("/metrics", get(forward))
@@ -311,20 +312,71 @@ fn failure(status: StatusCode, message: &'static str) -> Response {
     (status, Json(json!({"error": {"message": message}}))).into_response()
 }
 
-async fn forward(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
-    // The permit lives in the streaming response until completion or disconnect.
-    let permit = match state.slots.clone().try_acquire_owned() {
-        Ok(permit) => permit,
+/// Explicit planning call. The original chat endpoint and tool execution are unchanged.
+async fn tool_plan(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
+    let mut lease = match admit(&state) {
+        Ok(lease) => lease,
+        Err(response) => return *response,
+    };
+    let (mut parts, body) = request.into_parts();
+    let payload = match to_bytes(body, MAX_REQUEST_BYTES).await {
+        Ok(bytes) => bytes,
         Err(_) => {
-            state
-                .stats
-                .rejected_capacity
-                .fetch_add(1, Ordering::Relaxed);
-            return failure(StatusCode::SERVICE_UNAVAILABLE, "gateway at capacity");
+            lease.finish(Completion::RejectedPayload);
+            return failure(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
         }
     };
-    let mut lease = RequestLease::new(state.stats.clone(), permit);
+    let input = match serde_json::from_slice::<serde_json::Value>(&payload) {
+        Ok(value) => value,
+        Err(_) => {
+            lease.finish(Completion::RejectedPayload);
+            return failure(StatusCode::BAD_REQUEST, "invalid tool plan JSON");
+        }
+    };
+    let plan = match crate::tool_plan::ToolPlan::prepare(&input) {
+        Ok(value) => value,
+        Err(error) => {
+            lease.finish(Completion::RejectedPayload);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":{"message":error.to_string()}})),
+            )
+                .into_response();
+        }
+    };
+    // Reuse the gateway's admission limits, grant validation, auth forwarding and timeout.
+    parts.uri = "/v1/decision".parse().expect("fixed URI");
+    parts.headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    let decision_payload = Bytes::from(plan.decision.to_string());
+    let response = forward_payload(state, parts, decision_payload, lease).await;
+    if matches!(
+        response.status(),
+        StatusCode::FORBIDDEN
+            | StatusCode::UNAUTHORIZED
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::TOO_MANY_REQUESTS
+    ) {
+        return response;
+    }
+    let answer = if response.status().is_success() {
+        to_bytes(response.into_body(), 128 * 1024)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    } else {
+        None
+    };
+    Json(plan.resolve(answer.as_ref())).into_response()
+}
 
+async fn forward(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
+    let mut lease = match admit(&state) {
+        Ok(lease) => lease,
+        Err(response) => return *response,
+    };
     let (parts, body) = request.into_parts();
     let payload = match to_bytes(body, MAX_REQUEST_BYTES).await {
         Ok(bytes) => bytes,
@@ -334,6 +386,32 @@ async fn forward(State(state): State<Arc<AppState>>, request: Request<Body>) -> 
         }
     };
 
+    forward_payload(state, parts, payload, lease).await
+}
+
+fn admit(state: &AppState) -> std::result::Result<RequestLease, Box<Response>> {
+    let permit = match state.slots.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            state
+                .stats
+                .rejected_capacity
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(Box::new(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "gateway at capacity",
+            )));
+        }
+    };
+    Ok(RequestLease::new(state.stats.clone(), permit))
+}
+
+async fn forward_payload(
+    state: Arc<AppState>,
+    parts: axum::http::request::Parts,
+    payload: Bytes,
+    mut lease: RequestLease,
+) -> Response {
     if let Some(grant) = &state.grant {
         if !grant.is_current() {
             lease.finish(Completion::Failed);

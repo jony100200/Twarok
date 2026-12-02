@@ -442,3 +442,46 @@ async fn forwards_decision_scoring_to_the_native_engine() {
     gateway_task.abort();
     upstream_task.abort();
 }
+
+#[tokio::test]
+async fn tool_plan_uses_native_boolean_decisions_and_preserves_permissions() {
+    let upstream = Router::new().route(
+        "/v1/decision",
+        post(|axum::Json(req): axum::Json<serde_json::Value>| async move {
+            assert_eq!(req["questions"]["family_0"]["type"], "noul");
+            assert_eq!(req["questions"]["family_1"]["type"], "noul");
+            assert!(req.get("tools").is_none());
+            axum::Json(serde_json::json!({"answers":{"family_0":{"noul":0.97},"family_1":{"noul":0.03}},"usage":{"input_tokens":45,"output_tokens":0}}))
+        }),
+    );
+    let (upstream_addr, upstream_task) = spawn(upstream).await;
+    let config = Config::new(
+        "127.0.0.1:8098".parse().unwrap(),
+        &format!("http://{upstream_addr}"),
+    )
+    .unwrap();
+    let (address, gateway_task) = spawn(proxy::router(&config).unwrap()).await;
+    let input = serde_json::json!({
+        "model":"decision-model","task":"read source",
+        "allowed_tools":["read","render"],"required_tools":[],
+        "tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}},{"type":"function","function":{"name":"render"}},{"type":"function","function":{"name":"unapproved"}}],
+        "families":[{"description":"read source","tools":["read"]},{"description":"render media","tools":["render"]}]
+    });
+    let resp = reqwest::Client::new()
+        .post(format!("http://{address}/twarok/v1/tool-plan"))
+        .json(&input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let result = resp.json::<serde_json::Value>().await.unwrap();
+    assert_eq!(result["status"], "selected");
+    assert_eq!(
+        result["tools"],
+        serde_json::json!([input["tools"][0].clone()])
+    );
+    assert_eq!(result["decision_usage"]["input_tokens"], 45);
+    assert!(result["net_token_savings"].is_null());
+    gateway_task.abort();
+    upstream_task.abort();
+}
