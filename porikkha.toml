@@ -4,15 +4,15 @@ commands = [
   ["cargo", "fmt", "--all", "--", "--check"],
   ["cargo", "check", "--locked", "--all-targets", "-j", "1"],
   ["cargo", "clippy", "--locked", "--all-targets", "-j", "1", "--", "-D", "warnings"],
-  ["cargo", "test", "--locked", "--all-targets", "-j", "1"],
+  ["cargo", "test", "--locked", "--all-targets", "-j", "1", "--", "--test-threads=1"],
 ]
 timeout_seconds = 600
 
 # Independent, model-free verification of the pinned C++ source bytes via Rust.
 [profiles.source]
 commands = [
-  ["cargo", "run", "--locked", "--", "native-snapshot"],
-  ["cargo", "run", "--locked", "--", "native-parity", "--require-complete"],
+  ["cargo", "run", "--locked", "-j", "1", "--", "native-snapshot"],
+  ["cargo", "run", "--locked", "-j", "1", "--", "native-parity", "--require-complete"],
 ]
 timeout_seconds = 600
 

@@ -9,6 +9,6 @@
 - **Smaller tool prompts (experimental):** optional capability planning selects relevant tool families, preserves required tools and falls back when uncertain.
 - **Clearer onboarding:** quickstart, hardware guide, agent integration, performance reference and product roadmap.
 
-The current source is a development candidate, not a published binary release. Full agent-task token savings, new package acceptance and broader hardware qualification remain open.
+Windows CPU and Intel Arc Pro B60 SYCL packages have passed local real-GGUF first-token checks at prior revisions. The reconciled tool-family planner at `81b128d` passed 240 Rust tests with two intentionally ignored heavy tests and strict Clippy. The current source is a development candidate, not a published binary release. Refreshed package acceptance, real agent-task savings and independent hardware qualification remain open.
 
 [Performance evidence](docs/PERFORMANCE.md) · [Getting started](docs/GETTING_STARTED.md)

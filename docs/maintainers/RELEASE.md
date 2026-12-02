@@ -5,7 +5,13 @@ executables. It does not build or load a model, contact the network, install
 drivers, start a service, or publish anything. Passing an archive checksum
 is not proof of executable provenance or inference correctness.
 
-## Public preview decision (Windows CPU only)
+## Local release verification
+
+Porikkha's `acceptance`, `source`, `release` and `bootstrap` profiles are the local automated verification contract. Setu can run the equivalent commands with one build worker and serial tests when the Porikkha agent is unavailable. Record the exact commit and exit status; do not mark a skipped or incomplete gate as passed. GitHub Actions is optional and manually dispatched; no hosted CI result is required to run the local gates.
+
+Before publishing a Windows alpha, verify the CPU and Intel SYCL archives separately using the bundled runtime, `release-verify`, `release-pe-imports` and explicitly admitted real-model `release-first-run`. Keep GPU allocation evidence and the native source pin with the private receipt. A successful local package check does not establish fresh-machine compatibility.
+
+## Historical CPU-only preview decision
 
 The first user-facing release can be labelled **v0.1.0-alpha — Windows x64
 AVX2 CPU only**. Its minimum functional gate is: build the bundled Rust host

@@ -31,7 +31,7 @@ See [measurement conditions, quality and limitations](docs/PERFORMANCE.md). Thes
 
 ## Get started
 
-**Release status:** development preview. The planned first downloadable Windows x64 AVX2 CPU alpha has historical development-machine model acceptance; current release packaging and independent clean-machine checks remain pending. GPU results above are from development builds, not the CPU package.
+**Release status:** development preview. The Windows x64 AVX2 CPU and Intel SYCL alpha candidates have passed local packaged GGUF inference checks at earlier tested revisions. The release candidate is being refreshed; independent clean-machine acceptance remains pending. The historical performance results above are not benchmarks of the alpha packages.
 
 Build the Rust host from source and supply a compatible native server:
 

@@ -39,7 +39,7 @@ Configure your OpenAI-compatible client with base URL `http://127.0.0.1:8098/v1`
 
 ## Portable package
 
-The planned Windows x64 AVX2 CPU alpha needs no Rust or Python at runtime. The download is not yet published. Once a verified package is available, unzip it, keep the files in `bin` together and run the same commands with `bin/twarok.exe` and `bin/llama-server.exe`. Start with your own small GGUF; weights are not included.
+The Windows x64 CPU (AVX2) and Intel SYCL alpha candidates need no Rust or Python at runtime. Downloads are not yet published. When available, choose the appropriate ZIP, verify its SHA-256, extract it and keep the files in `bin` together. Intel SYCL requires a compatible Intel GPU and driver providing Level Zero; it does not require the oneAPI compiler installation. Local package tests are not a clean-machine guarantee. Start with your own small GGUF; weights are not included.
 
 ## Troubleshooting
 

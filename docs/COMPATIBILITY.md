@@ -2,9 +2,9 @@
 
 | Platform | Development status |
 | --- | --- |
-| Windows x64 AVX2 CPU | Historical extracted-package 2B GGUF acceptance on development machine; fresh release and clean-machine acceptance pending |
+| Windows x64 AVX2 CPU | Local app-local CPU ZIP passed real GGUF inference; refreshed candidate and independent clean-machine acceptance pending |
 | Intel Arc Pro B60, Vulkan | Real GGUF development measurements; no current downloadable GPU package qualified |
-| Intel SYCL | Development backend and historical use; current-source package and matched output pending |
+| Intel SYCL | Local Intel Arc Pro B60 SYCL ZIP passed real GGUF inference with positive dedicated GPU allocation and matched output; refreshed candidate and other GPU/clean-machine acceptance pending |
 | NVIDIA CUDA/Vulkan | Historical real-model measurements; current package qualification pending |
 | Linux | Historical CPU/native inference and CUDA development measurements; current portable package pending |
 | AMD, Metal, other GPUs | No broad Twarok-specific acceptance claimed |
