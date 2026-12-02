@@ -70,7 +70,7 @@ pub fn enforce_correctness(receipt: &Value) -> Result<()> {
     );
     ensure!(
         receipt["arithmetic_fixture"]["all_correct"] == true,
-        "strict acceptance failed: matching outputs did not satisfy the exact-answer arithmetic fixture"
+        "strict acceptance failed: matching outputs did not satisfy arithmetic correctness (exact answer required)"
     );
     Ok(())
 }
