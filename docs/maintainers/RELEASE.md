@@ -92,14 +92,18 @@ cmake -S engine/native -B build/native-cpu -G "Visual Studio 17 2022" -A x64 `
   -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF `
   -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_SYCL=OFF `
   -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_TESTS=OFF `
-  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_CURL=OFF `
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF `
+  -DLLAMA_CURL=OFF `
   "-DLLAMA_BUILD_COMMIT=$($sourceLock.source_commit)" -DLLAMA_BUILD_NUMBER=0
 cmake --build build/native-cpu --config Release --target llama-server --parallel 2
 cargo build --release --locked -j 1
 ```
 
-Disabling the optional UI prevents this headless release build from fetching
-web assets during compilation. Check `llama-server --version` against the
+Disable both the local UI build and prebuilt UI downloads for a headless
+release. Use a fresh build directory without cached or manually supplied UI
+assets; the current native build can otherwise embed previously downloaded
+assets even when both switches are off. A headless build should report
+`UI: embedded 0 assets`. Check `llama-server --version` against the
 intended checkout before packaging: an old CPU build can pass archive hash
 checks while containing a different engine revision.
 `LLAMA_BUILD_TOOLS=ON` is required because upstream CMake nests the server
