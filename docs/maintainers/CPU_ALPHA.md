@@ -72,4 +72,4 @@ The repository also has `scripts/windows_cpu_alpha_acceptance.ps1`, which verifi
 
 If it fails: note Windows version, CPU AVX2 support, GGUF architecture/size, the ZIP SHA-256, `doctor` verdict, and whether the service reaches `/v1/models`. Remove model paths, credentials, prompts and other personal information from reports. First verify that all `bin` files were extracted together and that the archive checksum matches.
 
-For implementation history, see [RELEASE.md](RELEASE.md) and [REFERENCE.md](REFERENCE.md).
+For implementation history, see [RELEASE.md](RELEASE.md) and [REFERENCE.md](../REFERENCE.md).
