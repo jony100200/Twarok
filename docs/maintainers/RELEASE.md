@@ -273,6 +273,53 @@ approved names are enforced by the Rust `release_bundle.rs` allowlist). Walk the
 of `llama-server`, `ggml-sycl.dll` and the Unified Runtime adapters to find
 the set for a given oneAPI release rather than copying a whole `bin` folder.
 
+### Windows Intel SYCL toolchain preflight
+
+Initialize the x64 Visual Studio developer command environment **before** loading
+the installed oneAPI environment. In a Command Prompt:
+
+```bat
+call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+call "%ONEAPI_INSTALL%\setvars.bat" --force
+sycl-ls
+```
+
+Set `VS_INSTALL` and `ONEAPI_INSTALL` to the installed roots. Ensure Ninja is
+available. A missing `kernel32.lib` or manifest tool at the compiler-link check
+indicates an incomplete Windows SDK environment, not a GPU kernel failure.
+
+For the optimized configuration, install the GPU-enabled oneDNN development
+package and supply its CMake directory if it is not automatically detected.
+Keep `GGML_SYCL_DNN=ON`; a runtime-only copy of `dnnl.dll` cannot satisfy the
+development dependency. Supply the Level Zero SDK include directory and import
+library explicitly when discovery fails. In PowerShell started from the
+initialized developer environment:
+
+```powershell
+$pin = (Get-Content engine/source-lock.json -Raw | ConvertFrom-Json).source_commit
+cmake -S engine/native -B build/native-sycl -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icx `
+  -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF `
+  -DGGML_SYCL=ON -DGGML_SYCL_TARGET=INTEL -DGGML_SYCL_DNN=ON `
+  -DGGML_CUDA=OFF -DGGML_VULKAN=OFF `
+  "-DDNNL_DIR=$dnnlCmakeDir" `
+  "-DLEVEL_ZERO_DEV_INCLUDE_DIR=$levelZeroSdk/include" `
+  "-DZE_LOADER_LIB=$levelZeroSdk/lib/ze_loader.lib" `
+  -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_TESTS=OFF `
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF `
+  -DLLAMA_CURL=OFF "-DLLAMA_BUILD_COMMIT=$pin" -DLLAMA_BUILD_NUMBER=0
+cmake --build build/native-sycl --target llama-server --parallel 1
+```
+
+The command assumes `$dnnlCmakeDir` points to a GPU-enabled oneDNN package and
+`$levelZeroSdk` points to the installed Level Zero SDK. An explicitly labeled
+baseline without oneDNN may instead use `-DGGML_SYCL_DNN=OFF` and omit
+`DNNL_DIR`. That baseline is not evidence of optimized prefill or oneDNN
+performance. Check the CMake output for successful MKL and Level Zero discovery.
+Successful configuration or a standalone SYCL kernel probe does not qualify a
+Twarok GPU package; the actual native server, bundled runtime dependencies,
+strict model acceptance and positive GPU allocation/offload evidence must pass.
+
 On Linux, use `--platform linux-x86_64`, the host named `twarok`,
 and a native output directory containing `llama-server` and the
 appropriate `.so` files. Unsupported platforms fail explicitly rather than
