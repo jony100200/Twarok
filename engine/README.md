@@ -27,7 +27,7 @@ A hosted Linux CPU-only `llama-server` compile also passed in
 Linux and Windows Rust checks passed in that run. Real-model output
 equivalence, Intel SYCL, CUDA and Vulkan execution remain **unverified**.
 Source parity and passing CPU compilers do not establish inference speed or
-model correctness. See the [manual real-model acceptance guide](../docs/REAL_MODEL_ACCEPTANCE.md).
+model correctness. See the [manual real-model acceptance guide](../docs/maintainers/REAL_MODEL_ACCEPTANCE.md).
 
 ## Target structure
 

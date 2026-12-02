@@ -1,6 +1,6 @@
 # Twarok technical reference
 
-This is the engineering document behind the [README](../README.md): every command, flag, profile, HTTP route, verification gate and the native source provenance. Claims made here are gated by [real-model acceptance](REAL_MODEL_ACCEPTANCE.md); measured numbers live in the README and the changelog.
+Commands, configuration, memory profiles and the local HTTP API. See [performance](PERFORMANCE.md) for measurements and [compatibility](COMPATIBILITY.md) for current support.
 
 ## Why Twarok?
 
@@ -17,46 +17,9 @@ This is the engineering document behind the [README](../README.md): every comman
 
 Twarok **serves inference**; [Ongon](https://github.com/jony100200/Kolpona/tree/main/Ongon) is responsible for higher-level model placement, resource allocation and orchestration. Twarok does not pool physical RAM across machines, implement its own GPU kernels or claim an inference-speed improvement merely from using Rust.
 
-## Native source migration
+## Native backend
 
-Twarok has a locked inventory of **3,517 native source/build files** from the
-maintained KS fork, including CPU, SYCL, CUDA and Vulkan backends. It is recorded
-in [`engine/source-lock.json`](../engine/source-lock.json). **All 3,517 pinned
-source files are imported** into [`engine/native/`](../engine/native/).
-Independent verification confirms 3,490 original source blobs and the two
-approved privacy replacements, recorded in
-[`engine/source-manifest.json`](../engine/source-manifest.json).
-
-The full source integrity, local Windows CPU `llama-server` build and hosted
-Linux CPU `llama-server` compilation gates have passed, along with nine
-local model-free KS regressions. The Linux build completed in
-[hosted acceptance run 41420311696](https://github.com/jony100200/Twarok/actions/runs/41420311696),
-which also passed Linux/Windows Rust acceptance and source-integrity checks.
-Actual GGUF model-output and GPU parity remain separate acceptance gates.
-
-The source integrity check and import safety tests run without models, GPU access,
-user-specific paths or live services:
-
-```sh
-cargo run --locked -- native-snapshot
-cargo run --locked -- native-parity
-python -m unittest discover -s scripts -p "test_*.py"
-```
-
-The [portable importer](../scripts/import_native_engine.py) accepts an explicitly
-provided Git checkout or authenticated remote URL. A separate
-[private source-bundle importer](../scripts/import_native_bundle.py) independently
-verifies the frozen source inventory, hashes, and two approved privacy
-substitutions. Both are read-only by default.
-
-The [manual cloud migration workflow](../.github/workflows/native-source-migration.yml)
-accepts a successful private KS baseline run ID and downloads only its
-sanitised, short-lived source artifact using a repository-scoped Actions-read
-credential. It validates the entire bundle, compiles the imported CPU engine,
-runs KS regressions and Rust acceptance, and commits only after every gate
-passes. Current import status is recorded in
-[`engine/source-manifest.json`](../engine/source-manifest.json).
-See [engine migration status](../engine/README.md).
+The Rust host uses a pinned native inference backend. See [native build and release instructions](maintainers/RELEASE.md) for source integrity and packaging, and [compatibility](COMPATIBILITY.md) for supported platforms.
 
 ## Quick start
 
@@ -355,7 +318,7 @@ twarok smoke \
   --backend cpu --gpu-layers 0 --execute
 ```
 
-See the [real-model acceptance guide](REAL_MODEL_ACCEPTANCE.md) for
+See the [real-model acceptance guide](maintainers/REAL_MODEL_ACCEPTANCE.md) for
 a reproducible native-build, CPU smoke and evidence checklist. Passing the
 hosted Linux compile does not substitute for real model-backed generation.
 
@@ -424,32 +387,6 @@ Only explicit routes are forwarded. Both listener and upstream must use numeric 
 
 The `serve` options `--max-in-flight`, `--upstream-timeout-seconds` and `--stream-idle-seconds` control admission and timeouts. Client disconnection releases an admitted slot. A stalled stream is closed rather than occupying a slot indefinitely. Counters reset on restart and do not represent GPU utilisation or Ongon's scheduling state.
 
-## Development and verification
+## Further help
 
-Run before committing:
-
-```sh
-cargo fmt --all -- --check
-cargo check --locked --all-targets
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
-```
-
-The model-free Rust suite covers request cancellation, capacity saturation, stream idle timeout, controller-bound admission, exact-answer acceptance, long-decode receipt limits, bounded native log parsing, PID-specific Windows GPU counter parsing, and smoke launch controls. Earlier opt-in CPU and Intel B60 Vulkan GGUF smokes generated matching, correct arithmetic output through native and gateway paths and confirmed owned-process cleanup; the Vulkan smoke additionally measured positive dedicated GPU memory for its owned native process. Three paired two-token completions per backend are **not** a sustained throughput or general model-quality benchmark, nor certification of Intel SYCL/CUDA or distribution readiness. Consult the current CI run for up-to-date test counts.
-
-## Repository layout
-
-```text
-assets/brand/    Approved Twarok banner and transparent emblem
-engine/native/    Complete pinned KS inference source (Windows CPU build verified)
-engine/          Source provenance and integrity manifest
-scripts/         Portable source import and integrity checks
-.github/workflows/ Hosted source and Rust verification
-src/             Rust CLI, backend controls, proxy and inspection
-tests/           Bounded HTTP gateway integration tests
-Cargo.toml       Standalone crate and dependency manifest
-Cargo.lock       Reproducible locked dependency resolution
-AGENTS.md        Minimal repository development instructions
-```
-
-**One product, clear responsibilities:** Twarok is the inference-serving product, while Ongon handles orchestration. Source-only verification and real hardware acceptance are tracked separately; this repository is not yet a public release.
+[Getting started](GETTING_STARTED.md) ? [Agent integration](AGENT_INTEGRATION.md) ? [Maintainer instructions](maintainers/RELEASE.md)
