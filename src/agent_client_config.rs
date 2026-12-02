@@ -1,6 +1,4 @@
-//! Pure-Rust coding-agent integration helper (`twarok connect`, inspired by Strata):
-//! prints/writes clean client snippets for Claude Code, Codex CLI, OpenCode, and Zed
-//! pointing at Twarok's local endpoint, and `--check` verifies chat + JSON tool calls live.
+//! Client configuration helpers for the local inference endpoint, with optional live checks.
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, Url};
 use serde_json::{json, Value};

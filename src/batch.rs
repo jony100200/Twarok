@@ -1,6 +1,4 @@
-//! Pure-Rust cold-expert batch coalescer (`twarok batch`, inspired by AirLLM / Evan Ovadia
-//! throughput batching): drives N bounded concurrent slots against the loopback endpoint so
-//! cold SSD/RAM expert loads amortize across multiple prompts instead of stalling per request.
+//! Bounded concurrent requests amortize cold expert loads across multiple prompts.
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, Url};
 use serde_json::{json, Value};

@@ -18,7 +18,7 @@ Twarok helps you run local AI models on the hardware you already own. It combine
 
 ## What can your PC do?
 
-Selected historical development measurements, not results from the planned downloadable alpha:
+Selected historical development measurements, not benchmarks of the downloadable alpha:
 
 | Hardware | Workload | Observed result |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ See [measurement conditions, quality and limitations](docs/PERFORMANCE.md). Thes
 
 ## Get started
 
-**Release status:** development preview. The Windows x64 AVX2 CPU and Intel SYCL alpha candidates have passed local packaged GGUF inference checks at earlier tested revisions. The release candidate is being refreshed; independent clean-machine acceptance remains pending. The historical performance results above are not benchmarks of the alpha packages.
+**Download [v0.1.0-alpha](https://github.com/jony100200/Twarok/releases/tag/v0.1.0-alpha).** Windows CPU AVX2, Intel SYCL and Vulkan packages passed local GGUF inference checks. Independent clean-machine testing remains pending. See the release notes for available builds and requirements.
 
 Build the Rust host from source and supply a compatible native server:
 

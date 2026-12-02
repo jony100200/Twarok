@@ -15,7 +15,7 @@ Commands, configuration, memory profiles and the local HTTP API. See [performanc
 | **GGUF inspection** | Bounded model-header inspection without loading tensors. |
 | **Evidence over assumptions** | Opt-in direct-versus-gateway benchmarks, native timing fields and guarded smoke runs. |
 
-Twarok **serves inference**; [Ongon](https://github.com/jony100200/Kolpona/tree/main/Ongon) is responsible for higher-level model placement, resource allocation and orchestration. Twarok does not pool physical RAM across machines, implement its own GPU kernels or claim an inference-speed improvement merely from using Rust.
+Twarok serves inference. Higher-level orchestration, resource allocation and cross-machine scheduling are outside its scope. It does not pool physical RAM across machines or claim inference-speed improvements merely from using Rust.
 
 ## Native backend
 

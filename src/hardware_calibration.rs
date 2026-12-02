@@ -1,6 +1,4 @@
-//! Pure-Rust hardware calibration, filesystem penalty detection, fit math, and
-//! optional live A/B sweep tuning (`twarok calibrate`, inspired by Strata `--calibrate`,
-//! Basalt `basalt-probe`, and FreeToken `ft bench bw`).
+//! Hardware calibration, filesystem measurements, model fit and optional live A/B tuning.
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{fs, path::Path, time::Instant};

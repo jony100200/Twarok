@@ -39,7 +39,7 @@ Configure your OpenAI-compatible client with base URL `http://127.0.0.1:8098/v1`
 
 ## Portable package
 
-The Windows x64 CPU (AVX2) and Intel SYCL alpha candidates need no Rust or Python at runtime. Downloads are not yet published. When available, choose the appropriate ZIP, verify its SHA-256, extract it and keep the files in `bin` together. Intel SYCL requires a compatible Intel GPU and driver providing Level Zero; it does not require the oneAPI compiler installation. Local package tests are not a clean-machine guarantee. Start with your own small GGUF; weights are not included.
+Download the [Windows alpha](https://github.com/jony100200/Twarok/releases/tag/v0.1.0-alpha), choose the CPU AVX2, Intel SYCL or Vulkan ZIP, verify its SHA-256, extract it and keep the files in the bin directory together. Intel SYCL requires a compatible Level Zero driver; Vulkan requires a compatible Vulkan driver. Rust, Python and GPU compiler installations are not required for these portable packages. Local package tests do not guarantee compatibility on every machine. Model weights are not included.
 
 ## Troubleshooting
 
