@@ -66,9 +66,7 @@ SAFE_SOURCE_FIXTURES = {
     "tests/test-chat.cpp": ("/home/user/development/exllamav3",),
     "tools/rpc/README.md": ("192.168.88.10:50052", "192.168.88.11:50052"),
     "tools/server/README.md": ("sk-no-key-required",),
-    "tools/server/server-common.cpp": ("// 192.168.0.0/16",),
     "tools/server/tests/unit/test_basic.py": ("test-multiple-addresses",),
-    "tools/server/tests/unit/test_proxy.py": ('"http://10.0.0.1/"', '"http://192.168.1.1/"'),
     "tools/server/tests/unit/test_router.py": ("sk-router-secret",),
     "tools/server/tests/unit/test_security.py": ("sk-this-is-the-secret-key",),
     "tools/ui/src/lib/utils/url.ts": ("'192.168.1.1'               -> null",),
@@ -181,6 +179,12 @@ def audit_text(name: str, value: bytes) -> None:
     except UnicodeDecodeError as exc:
         raise RuntimeError(f"Source encoding review required: {name}") from exc
     for number, line in enumerate(text.splitlines(), 1):
+        if name == "tools/server/tests/unit/test_proxy.py" and line.strip() in (
+            '"http://10.0.0.1/",', '"http://192.168.1.1/",',
+        ):
+            continue
+        if name == "tools/server/server-common.cpp":
+            line = line.rstrip().removesuffix("// 192.168.0.0/16")
         if any(pattern.search(line) for pattern in PRIVACY_CHECKS):
             if any(example in line for example in SAFE_SOURCE_FIXTURES.get(name, ())):
                 continue

@@ -3,10 +3,9 @@
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
-use std::{
-    fs,
-    time::{Duration, Instant},
-};
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct EvalOptions {
@@ -231,7 +230,10 @@ async fn send_completion(
         .context("completion request failed")?;
     let status = resp.status();
     let text = resp.text().await.context("reading completion body")?;
-    ensure!(status.is_success(), "completion failed with {status}: {text}");
+    ensure!(
+        status.is_success(),
+        "completion failed with {status}: {text}"
+    );
     let parsed: Value = serde_json::from_str(&text).context("invalid JSON response")?;
     let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
     let content = parsed["choices"][0]["message"]["content"]
@@ -294,15 +296,23 @@ pub async fn run(options: EvalOptions) -> Result<Value> {
 
     let mut prompt_results = Vec::with_capacity(SUITE.len());
     for spec in SUITE {
-        let mut res =
-            send_completion(&client, &endpoint, &options.model, spec.prompt, options.max_tokens)
-                .await?;
+        let mut res = send_completion(
+            &client,
+            &endpoint,
+            &options.model,
+            spec.prompt,
+            options.max_tokens,
+        )
+        .await?;
         let content = res["raw_content"].as_str().unwrap_or("").to_string();
         if let Some(obj) = res.as_object_mut() {
             obj.remove("raw_content");
             obj.insert("name".into(), json!(spec.name));
             if spec.expect_json {
-                obj.insert("valid_json_tool_call".into(), json!(validate_json_tool_call(&content)));
+                obj.insert(
+                    "valid_json_tool_call".into(),
+                    json!(validate_json_tool_call(&content)),
+                );
             }
         }
         prompt_results.push(res);
@@ -316,9 +326,7 @@ pub async fn run(options: EvalOptions) -> Result<Value> {
         let model_c = options.model.clone();
         let max_t = options.max_tokens;
         let prompt = BATCH_PROMPTS[idx % BATCH_PROMPTS.len()];
-        set.spawn(async move {
-            send_completion(&client_c, &url_c, &model_c, prompt, max_t).await
-        });
+        set.spawn(async move { send_completion(&client_c, &url_c, &model_c, prompt, max_t).await });
     }
     let mut batch_items = Vec::with_capacity(options.concurrency);
     let mut batch_prompt_tokens = 0_u64;
@@ -378,7 +386,10 @@ mod tests {
         );
         let cmd = b"llama-server\0--model=/m/x.gguf\0";
         assert_eq!(model_path_from_cmdline(cmd).as_deref(), Some("/m/x.gguf"));
-        assert_eq!(model_path_from_cmdline(b"llama-server\0--port\x009\0"), None);
+        assert_eq!(
+            model_path_from_cmdline(b"llama-server\0--port\x009\0"),
+            None
+        );
     }
 
     #[test]

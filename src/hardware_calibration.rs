@@ -78,9 +78,18 @@ pub fn estimate_fit(
     let expert_layers = tensors["expert_layers"].as_u64().unwrap_or(0);
     let dense_mib = weight_mib.saturating_sub(expert_mib);
 
-    let n_expert = meta[format!("{arch}.expert_count")].as_u64().unwrap_or(1).max(1);
-    let n_used = meta[format!("{arch}.expert_used_count")].as_u64().unwrap_or(1).max(1);
-    let has_nextn = meta[format!("{arch}.nextn_predict_layers")].as_u64().unwrap_or(0) > 0;
+    let n_expert = meta[format!("{arch}.expert_count")]
+        .as_u64()
+        .unwrap_or(1)
+        .max(1);
+    let n_used = meta[format!("{arch}.expert_used_count")]
+        .as_u64()
+        .unwrap_or(1)
+        .max(1);
+    let has_nextn = meta[format!("{arch}.nextn_predict_layers")]
+        .as_u64()
+        .unwrap_or(0)
+        > 0;
 
     let active_mb_per_token = if expert_layers > 0 {
         (tensors["expert_bytes"].as_u64().unwrap_or(0) as f64 / (1024.0 * 1024.0))
@@ -89,7 +98,8 @@ pub fn estimate_fit(
         0.0
     };
 
-    let (kv_mib, _) = crate::memory_profile::MemoryProfile::kv_estimate_mib(meta, u64::from(context_tokens));
+    let (kv_mib, _) =
+        crate::memory_profile::MemoryProfile::kv_estimate_mib(meta, u64::from(context_tokens));
     let reserve_mib = crate::memory_profile::hot_gpu_reserve_mib(free_vram_mib);
     let vram_left = free_vram_mib.saturating_sub(dense_mib + kv_mib + reserve_mib);
     let estimated_vram_slots_mib = if expert_mib > 0 {
@@ -98,18 +108,22 @@ pub fn estimate_fit(
         0
     };
 
-    let recommended_ram_mib = crate::memory_profile::MemoryProfile::bounded_moe_ram_mib(
-        avail_ram_mib,
-        expert_mib,
-    )
-    .unwrap_or(0);
+    let recommended_ram_mib =
+        crate::memory_profile::MemoryProfile::bounded_moe_ram_mib(avail_ram_mib, expert_mib)
+            .unwrap_or(0);
     // Experts that fit in free RAM stay there in the OS file cache with no arena at all; counting
     // them as absent made a 16 GB expert pool on a 46 GB machine look like a disk-streamed model.
     let experts_fit_ram = expert_mib > 0
         && avail_ram_mib >= crate::memory_profile::ram_floor_mib().saturating_add(expert_mib);
-    let ram_resident_mib = if experts_fit_ram { expert_mib } else { recommended_ram_mib };
+    let ram_resident_mib = if experts_fit_ram {
+        expert_mib
+    } else {
+        recommended_ram_mib
+    };
 
-    let resident_mib = estimated_vram_slots_mib.saturating_add(ram_resident_mib).min(expert_mib);
+    let resident_mib = estimated_vram_slots_mib
+        .saturating_add(ram_resident_mib)
+        .min(expert_mib);
     let estimated_resident_pct = if expert_mib > 0 {
         (resident_mib as f64 / expert_mib as f64) * 100.0
     } else {
@@ -127,7 +141,11 @@ pub fn estimate_fit(
     let estimated_ssd_miss_mb_per_token = active_mb_per_token * miss_fraction;
 
     let regime = if expert_mib == 0 {
-        if weight_mib <= free_vram_mib { "vram-resident" } else { "host-spill" }
+        if weight_mib <= free_vram_mib {
+            "vram-resident"
+        } else {
+            "host-spill"
+        }
     } else if resident_mib >= expert_mib {
         "ram-vram-resident"
     } else if estimated_resident_pct >= 30.0 {
@@ -240,7 +258,9 @@ pub async fn probe_hardware_and_fit(
     };
 
     let (probe_report, free_vram_mib, cpu_share_hint) = if let Some(srv) = server {
-        let report_json = crate::probe::probe_server_binary(srv).await?.to_json();
+        let report_json = crate::native_backend_probe::probe_server_binary(srv)
+            .await?
+            .to_json();
         let best_free = report_json["devices"]
             .as_array()
             .and_then(|arr| arr.iter().filter_map(|d| d["free_mb"].as_u64()).max())
@@ -251,18 +271,27 @@ pub async fn probe_hardware_and_fit(
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        let share = if rand_mbps > 500.0 && cores >= 8 { 0.25 } else { 0.0 };
+        let share = if rand_mbps > 500.0 && cores >= 8 {
+            0.25
+        } else {
+            0.0
+        };
         (Some(report_json), best_free, share)
     } else {
         (None, 0, 0.0)
     };
 
-    let fit = estimate_fit(&inspected, free_vram_mib, avail_ram_mib, context_tokens, fs_info.as_ref());
-    let has_nextn = inspected["metadata"]
-        .as_object()
-        .is_some_and(|m| {
-            m.iter().any(|(k, v)| k.ends_with(".nextn_predict_layers") && v.as_u64().unwrap_or(0) > 0)
-        });
+    let fit = estimate_fit(
+        &inspected,
+        free_vram_mib,
+        avail_ram_mib,
+        context_tokens,
+        fs_info.as_ref(),
+    );
+    let has_nextn = inspected["metadata"].as_object().is_some_and(|m| {
+        m.iter()
+            .any(|(k, v)| k.ends_with(".nextn_predict_layers") && v.as_u64().unwrap_or(0) > 0)
+    });
 
     let disk_paged = fit.estimated_ssd_miss_mb_per_token > 50.0;
     let mut rec_args = vec![
@@ -271,7 +300,9 @@ pub async fn probe_hardware_and_fit(
         crate::serving::auto_spec_type(has_nextn).to_string(),
     ];
     if disk_paged {
-        let (j, m) = crate::serving::SpeedMode::Balanced.cache_route().unwrap_or((4, 32));
+        let (j, m) = crate::serving::SpeedMode::Balanced
+            .cache_route()
+            .unwrap_or((4, 32));
         rec_args.push("--moe-cache-route-j".into());
         rec_args.push(j.to_string());
         rec_args.push("--moe-cache-route-m".into());
@@ -328,7 +359,7 @@ pub async fn probe_hardware_and_fit(
 /// to measure baseline decode tok/s cleanly with the calibrated prompt set.
 pub async fn quick_live_check(url: &str, model: &str, timeout_seconds: u64) -> Result<Value> {
     let t0 = Instant::now();
-    let res = crate::eval::run(crate::eval::EvalOptions {
+    let res = crate::model_evaluation::run(crate::model_evaluation::EvalOptions {
         url: url.to_string(),
         model: model.to_string(),
         max_tokens: 48,

@@ -122,9 +122,14 @@ pub const ROUTE_BATCH_TOKENS: u32 = 32;
 /// model from 16.9 s to 10.1 s (40/40 answers) and on its 54 GB quant from 6.6 s to 4.7 s (38/40 both
 /// ways), with decode speed unchanged. A value already in the environment wins, so setting it to
 /// `8` there keeps prompt batches on exact routing. Engines without the switch ignore it.
-pub fn route_batch_env(route: Option<(u32, u32)>, already_set: bool) -> Vec<(&'static str, String)> {
+pub fn route_batch_env(
+    route: Option<(u32, u32)>,
+    already_set: bool,
+) -> Vec<(&'static str, String)> {
     match route {
-        Some((j, _)) if j > 0 && !already_set => vec![(ROUTE_BATCH_ENV, ROUTE_BATCH_TOKENS.to_string())],
+        Some((j, _)) if j > 0 && !already_set => {
+            vec![(ROUTE_BATCH_ENV, ROUTE_BATCH_TOKENS.to_string())]
+        }
         _ => Vec::new(),
     }
 }
@@ -197,8 +202,11 @@ impl ServingOptions {
             ensure!(prefetch <= 64, "moe-prefetch must be at most 64");
         }
         if let Some((j, m)) = self.moe_cache_route {
-            ensure!(j >= 1 && j <= 64, "moe-cache-route-j must be 1..64");
-            ensure!(m == 0 || (m > j && m <= 512), "moe-cache-route-m must be 0 or > j (<= 512)");
+            ensure!((1..=64).contains(&j), "moe-cache-route-j must be 1..64");
+            ensure!(
+                m == 0 || (m > j && m <= 512),
+                "moe-cache-route-m must be 0 or > j (<= 512)"
+            );
         }
         Ok(())
     }
@@ -309,7 +317,10 @@ impl ServingOptions {
             }
             enabled.push(flag);
         }
-        let env = route_batch_env(self.moe_cache_route, std::env::var_os(ROUTE_BATCH_ENV).is_some());
+        let env = route_batch_env(
+            self.moe_cache_route,
+            std::env::var_os(ROUTE_BATCH_ENV).is_some(),
+        );
         Ok(ServingLaunch {
             args,
             env: env.clone(),
@@ -355,7 +366,10 @@ mod tests {
 
     #[test]
     fn prompt_batch_routing_follows_cache_routing_and_yields_to_the_environment() {
-        assert_eq!(route_batch_env(Some((4, 32)), false), vec![(ROUTE_BATCH_ENV, "32".to_string())]);
+        assert_eq!(
+            route_batch_env(Some((4, 32)), false),
+            vec![(ROUTE_BATCH_ENV, "32".to_string())]
+        );
         assert!(route_batch_env(Some((4, 32)), true).is_empty());
         assert!(route_batch_env(Some((0, 32)), false).is_empty());
         assert!(route_batch_env(None, false).is_empty());
@@ -365,11 +379,26 @@ mod tests {
     fn cache_route_follows_explicit_flag_then_speed_then_auto_default() {
         assert_eq!(resolve_cache_route(None, None, None, false), None);
         assert_eq!(resolve_cache_route(None, None, None, true), Some((4, 32)));
-        assert_eq!(resolve_cache_route(None, None, Some(SpeedMode::Exact), true), None);
-        assert_eq!(resolve_cache_route(None, None, Some(SpeedMode::Fast), false), Some((2, 16)));
-        assert_eq!(resolve_cache_route(Some(3), None, Some(SpeedMode::Fast), true), Some((3, 0)));
-        assert_eq!(resolve_cache_route(Some(3), Some(24), None, false), Some((3, 24)));
-        assert_eq!(resolve_cache_route(Some(0), Some(24), Some(SpeedMode::Fast), true), None);
+        assert_eq!(
+            resolve_cache_route(None, None, Some(SpeedMode::Exact), true),
+            None
+        );
+        assert_eq!(
+            resolve_cache_route(None, None, Some(SpeedMode::Fast), false),
+            Some((2, 16))
+        );
+        assert_eq!(
+            resolve_cache_route(Some(3), None, Some(SpeedMode::Fast), true),
+            Some((3, 0))
+        );
+        assert_eq!(
+            resolve_cache_route(Some(3), Some(24), None, false),
+            Some((3, 24))
+        );
+        assert_eq!(
+            resolve_cache_route(Some(0), Some(24), Some(SpeedMode::Fast), true),
+            None
+        );
     }
 
     fn all_capabilities() -> Value {
@@ -565,10 +594,16 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(rendered.windows(2).any(|w| w == ["--moe-cache-cpu-share", "0.250"]));
+        assert!(rendered
+            .windows(2)
+            .any(|w| w == ["--moe-cache-cpu-share", "0.250"]));
         assert!(rendered.windows(2).any(|w| w == ["--moe-prefetch", "2"]));
-        assert!(rendered.windows(2).any(|w| w == ["--moe-cache-route-j", "4"]));
-        assert!(rendered.windows(2).any(|w| w == ["--moe-cache-route-m", "16"]));
+        assert!(rendered
+            .windows(2)
+            .any(|w| w == ["--moe-cache-route-j", "4"]));
+        assert!(rendered
+            .windows(2)
+            .any(|w| w == ["--moe-cache-route-m", "16"]));
 
         caps["moe_cache_route_j"] = json!(false);
         assert!(opts.prepare(&caps).is_err());

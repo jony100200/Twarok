@@ -346,6 +346,24 @@ pub(crate) fn native_privacy_check(name: &str, payload: &[u8]) -> Result<()> {
         std::str::from_utf8(payload).with_context(|| format!("source encoding invalid: {name}"))?;
     let marker = safe_source_markers(name);
     for (line_index, line) in text.lines().enumerate() {
+        // Only exact inherited negative-network test fixtures are exempt.
+        if name == "tools/server/tests/unit/test_proxy.py"
+            && matches!(
+                line.trim(),
+                "\"http://10.0.0.1/\"," | "\"http://192.168.1.1/\","
+            )
+        {
+            continue;
+        }
+        // The pinned server's SSRF guard documents a standard private CIDR,
+        // not a machine address. Exempt only that exact trailing comment.
+        let line = if name == "tools/server/server-common.cpp" {
+            line.trim_end()
+                .strip_suffix("// 192.168.0.0/16")
+                .unwrap_or(line)
+        } else {
+            line
+        };
         // One compiled DFA prefilter avoids five separate searches for the
         // overwhelming majority of ordinary source lines, with no heuristics.
         if !audit_set().is_match(line) {
@@ -672,6 +690,21 @@ mod tests {
 
     #[test]
     fn privacy_audit_rejects_unapproved_source_data() {
+        let proxy_fixture = "tools/server/tests/unit/test_proxy.py";
+        assert!(native_privacy_check(proxy_fixture, b"    \"http://10.0.0.1/\",").is_ok());
+        assert!(native_privacy_check(proxy_fixture, b"    \"http://192.168.1.1/\",").is_ok());
+        assert!(native_privacy_check(proxy_fixture, b"    \"http://10.0.0.2/\",").is_err());
+        assert!(native_privacy_check(
+            proxy_fixture,
+            b"    \"http://10.0.0.1/\", \"http://10.0.0.2/\","
+        )
+        .is_err());
+        let name = "tools/server/server-common.cpp";
+        assert!(native_privacy_check(name, b"guard(); // 192.168.0.0/16").is_ok());
+        assert!(
+            native_privacy_check(name, b"connect(\"192.168.3.7\"); // 192.168.0.0/16").is_err()
+        );
+        assert!(native_privacy_check("other.cpp", b"// 192.168.0.0/16").is_err());
         assert!(
             native_privacy_check("common/unknown.cpp", b"password = \"12345678901234567\"")
                 .is_err()

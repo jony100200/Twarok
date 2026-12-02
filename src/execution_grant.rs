@@ -163,8 +163,9 @@ impl ExecutionGrant {
     pub fn matches_payload(&self, payload: &[u8]) -> bool {
         serde_json::from_slice::<Value>(payload)
             .ok()
-            .and_then(|body| body.get("model").and_then(Value::as_str).map(str::to_owned))
-            .is_some_and(|model| model == self.model_id)
+            .is_some_and(|body| {
+                body.get("model").and_then(Value::as_str) == Some(self.model_id.as_str())
+            })
     }
 }
 

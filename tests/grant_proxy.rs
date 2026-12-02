@@ -7,7 +7,7 @@ use std::{net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
 use twarok::{
     config::Config,
-    grant::{self, ExecutionGrant},
+    execution_grant::{self, ExecutionGrant},
     proxy,
 };
 
@@ -21,10 +21,10 @@ async fn spawn(app: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
 }
 
 fn grant(addr: SocketAddr, capacity: usize) -> ExecutionGrant {
-    let now = grant::now_unix_ms().unwrap();
+    let now = execution_grant::now_unix_ms().unwrap();
     let endpoint = format!("http://{addr}");
     let value = serde_json::json!({
-        "schema": grant::SCHEMA,
+        "schema": execution_grant::SCHEMA,
         "node_id": "node-1",
         "model_id": "unit-model",
         "model_sha256": "a".repeat(64),

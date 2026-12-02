@@ -64,7 +64,10 @@ pub fn load_prompts_jsonl(path: &Path) -> Result<Vec<BatchPrompt>> {
             .unwrap_or_else(|| format!("row-{}", idx + 1));
         prompts.push(BatchPrompt { id, prompt });
     }
-    ensure!(!prompts.is_empty(), "batch input JSONL contained no prompts");
+    ensure!(
+        !prompts.is_empty(),
+        "batch input JSONL contained no prompts"
+    );
     Ok(prompts)
 }
 
@@ -73,7 +76,10 @@ pub async fn run(options: BatchOptions) -> Result<Value> {
     let endpoint = base
         .join("/v1/chat/completions")
         .context("building /v1/chat/completions URL")?;
-    ensure!((1..=32).contains(&options.concurrency), "concurrency must be 1..32");
+    ensure!(
+        (1..=32).contains(&options.concurrency),
+        "concurrency must be 1..32"
+    );
     ensure!(
         (10..=3600).contains(&options.timeout_seconds),
         "timeout must be 10..3600 seconds"
@@ -85,7 +91,7 @@ pub async fn run(options: BatchOptions) -> Result<Value> {
         .build()?;
     let sem = Arc::new(Semaphore::new(options.concurrency));
 
-    let proc_before = options.pid.map(crate::eval::read_proc_stats);
+    let proc_before = options.pid.map(crate::model_evaluation::read_proc_stats);
     let started = Instant::now();
 
     let mut set = tokio::task::JoinSet::new();
@@ -108,7 +114,11 @@ pub async fn run(options: BatchOptions) -> Result<Value> {
             let resp = client_c.post(url_c).json(&body).send().await?;
             let status = resp.status();
             let text = resp.text().await?;
-            ensure!(status.is_success(), "batch item {} failed {status}: {text}", item.id);
+            ensure!(
+                status.is_success(),
+                "batch item {} failed {status}: {text}",
+                item.id
+            );
             let parsed: Value = serde_json::from_str(&text)?;
             let timings = &parsed["timings"];
             let prompt_tokens = timings["prompt_n"]
@@ -149,13 +159,14 @@ pub async fn run(options: BatchOptions) -> Result<Value> {
     results.sort_by_key(|(seq, _)| *seq);
 
     let wall_s = started.elapsed().as_secs_f64();
-    let proc_after = options.pid.map(crate::eval::read_proc_stats);
-    let disk_reads = crate::eval::disk_read_deltas(proc_before.as_ref(), proc_after.as_ref());
+    let proc_after = options.pid.map(crate::model_evaluation::read_proc_stats);
+    let disk_reads =
+        crate::model_evaluation::disk_read_deltas(proc_before.as_ref(), proc_after.as_ref());
     let io_delta_bytes = disk_reads["best_read_bytes_delta"].as_u64();
 
     let tmp_path = options.output.with_extension("jsonl.tmp");
-    let mut out = fs::File::create(&tmp_path)
-        .with_context(|| format!("creating {}", tmp_path.display()))?;
+    let mut out =
+        fs::File::create(&tmp_path).with_context(|| format!("creating {}", tmp_path.display()))?;
     let mut total_prompt = 0_u64;
     let mut total_completion = 0_u64;
     for (_, row) in &results {

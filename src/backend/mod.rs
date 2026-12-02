@@ -3,7 +3,7 @@ use crate::{
     config::Config,
     gguf,
     memory_profile::MemoryProfile,
-    probe::{self, BackendKind},
+    native_backend_probe::{self, BackendKind},
     proxy,
     serving::ServingOptions,
 };
@@ -68,7 +68,7 @@ impl Backend {
     pub async fn preflight(&self) -> Result<(Backend, Value)> {
         let mut ready = self.prepare()?;
         let model = gguf::inspect(&ready.model)?;
-        let mut report = probe::probe_server_binary(&ready.server).await?;
+        let mut report = native_backend_probe::probe_server_binary(&ready.server).await?;
         // The engine's free figure can ignore what other processes hold; the OS
         // accounting of each card corrects it before the device is selected and
         // before the memory gate reads it (same figure `doctor` and `run` use).

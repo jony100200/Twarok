@@ -1,1 +1,0 @@
-{"config": "g_allgpu_32k_4slot", "context": 32768, "slots": 4, "flags": "all-gpu", "server": "llama-server.exe", "load_s": 81.7, "single_decode_tok_s": [85.0, 85.1, 83.5], "ttft_s": 0.16, "pp_tok_s": 538.1, "repeat_stable": true, "two_streams_each_tok_s": [44.1, 44.1, 44.1, 44.1], "two_streams_total_tok_s": 176.4, "concurrent_streams": 4, "status": "OK"}

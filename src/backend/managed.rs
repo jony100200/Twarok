@@ -47,7 +47,12 @@ pub async fn managed(
         .args(&profile.args)
         .envs(profile.env.iter().map(|(key, value)| (key, value)))
         .args(&serving.args)
-        .envs(serving.env.iter().map(|(key, value)| (*key, value.as_str())));
+        .envs(
+            serving
+                .env
+                .iter()
+                .map(|(key, value)| (*key, value.as_str())),
+        );
     drop(reservation);
     let mut child = command
         .spawn()
