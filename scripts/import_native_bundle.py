@@ -50,7 +50,7 @@ def inspect_bundle(folder: Path, lock: dict) -> tuple[dict[str, tuple[bytes, int
         original = pinned[name]
         if original_sha != original[1] or mode != original[3]:
             raise ValueError(f"Bundle source identity or mode diverges from pinned fork: {name}")
-        approved_sha = lock["audited_overrides"].get(name, original_sha)
+        approved_sha = lock.get("functional_overrides", {}).get(name, lock["audited_overrides"].get(name, original_sha))
         if sanitised_sha != approved_sha:
             raise ValueError(f"Bundle native content is neither original nor approved override: {name}")
         if not isinstance(length, int) or not 0 <= length <= MAX_FILE_BYTES:
@@ -64,6 +64,8 @@ def inspect_bundle(folder: Path, lock: dict) -> tuple[dict[str, tuple[bytes, int
         raise ValueError("Bundle original source bytes differ")
     if manifest.get("privacy_redactions") != lock["audited_overrides"]:
         raise ValueError("Unapproved or missing native privacy overrides")
+    if manifest.get("functional_overrides", {}) != lock.get("functional_overrides", {}):
+        raise ValueError("Unapproved or missing native functional overrides")
 
     selected: dict[str, tuple[bytes, int]] = {}
     running_size = 0
@@ -118,6 +120,7 @@ def inspect_bundle(folder: Path, lock: dict) -> tuple[dict[str, tuple[bytes, int
         "content_manifest_sha256": digest.hexdigest(),
         "source_path_prefix": "engine/native",
         "preserved_privacy_overrides": sorted(lock["audited_overrides"]),
+        "preserved_functional_overrides": sorted(lock.get("functional_overrides", {})),
         "native_build": "NOT_RUN",
         "hardware_execution": "NOT_RUN",
     }

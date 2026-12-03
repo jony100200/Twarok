@@ -249,3 +249,317 @@ mod tests {
         assert!(rotated_gemv(45, 32, 48, &code[..383], &[0.5, 0.25], &x, &mut got).is_none());
     }
 }
+
+/// Apply a normalized Sylvester transform in place.
+fn sylvester(v: &mut [f32]) {
+    let n = v.len();
+    let mut h = 1;
+    while h < n {
+        for pair in v.chunks_exact_mut(2 * h) {
+            let (a, b) = pair.split_at_mut(h);
+            for (x, y) in a.iter_mut().zip(b) {
+                let (p, q) = (*x, *y);
+                *x = p + q;
+                *y = p - q;
+            }
+        }
+        h *= 2;
+    }
+    let c = (1.0 / (n as f64).sqrt()) as f32;
+    v.iter_mut().for_each(|x| *x *= c);
+}
+
+// Paley H=I+S; the supported odd prime orders are 11,19,67.
+fn paley_sign(m: usize, i: usize, j: usize) -> f32 {
+    if i == j || i == 0 {
+        return 1.0;
+    }
+    if j == 0 {
+        return -1.0;
+    }
+    let q = m - 1;
+    let d = (j + q - i) % q;
+    if (1..q).any(|x| x * x % q == d) {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+fn cross_paley(v: &mut [f32], m: usize, run: usize, inverse: bool, scratch: &mut [f32]) {
+    let c = (1.0 / (m as f64).sqrt()) as f32;
+    for a in 0..m {
+        let row = &mut scratch[a * run..(a + 1) * run];
+        row.fill(0.0);
+        for b in 0..m {
+            let sign = if inverse {
+                paley_sign(m, b, a)
+            } else {
+                paley_sign(m, a, b)
+            };
+            for (dst, src) in row.iter_mut().zip(&v[b * run..(b + 1) * run]) {
+                *dst += sign * src;
+            }
+        }
+        row.iter_mut().for_each(|x| *x *= c);
+    }
+    v.copy_from_slice(&scratch[..v.len()]);
+}
+
+/// Descriptor validation must precede this operation. Scratch allocation is
+/// proportional to one transform slice, not to the coded matrix dimensions.
+fn transform(
+    v: &mut [f32],
+    kind: i32,
+    block: i32,
+    shards: i32,
+    parts: &[i32],
+    inverse: bool,
+) -> Option<()> {
+    match kind {
+        0 => {}
+        1 => {
+            for chunk in v.chunks_exact_mut(block as usize) {
+                sylvester(chunk);
+            }
+        }
+        2 => {
+            let shards = shards as usize;
+            let len = v.len() / shards;
+            let m = [1usize, 12, 20, 68]
+                .into_iter()
+                .find(|&m| len.is_multiple_of(m) && (len / m).is_power_of_two())?;
+            let run = len / m;
+            let mut slice = vec![0.0; len];
+            let mut scratch = vec![0.0; len];
+            let mut sizes = [0usize; 8];
+            let count = if parts.is_empty() {
+                sizes[0] = v.len();
+                1
+            } else {
+                for (dst, &size) in sizes.iter_mut().zip(parts) {
+                    *dst = size as usize;
+                }
+                parts.len()
+            };
+            for r in 0..shards {
+                let mut start = 0;
+                let mut local = 0;
+                for &size in &sizes[..count] {
+                    let part_len = size / shards;
+                    let off = start + r * part_len;
+                    slice[local..local + part_len].copy_from_slice(&v[off..off + part_len]);
+                    start += size;
+                    local += part_len;
+                }
+                if inverse && m > 1 {
+                    cross_paley(&mut slice, m, run, true, &mut scratch);
+                }
+                for chunk in slice.chunks_exact_mut(run) {
+                    sylvester(chunk);
+                }
+                if !inverse && m > 1 {
+                    cross_paley(&mut slice, m, run, false, &mut scratch);
+                }
+                start = 0;
+                local = 0;
+                for &size in &sizes[..count] {
+                    let part_len = size / shards;
+                    let off = start + r * part_len;
+                    v[off..off + part_len].copy_from_slice(&slice[local..local + part_len]);
+                    start += size;
+                    local += part_len;
+                }
+            }
+        }
+        _ => return None,
+    }
+    v.iter().all(|x| x.is_finite()).then_some(())
+}
+
+fn permutation_valid(p: Option<&[i32]>, len: usize) -> bool {
+    let Some(p) = p else { return true };
+    if p.len() != len {
+        return false;
+    }
+    let mut seen = vec![false; len];
+    for &i in p {
+        let Ok(i) = usize::try_from(i) else {
+            return false;
+        };
+        if i >= len || std::mem::replace(&mut seen[i], true) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Reference execution of one complete coded linear layer, including both
+/// basis transforms, scaling and optional gathers. The caller supplies decoded
+/// F16 scales as F32 and validated side buffers. This is not a full model graph
+/// or a hardware-optimized kernel. Only O(K+N) scratch is allocated.
+pub struct Linear<'a> {
+    pub kind: u32,
+    pub k: usize,
+    pub n: usize,
+    pub codes: &'a [u8],
+    pub scale: &'a [f32],
+    pub pre: &'a [f32],
+    pub post: &'a [f32],
+    pub pin: Option<&'a [i32]>,
+    pub pout: Option<&'a [i32]>,
+    pub descriptor: &'a [i32],
+}
+
+impl Linear<'_> {
+    pub fn execute(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+        let (k, n, d) = (self.k, self.n, self.descriptor);
+        if !descriptor_valid(k as u64, n as u64, d)
+            || input.len() != k
+            || output.len() != n
+            || self.pre.len() != k
+            || self.post.len() != n
+            || self.scale.len() != k / 16
+            || self.codes.len() as u64 != coded_bytes(VERSION, self.kind, &[k as u64, n as u64])?
+            || input
+                .iter()
+                .chain(self.pre)
+                .chain(self.post)
+                .chain(self.scale)
+                .any(|x| !x.is_finite())
+            || !permutation_valid(self.pin, k)
+            || !permutation_valid(self.pout, n)
+        {
+            return None;
+        }
+        let mut x: Vec<f32> = (0..k)
+            .map(|i| self.pre[i] * input[self.pin.map_or(i, |p| p[i] as usize)])
+            .collect();
+        transform(&mut x, d[3], d[4], d[5], &[], false)?;
+        let mut y = vec![0.0; n];
+        rotated_gemv(self.kind, k, n, self.codes, self.scale, &x, &mut y)?;
+        transform(&mut y, d[0], d[1], d[2], &d[7..], true)?;
+        for (v, &s) in y.iter_mut().zip(self.post) {
+            *v *= s;
+        }
+        if y.iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        for (i, v) in output.iter_mut().enumerate() {
+            *v = y[self.pout.map_or(i, |p| p[i] as usize)];
+        }
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod linear_tests {
+    use super::*;
+    #[test]
+    fn paley_and_sylvester_inverse_all_supported_orders() {
+        for m in [1usize, 12, 20, 68] {
+            for run in [1, 2, 4, 8] {
+                let n = m * run;
+                let original: Vec<f32> = (0..n)
+                    .map(|i| ((i * 17 % 37) as f32 - 18.0) / 19.0)
+                    .collect();
+                let mut v = original.clone();
+                transform(&mut v, 2, 0, 1, &[], false).unwrap();
+                transform(&mut v, 2, 0, 1, &[], true).unwrap();
+                for (a, b) in v.iter().zip(&original) {
+                    assert!((a - b).abs() < 0.00001);
+                }
+            }
+        }
+        let mut v: Vec<f32> = (0..64).map(|i| i as f32 / 64.0).collect();
+        let original = v.clone();
+        transform(&mut v, 1, 16, 1, &[], false).unwrap();
+        transform(&mut v, 1, 16, 1, &[], true).unwrap();
+        assert!(v.iter().zip(original).all(|(a, b)| (a - b).abs() < 0.00001));
+    }
+    #[test]
+    fn fused_shards_inverse_and_isolation() {
+        let mut v: Vec<f32> = (0..96).map(|i| i as f32 / 96.0).collect();
+        let orig = v.clone();
+        transform(&mut v, 2, 0, 2, &[32, 64], false).unwrap();
+        transform(&mut v, 2, 0, 2, &[32, 64], true).unwrap();
+        assert!(v.iter().zip(orig).all(|(a, b)| (a - b).abs() < 0.00001));
+    }
+    #[test]
+    fn identity_linear_gathers_and_scales_match_dense() {
+        let codes: Vec<u8> = (0..64).map(|i| (i * 73 + 7) as u8).collect();
+        let pre: Vec<f32> = (0..16).map(|i| (i + 1) as f32 / 16.0).collect();
+        let post: Vec<f32> = (0..16).map(|i| (16 - i) as f32 / 16.0).collect();
+        let pin: Vec<i32> = (0..16).rev().collect();
+        let pout: Vec<i32> = (0..16).map(|i| (i + 3) % 16).collect();
+        let x: Vec<f32> = (0..16).map(|i| (i as f32 - 8.0) / 8.0).collect();
+        let mut out = [0.0; 16];
+        let mut l = Linear {
+            kind: 45,
+            k: 16,
+            n: 16,
+            codes: &codes,
+            scale: &[0.25],
+            pre: &pre,
+            post: &post,
+            pin: Some(&pin),
+            pout: Some(&pout),
+            descriptor: &[0, 0, 0, 0, 0, 0, 0],
+        };
+        l.execute(&x, &mut out).unwrap();
+        let tile = decode_tile(45, &codes).unwrap();
+        for i in 0..16 {
+            let r = pout[i] as usize;
+            let expected = (0..16)
+                .map(|j| tile[r * 16 + j] as f32 * 0.25 * (pre[j] * x[pin[j] as usize]))
+                .sum::<f32>()
+                * post[r];
+            assert_eq!(out[i], expected);
+        }
+        l.pin = Some(&[0; 16]);
+        assert!(l.execute(&x, &mut out).is_none());
+    }
+    #[test]
+    fn complete_linear_matches_explicit_hadamard_matrix() {
+        let codes: Vec<u8> = (0..96).map(|i| (i * 19 + 31) as u8).collect();
+        let input: Vec<f32> = (0..16).map(|i| (i as f32 - 7.0) / 8.0).collect();
+        let mut got = [0.0; 16];
+        let l = Linear {
+            kind: 46,
+            k: 16,
+            n: 16,
+            codes: &codes,
+            scale: &[0.125],
+            pre: &[1.0; 16],
+            post: &[1.0; 16],
+            pin: None,
+            pout: None,
+            descriptor: &[1, 16, 1, 1, 16, 1, 0],
+        };
+        l.execute(&input, &mut got).unwrap();
+        let h = |i: usize, j: usize| {
+            if (i & j).count_ones().is_multiple_of(2) {
+                0.25f32
+            } else {
+                -0.25f32
+            }
+        };
+        let tile = decode_tile(46, &codes).unwrap();
+        let mut expected = [0.0; 16];
+        for (a, y) in expected.iter_mut().enumerate() {
+            for (b, &x) in input.iter().enumerate() {
+                let mut w = 0.0;
+                for i in 0..16 {
+                    for j in 0..16 {
+                        w += h(a, i) * tile[i * 16 + j] as f32 * 0.125 * h(j, b);
+                    }
+                }
+                *y += w * x;
+            }
+        }
+        assert!(got
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| (a - b).abs() < 0.0001));
+    }
+}

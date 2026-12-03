@@ -7,6 +7,6 @@ The source lock (source-lock.json) and manifest (source-manifest.json) record th
     cargo run --locked -j 1 -- native-snapshot
     cargo run --locked -j 1 -- native-parity --require-complete
 
-The current native snapshot contains 3,750 files, including two audited privacy-only substitutions. Preserve original notices and provenance. Source integrity is not a substitute for model or hardware acceptance.
+The current native snapshot contains 3,750 files, including two audited privacy-only substitutions and one separately pinned local functional change (Intel SYCL strided SCALE). Preserve original notices and provenance. Source integrity is not a substitute for model or hardware acceptance.
 
 See [build and release instructions](../docs/maintainers/RELEASE.md) and [hardware compatibility](../docs/COMPATIBILITY.md).

@@ -59,6 +59,8 @@ def redacted_blob(original: bytes, line_number: int, replacement: str) -> bytes:
 
 
 def build_lock(source: Path, revision: str, previous: dict) -> dict:
+    if previous.get("functional_overrides"):
+        raise RuntimeError("Reconcile pinned local functional changes before advancing the upstream pin")
     commit = git("rev-parse", "--verify", revision + "^{commit}", cwd=source).decode().strip()
     tree = git("rev-parse", "--verify", revision + "^{tree}", cwd=source).decode().strip()
     if not re.fullmatch(r"[0-9a-f]{40}", commit):

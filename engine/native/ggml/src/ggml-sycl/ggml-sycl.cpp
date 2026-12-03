@@ -2575,6 +2575,31 @@ static void ggml_mul_mat_vec_nc_f16_f32_sycl(
 
 
 
+// KS: strided source (a view, e.g. the gate/up halves of a fused expert output) into a contiguous dst.
+// Without this the scheduler sent every such SCALE to the CPU (Inkling 2: 1344 CPU nodes, 2716 splits).
+static void scale_f32_strided_sycl(const char *x, float *dst, const float scale, const float bias,
+                                   const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3,
+                                   const size_t nb0, const size_t nb1, const size_t nb2, const size_t nb3,
+                                   queue_ptr stream) {
+    const int64_t k = ne0 * ne1 * ne2 * ne3;
+    const int64_t num_blocks = (k + SYCL_SCALE_BLOCK_SIZE - 1) / SYCL_SCALE_BLOCK_SIZE;
+    stream->parallel_for(
+        sycl::nd_range<3>(sycl::range<3>(1, 1, num_blocks) * sycl::range<3>(1, 1, SYCL_SCALE_BLOCK_SIZE),
+                          sycl::range<3>(1, 1, SYCL_SCALE_BLOCK_SIZE)),
+        [=](sycl::nd_item<3> item_ct1) {
+            const int64_t i = (int64_t) item_ct1.get_local_range(2) * item_ct1.get_group(2) + item_ct1.get_local_id(2);
+            if (i >= k) {
+                return;
+            }
+            const int64_t i0 = i % ne0;
+            const int64_t i1 = (i / ne0) % ne1;
+            const int64_t i2 = (i / (ne0 * ne1)) % ne2;
+            const int64_t i3 = i / (ne0 * ne1 * ne2);
+            const float v = *(const float *) (x + i0 * nb0 + i1 * nb1 + i2 * nb2 + i3 * nb3);
+            dst[i] = scale * v + bias;
+        });
+}
+
 static void scale_f32_sycl(const float *x, float *dst, const float scale, const float bias,
                            const int k, queue_ptr stream) {
     const int num_blocks = (k + SYCL_SCALE_BLOCK_SIZE - 1) / SYCL_SCALE_BLOCK_SIZE;
@@ -3576,6 +3601,15 @@ inline void ggml_sycl_op_scale(ggml_backend_sycl_context & ctx, ggml_tensor * ds
     float bias;
     memcpy(&scale, (float *) dst->op_params + 0, sizeof(float));
     memcpy(&bias,  (float *) dst->op_params + 1, sizeof(float));
+
+    const ggml_tensor * src0 = dst->src[0];
+    if (!ggml_is_contiguous(src0)) {
+        GGML_ASSERT(ggml_is_contiguous(dst));
+        scale_f32_strided_sycl((const char *) src0->data, dst_dd, scale, bias,
+                               src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3],
+                               src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3], main_stream);
+        return;
+    }
 
     // the kernel indexes in 32-bit
     GGML_ASSERT(ggml_nelements(dst->src[0]) <= INT32_MAX);
@@ -7603,8 +7637,9 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
         case GGML_OP_RMS_NORM_BACK:
             return ggml_is_contiguous(op->src[0]);
         case GGML_OP_SCALE:
-            // the scale kernel is f32 only, and reads src0 flat
-            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[0]);
+            // the scale kernel is f32 only; a strided src0 goes through scale_f32_strided_sycl into a contiguous dst
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
+                   (ggml_is_contiguous(op->src[0]) || ggml_is_contiguous(op));
         case GGML_OP_CONT:
             return true;
         case GGML_OP_TRI:

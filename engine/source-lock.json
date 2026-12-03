@@ -4,7 +4,7 @@
   "source_commit": "2f72f584a37fdc201aa34b168672b51da2ef0547",
   "source_tree_sha": "ef4bac5a19b0e7cc237191986d786b999e3f1164",
   "source_total_blobs": 4214,
-  "policy": "Native source and build inputs only; exclude devops, manuals, models, binaries, media and local configs. Binary wrapper, audio fixtures and icon files are excluded from the native inference build. Includes two required, pinned CMake scripts for a standalone llama-server build.",
+  "policy": "Native source and build inputs only; exclude devops, manuals, models, binaries, media and local configs. Binary wrapper, audio fixtures and icon files are excluded from the native inference build. Includes two required, pinned CMake scripts for a standalone llama-server build. Separately pinned local functional overrides are applied after source import.",
   "source_files_count": 3750,
   "source_files_bytes": 56484167,
   "excluded_blobs_by_reason": {
@@ -22517,5 +22517,8 @@
       283010,
       "100644"
     ]
-  ]
+  ],
+  "functional_overrides": {
+    "ggml/src/ggml-sycl/ggml-sycl.cpp": "83b865ded18fbbd861aedde5b618bb17dc23ce74"
+  }
 }

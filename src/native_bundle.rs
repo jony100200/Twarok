@@ -94,6 +94,7 @@ fn verify_into(root: &Path, folder: &Path, stage: Option<&Path>) -> Result<Value
         "content_manifest_sha256":scanned.digest,
         "source_path_prefix":"engine/native",
         "preserved_privacy_overrides":changed,
+        "preserved_functional_overrides":lock.functional_overrides.keys().collect::<Vec<_>>(),
         "native_build":"NOT_RUN",
         "hardware_execution":"NOT_RUN"
     }))
@@ -126,6 +127,14 @@ fn validate_manifest(lock: &SourceLock, manifest: &Value) -> Result<BTreeMap<Str
         manifest.get("privacy_redactions") == Some(&json!(lock.overrides)),
         "transfer bundle privacy override set differs from lock"
     );
+    ensure!(
+        manifest
+            .get("functional_overrides")
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+            == json!(lock.functional_overrides),
+        "transfer bundle functional override set differs from lock"
+    );
     let records = manifest
         .get("files")
         .and_then(Value::as_array)
@@ -150,7 +159,7 @@ fn validate_manifest(lock: &SourceLock, manifest: &Value) -> Result<BTreeMap<Str
             row[1].as_str() == Some(&pinned.blob) && row[4].as_str() == Some(&pinned.mode),
             "transfer bundle original blob/mode disagrees with lock"
         );
-        let sha = lock.overrides.get(name).unwrap_or(&pinned.blob);
+        let sha = lock.approved_blob(name);
         ensure!(
             row[2].as_str() == Some(sha.as_str()),
             "transfer bundle sanitized blob is neither original nor audited override"
@@ -441,7 +450,7 @@ pub(crate) mod tests {
         for (name, original) in &lock.files {
             let path = root.join("engine/native").join(name);
             let source = fs::read(path).unwrap();
-            let approved = lock.overrides.get(name).unwrap_or(&original.blob);
+            let approved = lock.approved_blob(name);
             let canonical = pinned_bytes(name, &source, approved).unwrap();
             let data = canonical.as_ref();
             let mut header = Header::new_gnu();
@@ -483,6 +492,7 @@ pub(crate) mod tests {
             "file_count": lock.files.len(),
             "source_bytes": lock.files.values().map(|v| v.len).sum::<u64>(),
             "privacy_redactions":lock.overrides,
+            "functional_overrides":lock.functional_overrides,
             "files":records,
             "bundle_file_bytes":sum,
             "content_manifest_sha256":expected_digest
@@ -509,7 +519,7 @@ pub(crate) mod tests {
             .files
             .iter()
             .map(|(name, original)| {
-                let sha = lock.overrides.get(name).unwrap_or(&original.blob);
+                let sha = lock.approved_blob(name);
                 json!([name, original.blob, sha, original.len, original.mode])
             })
             .collect();
@@ -520,9 +530,13 @@ pub(crate) mod tests {
             "file_count":lock.files.len(),
             "source_bytes":lock.files.values().map(|file|file.len).sum::<u64>(),
             "privacy_redactions":lock.overrides,
+            "functional_overrides":lock.functional_overrides,
             "files":records,
         });
         assert_eq!(validate_manifest(&lock, &valid).unwrap().len(), 3750);
+        let mut wrong_functional = valid.clone();
+        wrong_functional["functional_overrides"] = json!({});
+        assert!(validate_manifest(&lock, &wrong_functional).is_err());
         let mut wrong_sha = valid.clone();
         wrong_sha["files"][0][2] = json!("0000000000000000000000000000000000000000");
         assert!(validate_manifest(&lock, &wrong_sha).is_err());

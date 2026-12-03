@@ -4,17 +4,20 @@
   "source_repository": "jony100200/KS_llama.cpp",
   "source_commit": "2f72f584a37fdc201aa34b168672b51da2ef0547",
   "source_tree_sha": "ef4bac5a19b0e7cc237191986d786b999e3f1164",
-  "source_lock_sha256": "14f5836b184478c846eb344f3c07bb027329b5c34d3fb305a7ec47b5ef88688b",
+  "source_lock_sha256": "6c938bdd5a829313518fc38e0165ef5ccdccb97a8515104bfe016e2886665704",
   "imported_file_count": 3750,
   "original_source_blobs_verified": 3750,
-  "imported_bytes": 56484167,
+  "imported_bytes": 56486165,
   "ignored_archive_entries": 374,
-  "content_manifest_sha256": "bf52d03bcea3555ecb84d8917fbdd204aa84379760428ac42d56a270a90346d8",
+  "content_manifest_sha256": "5f778c14bd467d574e90e00060f60e4872555196ad8f5f86ee354fef77685604",
   "source_path_prefix": "engine/native",
   "preserved_privacy_overrides": [
     "common/ks-planner.h",
     "tests/test-ks-planner.cpp"
   ],
   "native_build": "NOT_RUN",
-  "hardware_execution": "NOT_RUN"
+  "hardware_execution": "NOT_RUN",
+  "preserved_functional_overrides": [
+    "ggml/src/ggml-sycl/ggml-sycl.cpp"
+  ]
 }

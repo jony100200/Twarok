@@ -156,6 +156,14 @@ def load_lock() -> dict:
     for name, sha in overrides.items():
         if name not in seen or not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40}", sha) is None:
             raise RuntimeError("Native privacy override is not pinned")
+    functional = lock.get("functional_overrides", {})
+    if not isinstance(functional, dict) or not set(functional).issubset({"ggml/src/ggml-sycl/ggml-sycl.cpp"}):
+        raise RuntimeError("Unexpected functional native overrides")
+    originals = {entry[0]: entry[1] for entry in entries}
+    for name, sha in functional.items():
+        if (name not in seen or name in overrides or not isinstance(sha, str)
+                or re.fullmatch(r"[0-9a-f]{40}", sha) is None or sha == originals[name]):
+            raise RuntimeError("Native functional override is not pinned")
     return lock
 
 
@@ -193,7 +201,7 @@ def audit_text(name: str, value: bytes) -> None:
 
 def prepare_files(archive: Path, lock: dict | None = None) -> tuple[dict[str, tuple[bytes, int]], int]:
     expected = {entry[0]: entry for entry in lock["files"]} if lock else None
-    overrides = lock["audited_overrides"] if lock else {}
+    overrides = {**lock["audited_overrides"], **lock.get("functional_overrides", {})} if lock else {}
     chosen: dict[str, tuple[bytes, int]] = {}
     ignored = 0
     total = 0
@@ -343,6 +351,7 @@ def main() -> int:
         "content_manifest_sha256": digest.hexdigest(),
         "source_path_prefix": "engine/native",
         "preserved_privacy_overrides": sorted(lock["audited_overrides"]),
+        "preserved_functional_overrides": sorted(lock.get("functional_overrides", {})),
         "native_build": "NOT_RUN",
         "hardware_execution": "NOT_RUN",
     }

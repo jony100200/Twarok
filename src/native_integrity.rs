@@ -182,6 +182,20 @@ pub(crate) struct SourceLock {
     pub(crate) commit: String,
     pub(crate) files: BTreeMap<String, LockedFile>,
     pub(crate) overrides: BTreeMap<String, String>,
+    pub(crate) functional_overrides: BTreeMap<String, String>,
+}
+
+impl SourceLock {
+    pub(crate) fn approved_blob(&self, name: &str) -> &String {
+        self.functional_overrides
+            .get(name)
+            .or_else(|| self.overrides.get(name))
+            .unwrap_or(&self.files[name].blob)
+    }
+
+    fn is_overridden(&self, name: &str) -> bool {
+        self.overrides.contains_key(name) || self.functional_overrides.contains_key(name)
+    }
 }
 
 pub(crate) fn read_lock(path: &Path) -> Result<SourceLock> {
@@ -284,11 +298,28 @@ pub(crate) fn read_lock(path: &Path) -> Result<SourceLock> {
         );
         overrides.insert(name.to_owned(), blob.to_owned());
     }
+    let mut functional_overrides = BTreeMap::new();
+    if let Some(value) = lock.get("functional_overrides") {
+        let entries = value.as_object().context("invalid functional overrides")?;
+        for (name, sha) in entries {
+            let sha = sha.as_str().context("invalid functional override SHA")?;
+            ensure!(
+                name == "ggml/src/ggml-sycl/ggml-sycl.cpp"
+                    && files.contains_key(name)
+                    && !overrides.contains_key(name)
+                    && valid_sha1(sha)
+                    && sha != files[name].blob,
+                "unapproved native functional override"
+            );
+            functional_overrides.insert(name.clone(), sha.to_owned());
+        }
+    }
     Ok(SourceLock {
         raw,
         commit,
         files,
         overrides,
+        functional_overrides,
     })
 }
 
@@ -516,15 +547,15 @@ fn check(root: &Path) -> Result<VerifiedSource> {
             );
             let bytes = fs::read(&files[name])?;
             native_privacy_check(name, &bytes)?;
-            let expected = lock.overrides.get(name).unwrap_or(&lock.files[name].blob);
+            let expected = lock.approved_blob(name);
             let canonical = pinned_bytes(name, &bytes, expected)?;
-            if !lock.overrides.contains_key(name) {
+            if !lock.is_overridden(name) {
                 ensure!(
                     canonical.len() as u64 == lock.files[name].len,
                     "partial source length mismatch"
                 );
             }
-            if !lock.overrides.contains_key(name) {
+            if !lock.is_overridden(name) {
                 verified_exact += 1;
             }
         }
@@ -534,6 +565,7 @@ fn check(root: &Path) -> Result<VerifiedSource> {
             "imported_file_count":count, "locked_native_source_file_count":lock.files.len(),
             "byte_identical_source_blobs":verified_exact,
             "documented_privacy_overrides":lock.overrides.len(),
+            "documented_functional_overrides":lock.functional_overrides.len(),
             "source_complete":false, "native_build":"NOT_RUN"
         });
         complete = false;
@@ -545,6 +577,15 @@ fn check(root: &Path) -> Result<VerifiedSource> {
         ensure!(
             count == lock.files.len() && imported == source,
             "full native source inventory incomplete"
+        );
+        let expected_functional: Vec<_> = lock.functional_overrides.keys().cloned().collect();
+        ensure!(
+            manifest
+                .get("preserved_functional_overrides")
+                .cloned()
+                .unwrap_or_else(|| json!([]))
+                == json!(expected_functional),
+            "functional override inventory differs from manifest"
         );
         ensure!(
             lock_hash_matches(&lock.raw, str_field(&manifest, "source_lock_sha256")?),
@@ -560,9 +601,9 @@ fn check(root: &Path) -> Result<VerifiedSource> {
                 "oversized native source file"
             );
             native_privacy_check(name, &bytes)?;
-            let expected = lock.overrides.get(name).unwrap_or(&lock.files[name].blob);
+            let expected = lock.approved_blob(name);
             let canonical = pinned_bytes(name, &bytes, expected)?;
-            if !lock.overrides.contains_key(name) {
+            if !lock.is_overridden(name) {
                 ensure!(
                     canonical.len() as u64 == lock.files[name].len,
                     "locked native file length mismatch"
@@ -620,7 +661,13 @@ pub fn parity_report(root: &Path) -> Result<Value> {
         .keys()
         .filter(|name| result.imported.contains(*name))
         .count();
-    let exact = result.imported.len() - overrides;
+    let functional_overrides = result
+        .lock
+        .functional_overrides
+        .keys()
+        .filter(|name| result.imported.contains(*name))
+        .count();
+    let exact = result.imported.len() - overrides - functional_overrides;
     let complete = missing == 0 && extra == 0 && result.complete;
     Ok(json!({
         "schema":"twarok.native_parity_report.v1",
@@ -633,6 +680,7 @@ pub fn parity_report(root: &Path) -> Result<Value> {
         "native_source_imported":result.imported.len(),
         "native_source_byte_identical":exact,
         "audited_privacy_overrides":overrides,
+        "audited_functional_overrides":functional_overrides,
         "native_source_missing":missing,
         "native_source_extra":extra,
         "source_digest_verification":result.report["status"],
@@ -791,6 +839,7 @@ mod tests {
         let lock = read_lock(&root.join("engine/source-lock.json")).unwrap();
         assert_eq!(lock.files.len(), 3750);
         assert_eq!(lock.overrides.len(), 2);
+        assert_eq!(lock.functional_overrides.len(), 1);
         assert_eq!(lock.commit.len(), 40);
     }
 }
