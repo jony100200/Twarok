@@ -526,7 +526,6 @@ fn hot_plan_lines(
         );
         return;
     }
-    let weight_mib = tensors["weight_bytes"].as_u64().unwrap_or(0).div_ceil(MIB);
     let expert_mib = tensors["expert_bytes"].as_u64().unwrap_or(0).div_ceil(MIB);
     let layers = tensors["expert_layers"].as_u64().unwrap_or(0);
     let (kv_mib, kv_source) =
@@ -539,15 +538,7 @@ fn hot_plan_lines(
                 .and_then(|d| d["free_mb"].as_u64())
         })
         .unwrap_or(0);
-    let cache_first = MemoryProfile::cache_first_layout(
-        plan.device.as_deref(),
-        std::env::var(MemoryProfile::HOT_PLAN_ENV).ok().as_deref(),
-    )
-    .then(|| MemoryProfile::plan_hot_cache_first(weight_mib, expert_mib, layers, kv_mib, free))
-    .flatten();
-    match cache_first
-        .or_else(|| MemoryProfile::plan_hot_experts(weight_mib, expert_mib, layers, kv_mib, free))
-    {
+    match MemoryProfile::plan_hot_for_device(tensors, kv_mib, free, plan.device.as_deref()) {
         None => {
             report.say(
                 Verdict::Fail,
@@ -557,7 +548,7 @@ fn hot_plan_lines(
             section["hot_plan"] = json!({"fits": false});
         }
         Some(hot) => {
-            let needed = host_ram_needed_mib(hot.cpu_expert_layers, hot.expert_layer_mib);
+            let needed = host_ram_floor_mib().saturating_add(hot.host_expert_mib);
             let mut host_ok = host_available_mib.is_none_or(|available| available >= needed);
             let tier2_ram_mib = if !host_ok && probe_json["capabilities"]["moe_ram_mib"] == true {
                 host_available_mib
@@ -572,8 +563,8 @@ fn hot_plan_lines(
                 "all weights resident on the GPU".to_string()
             } else {
                 format!(
-                    "{} of {layers} expert layers in host RAM, {} MiB GPU expert cache, {} MiB weights on the GPU",
-                    hot.cpu_expert_layers, hot.cache_mib, hot.gpu_weight_mib
+                    "experts from first {} transformer layers in host RAM ({} MiB), {} MiB GPU expert cache, {} MiB weights on the GPU",
+                    hot.cpu_expert_layers, hot.host_expert_mib, hot.cache_mib, hot.gpu_weight_mib
                 )
             };
             let ram_desc = match tier2_ram_mib {

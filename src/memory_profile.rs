@@ -164,7 +164,8 @@ pub enum MemoryProfile {
 /// header-derived sizes; nothing here is attested by a native run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HotExpertPlan {
-    /// Leading layers whose routed experts stay in host RAM (`--n-cpu-moe`).
+    /// Native transformer-layer prefix length (not the count of MoE layers).
+    /// Routed experts in the first N transformer layers stay in host RAM.
     pub cpu_expert_layers: u64,
     /// Native GPU expert cache for those layers (`--moe-cache-mib`), 0 if none.
     pub cache_mib: u64,
@@ -366,11 +367,71 @@ impl MemoryProfile {
                 kv_estimate_mib,
                 free_mib,
             );
-            if plan.is_some() {
-                return plan;
+            if let Some(mut plan) = plan {
+                if let Some(map) = tensors
+                    .get("expert_bytes_by_layer")
+                    .filter(|v| !v.is_null())
+                {
+                    let sizes = Self::expert_prefix_sizes(
+                        map.as_object()?,
+                        tensors["expert_layers"].as_u64()?,
+                        tensors["expert_bytes"].as_u64()?,
+                    )?;
+                    plan.cpu_expert_layers = sizes.last()?.0.checked_add(1)?;
+                    // Round the actual remainder, not the difference of two rounded sizes.
+                    plan.gpu_weight_mib = tensors["weight_bytes"]
+                        .as_u64()?
+                        .checked_sub(tensors["expert_bytes"].as_u64()?)?
+                        .div_ceil(MIB);
+                    plan.host_expert_mib = tensors["expert_bytes"].as_u64()?.div_ceil(MIB);
+                    let spare = free_mib
+                        .checked_sub(plan.reserve_mib)?
+                        .checked_sub(plan.gpu_weight_mib)?;
+                    plan.cache_mib = spare.min(
+                        plan.host_expert_mib
+                            .saturating_mul(HOT_CACHE_FRACTION_PERCENT)
+                            / 100,
+                    ) / HOT_CACHE_STEP_MIB
+                        * HOT_CACHE_STEP_MIB;
+                    if plan.cache_mib < HOT_CACHE_MIN_MIB {
+                        return None;
+                    }
+                }
+                return Some(plan);
             }
         }
         Self::plan_hot_from_tensors(tensors, kv_estimate_mib, free_mib)
+    }
+
+    /// Sort by actual numeric transformer layer IDs. Dense layers may precede
+    /// or separate MoE layers. Canonical keys, count and total bytes must agree.
+    fn expert_prefix_sizes(
+        map: &serde_json::Map<String, Value>,
+        count: u64,
+        expected: u64,
+    ) -> Option<Vec<(u64, u64)>> {
+        if count == 0 || count > 1_000_000 || map.len() as u64 != count {
+            return None;
+        }
+        let mut sizes = Vec::with_capacity(map.len());
+        let mut sum = 0u64;
+        for (key, value) in map {
+            let index = key.parse::<u64>().ok()?;
+            if index >= 1_000_000 || key != &index.to_string() {
+                return None;
+            }
+            let bytes = value.as_u64()?;
+            if bytes == 0 {
+                return None;
+            }
+            sum = sum.checked_add(bytes)?;
+            sizes.push((index, bytes));
+        }
+        if sum != expected {
+            return None;
+        }
+        sizes.sort_unstable_by_key(|x| x.0);
+        Some(sizes)
     }
 
     /// Plan native --n-cpu-moe using the exact leading expert-layer byte totals
@@ -397,23 +458,10 @@ impl MemoryProfile {
             Some(Value::Object(map)) => map,
             _ => return None,
         };
-        let count = usize::try_from(n_layers).ok()?;
-        if count == 0 || layer_bytes.len() != count || expert_bytes > weight_bytes {
+        if expert_bytes > weight_bytes {
             return None;
         }
-        let mut sizes = Vec::with_capacity(count);
-        let mut sum = 0u64;
-        for i in 0..count {
-            let bytes = layer_bytes.get(&i.to_string())?.as_u64()?;
-            if bytes == 0 {
-                return None;
-            }
-            sum = sum.checked_add(bytes)?;
-            sizes.push(bytes);
-        }
-        if sum != expert_bytes {
-            return None;
-        }
+        let sizes = Self::expert_prefix_sizes(layer_bytes, n_layers, expert_bytes)?;
         let reserve_mib = kv_estimate_mib.saturating_add(hot_gpu_reserve_mib(free_mib));
         let budget = free_mib.checked_sub(reserve_mib)?;
         let layer_average_mib = expert_bytes.div_ceil(n_layers).div_ceil(MIB);
@@ -431,7 +479,7 @@ impl MemoryProfile {
         }
         let mut prefix_bytes = 0u64;
         let mut fallback = None;
-        for (index, bytes) in sizes.into_iter().enumerate() {
+        for (index, bytes) in sizes {
             prefix_bytes = prefix_bytes.checked_add(bytes)?;
             let gpu_weight_mib = weight_bytes.checked_sub(prefix_bytes)?.div_ceil(MIB);
             let Some(spare) = budget.checked_sub(gpu_weight_mib) else {
@@ -447,7 +495,7 @@ impl MemoryProfile {
                 continue;
             }
             let plan = HotExpertPlan {
-                cpu_expert_layers: (index + 1) as u64,
+                cpu_expert_layers: index + 1,
                 cache_mib,
                 gpu_weight_mib,
                 expert_layer_mib: layer_average_mib,
@@ -810,7 +858,7 @@ impl MemoryProfile {
         // 7 s with the file cached, the direct-I/O load 58 to 140 s, at the same decode speed.
         if cfg!(target_os = "linux")
             && tier2_ram_mib.is_none()
-            && plan.cpu_expert_layers == expert_layers
+            && plan.host_expert_mib == expert_mib
         {
             for idx in 0..args.len().saturating_sub(1) {
                 if args[idx] == "--load-mode" {
@@ -864,6 +912,7 @@ impl MemoryProfile {
                 "kv_estimate_source": kv_source,
                 "gpu_reserve_mib": hot_gpu_reserve_mib(free),
                 "planned_cpu_expert_layers": plan.cpu_expert_layers,
+                "planned_cpu_transformer_prefix": plan.cpu_expert_layers,
                 "planned_host_expert_mib": host_expert_mib,
                 "native_moe_cache_requested": plan.cache_mib > 0,
                 "native_moe_cache_budget_mib": plan.cache_mib,

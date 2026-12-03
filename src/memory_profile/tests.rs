@@ -644,3 +644,27 @@ fn bounded_moe_ram_caps_oversized_host_experts_safely() {
     );
     assert_eq!(MemoryProfile::bounded_moe_ram_mib(14_000, 65_000), None);
 }
+
+#[test]
+fn dense_and_nonconsecutive_layers_preserve_native_prefix_semantics() {
+    let tensors = json!({
+        "weight_bytes":10_000*MIB, "expert_bytes":6_000*MIB, "expert_layers":3,
+        "expert_bytes_by_layer":{"2":1_000*MIB,"5":4_000*MIB,"10":1_000*MIB}
+    });
+    let p = MemoryProfile::plan_hot_from_tensors(&tensors, 0, 8_000).unwrap();
+    assert_eq!(p.cpu_expert_layers, 6);
+    assert_eq!(p.host_expert_mib, 5_000);
+    assert_eq!(p.gpu_weight_mib, 5_000);
+    assert_eq!(p.cache_mib, 2_304);
+    let c = MemoryProfile::plan_hot_for_device(&tensors, 0, 8_000, Some("CUDA0")).unwrap();
+    assert_eq!(c.cpu_expert_layers, 11);
+    assert_eq!(c.host_expert_mib, 6_000);
+    let mut bad = tensors.clone();
+    bad["expert_bytes_by_layer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("2");
+    bad["expert_bytes_by_layer"]["02"] = json!(1_000 * MIB);
+    assert!(MemoryProfile::plan_hot_from_tensors(&bad, 0, 8_000).is_none());
+    assert!(MemoryProfile::plan_hot_for_device(&bad, 0, 8_000, Some("CUDA0")).is_none());
+}
