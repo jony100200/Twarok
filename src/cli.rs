@@ -176,6 +176,14 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         execute: bool,
     },
+    /// Select an expert policy from caller-supplied paired measurements (offline).
+    ExpertTune {
+        #[arg(value_name = "EVIDENCE")]
+        evidence: PathBuf,
+        /// Create a new reusable evidence profile only for a qualified winner.
+        #[arg(long, value_name = "FILE")]
+        save_profile: Option<PathBuf>,
+    },
     /// Pure-Rust hardware calibration, filesystem check, and MoE tier fit estimator.
     Calibrate {
         #[arg(value_name = "MODEL.GGUF")]
@@ -488,7 +496,7 @@ pub(crate) enum Command {
         /// Size each speculative draft from measured acceptance.
         #[arg(long, default_value_t = false)]
         spec_adaptive: bool,
-        /// Auto-enable recommended prefetch + speculative decoding when native engine supports them.
+        /// Enable supported speculative decoding; exact expert routing remains the default.
         #[arg(long, default_value_t = false)]
         auto_tune: bool,
         /// Expert routing on machines that cannot hold every expert in memory: `exact` follows the

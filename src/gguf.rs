@@ -16,7 +16,9 @@ const MAX_TENSORS: u64 = 1_000_000;
 const MAX_TENSOR_NAME_BYTES: u64 = 32 * 1024 * 1024;
 const GGML_MAX_NAME: usize = 64;
 const GGML_MAX_DIMS: u32 = 4;
-const GGML_TYPE_COUNT: u32 = 45;
+const GGML_TYPE_COUNT: u32 = 44;
+mod trellis_headers;
+pub mod trellis_math;
 
 /// Resolve all shards if `path` is shard 1 of a split GGUF (`*-00001-of-NNNNN.gguf`).
 pub fn split_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>> {
@@ -76,6 +78,10 @@ pub fn inspect(path: &Path) -> Result<Value> {
         let first_file = File::open(first_path).context("cannot open GGUF model shard")?;
         let first_len = first_file.metadata()?.len();
         let mut merged = inspect_reader(first_file, first_len)?;
+        ensure!(
+            merged["trellis"].is_null(),
+            "split trellis GGUF inspection is not qualified"
+        );
 
         let mut total_file_bytes = merged["file_bytes"].as_u64().unwrap_or(first_len);
         let mut total_tensors = merged["tensor_count"].as_u64().unwrap_or(0);
@@ -96,6 +102,10 @@ pub fn inspect(path: &Path) -> Result<Value> {
                 .with_context(|| format!("cannot open GGUF shard {}", shard.display()))?;
             let length = file.metadata()?.len();
             let report = inspect_reader(file, length)?;
+            ensure!(
+                report["trellis"].is_null(),
+                "split trellis GGUF inspection is not qualified"
+            );
             total_file_bytes =
                 total_file_bytes.saturating_add(report["file_bytes"].as_u64().unwrap_or(length));
             total_tensors =
@@ -156,7 +166,12 @@ pub fn inspect(path: &Path) -> Result<Value> {
 pub fn expert_index(path: &Path) -> Result<ExpertIndex> {
     let file = File::open(path).context("cannot open GGUF model")?;
     let length = file.metadata()?.len();
-    Ok(parse(file, length)?.expert_index())
+    let parsed = parse(file, length)?;
+    ensure!(
+        parsed.trellis.is_none(),
+        "expert range indexing is not supported for trellis GGUF"
+    );
+    Ok(parsed.expert_index())
 }
 
 const DEFAULT_ALIGNMENT: u64 = 32;
@@ -166,6 +181,7 @@ struct Parsed {
     tensor_count: u64,
     file_bytes: u64,
     selected: Map<String, Value>,
+    trellis: Option<Value>,
     tensors: TensorSummary,
     alignment: u64,
     /// Absolute file offset of the tensor-data section (header end, aligned).
@@ -192,6 +208,7 @@ fn inspect_reader<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Value> {
         "tensor_count": parsed.tensor_count,
         "data_offset": parsed.data_offset,
         "metadata": parsed.selected,
+        "trellis": parsed.trellis,
         "tensors": parsed.tensors.to_json(),
         "note": "Tensor headers were checked. Tensor bytes and inference are not verified."
     }))
@@ -210,6 +227,7 @@ fn parse<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Parsed> {
     ensure!(entry_count <= MAX_ENTRIES, "too many GGUF metadata entries");
 
     let mut selected = Map::new();
+    let mut trellis = trellis_headers::Headers::default();
     let mut seen_keys = HashSet::new();
     let mut seen_key_bytes = 0u64;
     for _ in 0..entry_count {
@@ -225,6 +243,44 @@ fn parse<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Parsed> {
         );
         ensure!(seen_keys.insert(key.clone()), "duplicate GGUF metadata key");
         let kind = reader.read_u32()?;
+        // Read the extension metadata with exact type checks. Its version
+        // cannot be inferred from a tensor ID used by a downstream fork.
+        match key.as_str() {
+            "trellis.version" | "trellis.lm_head_bands" | "trellis.embed_bands" => {
+                ensure!(kind == 4, "trellis version/count must be UINT32");
+                let v = reader.read_u32()?;
+                match key.as_str() {
+                    "trellis.version" => trellis.version = Some(v),
+                    "trellis.lm_head_bands" => trellis.output_bands = Some(v),
+                    _ => trellis.embed_bands = Some(v),
+                }
+                continue;
+            }
+            _ if key.starts_with("trellis.desc.") => {
+                ensure!(
+                    kind == 9 && reader.read_u32()? == 5,
+                    "trellis descriptor must be INT32 array"
+                );
+                let count = reader.read_u64()?;
+                ensure!(
+                    (7..=15).contains(&count),
+                    "invalid trellis descriptor length"
+                );
+                let mut d = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    d.push(i32::from_le_bytes(reader.read_fixed()?));
+                }
+                ensure!(
+                    trellis.descriptors.len() < 16_384,
+                    "too many trellis descriptors"
+                );
+                let name = key.strip_prefix("trellis.desc.").unwrap_or_default();
+                ensure!(!name.is_empty(), "empty trellis descriptor name");
+                trellis.descriptors.insert(name.to_owned(), d);
+                continue;
+            }
+            _ => {}
+        }
         let keep = should_include(&key) && selected.len() < 32;
         if let Some(value) = reader.read_value(kind, keep)? {
             if keep {
@@ -233,7 +289,8 @@ fn parse<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Parsed> {
         }
     }
 
-    let tensors = read_tensor_headers(&mut reader, tensor_count, file_bytes)?;
+    trellis.metadata_valid()?;
+    let tensors = read_tensor_headers(&mut reader, tensor_count, file_bytes, &mut trellis)?;
     let alignment = match selected.get("general.alignment").and_then(Value::as_u64) {
         None => DEFAULT_ALIGNMENT,
         Some(a) if a > 0 && a.is_power_of_two() && a <= 1 << 20 => a,
@@ -244,11 +301,13 @@ fn parse<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Parsed> {
         .checked_add(alignment - 1)
         .map(|n| n / alignment * alignment)
         .context("GGUF data offset overflows")?;
+    let trellis = trellis.finish(file_bytes, data_offset, alignment)?;
     Ok(Parsed {
         version,
         tensor_count,
         file_bytes,
         selected,
+        trellis,
         tensors,
         alignment,
         data_offset,
@@ -556,6 +615,7 @@ fn read_tensor_headers<R: Read + Seek>(
     reader: &mut Header<R>,
     tensor_count: u64,
     file_bytes: u64,
+    trellis: &mut trellis_headers::Headers,
 ) -> Result<TensorSummary> {
     let mut summary = TensorSummary {
         weight_bytes: Some(0),
@@ -608,7 +668,11 @@ fn read_tensor_headers<R: Read + Seek>(
                 .context("GGUF tensor shape overflows")?;
         }
         let kind_id = reader.read_u32()?;
-        ensure!(kind_id < GGML_TYPE_COUNT, "invalid GGUF tensor type");
+        let coded = trellis.size(&name, kind_id, &shape)?;
+        ensure!(
+            kind_id < GGML_TYPE_COUNT || coded.is_some(),
+            "invalid GGUF tensor type"
+        );
         // Offset is into the tensor-data region, so it cannot exceed the file.
         let offset = reader.read_u64()?;
         ensure!(
@@ -617,8 +681,11 @@ fn read_tensor_headers<R: Read + Seek>(
         );
         // Bytes follow from shape and type exactly as ggml computes them; a type
         // this table does not know makes every total unknown rather than wrong.
-        let bytes = ggml_type_size(kind_id)
-            .map(|(block, size)| (elements as u64).div_ceil(block).saturating_mul(size));
+        let bytes = coded.or_else(|| {
+            ggml_type_size(kind_id)
+                .map(|(block, size)| (elements as u64).div_ceil(block).saturating_mul(size))
+        });
+        trellis.record(&name, kind_id, &shape, offset, bytes)?;
         if let (Some(layer), Some(b)) = (blk_layer, bytes) {
             let entry = layer_total_bytes.entry(layer).or_default();
             *entry = entry.saturating_add(b);

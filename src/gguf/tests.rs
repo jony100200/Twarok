@@ -368,3 +368,82 @@ fn refuses_selected_bool_values_other_than_zero_or_one() {
     bytes.push(2);
     assert!(inspect_reader(Cursor::new(&bytes), bytes.len() as u64).is_err());
 }
+
+fn trellis_test_file(
+    kind: u32,
+    version: u32,
+    version_type: u32,
+    bad_side: bool,
+    with_version: bool,
+) -> Vec<u8> {
+    let mut out = bare(4, 1 + u64::from(with_version));
+    if with_version {
+        string(&mut out, "trellis.version");
+        out.extend_from_slice(&version_type.to_le_bytes());
+        out.extend_from_slice(&version.to_le_bytes());
+    }
+    string(&mut out, "trellis.desc.blk.0.ffn_up");
+    out.extend_from_slice(&9u32.to_le_bytes());
+    out.extend_from_slice(&5u32.to_le_bytes());
+    out.extend_from_slice(&7u64.to_le_bytes());
+    for v in [0i32, 0, 0, 0, 0, 0, 0] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    let bytes = u64::from(kind.saturating_sub(43)) * 32;
+    let side = bytes;
+    for (name, dims, ty, offset) in [
+        ("blk.0.ffn_up.weight", vec![16i64, 16], kind, 0u64),
+        ("blk.0.ffn_up.trellis_s16", vec![1], 1, side),
+        (
+            "blk.0.ffn_up.trellis_pre",
+            vec![if bad_side { 15 } else { 16 }],
+            0,
+            side + 32,
+        ),
+        ("blk.0.ffn_up.trellis_post", vec![16], 0, side + 96),
+    ] {
+        string(&mut out, name);
+        out.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+        for dim in dims {
+            out.extend_from_slice(&dim.to_le_bytes());
+        }
+        out.extend_from_slice(&ty.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+    }
+    out.resize(out.len().div_ceil(32) * 32 + (side + 160) as usize, 0);
+    out
+}
+
+#[test]
+fn trellis_header_validation_all_six_rates() {
+    for kind in 44..=49 {
+        let bytes = trellis_test_file(kind, 1, 4, false, true);
+        let report = inspect_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+        assert_eq!(report["trellis"]["format_version"], 1);
+        assert_eq!(report["trellis"]["coded_tensors"], 1);
+        assert_eq!(report["trellis"]["coded_bytes"], (kind - 43) * 32);
+        assert_eq!(report["trellis"]["native_runtime_supported"], false);
+        assert_eq!(report["tensors"]["weight_bytes"], (kind - 43) * 32 + 130);
+    }
+}
+
+#[test]
+fn trellis_refuses_wrong_version_type_side_shape_and_truncation() {
+    for bytes in [
+        trellis_test_file(44, 2, 4, false, true),
+        trellis_test_file(44, 1, 5, false, true),
+        trellis_test_file(44, 1, 4, true, true),
+        trellis_test_file(44, 1, 4, false, false),
+    ] {
+        assert!(inspect_reader(Cursor::new(&bytes), bytes.len() as u64).is_err());
+    }
+    let bytes = trellis_test_file(49, 1, 4, false, true);
+    assert!(inspect_reader(Cursor::new(&bytes), (bytes.len() - 1) as u64).is_err());
+}
+
+#[test]
+fn ordinary_gguf_does_not_claim_trellis_support() {
+    let bytes = sample();
+    let report = inspect_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+    assert!(report["trellis"].is_null());
+}

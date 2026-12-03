@@ -59,6 +59,11 @@ impl OversizeStore {
         if cfg!(test) {
             return Self::Arena;
         }
+        // The bundled Windows native backend falls back to host mmap even
+        // when --moe-ram-mib is accepted. Do not plan an unavailable arena.
+        if cfg!(windows) {
+            return Self::PageCache;
+        }
         Self::choose(
             std::env::var(RAM_TIER_ENV).ok().as_deref(),
             cfg!(target_os = "linux"),
@@ -862,7 +867,8 @@ impl MemoryProfile {
                 "planned_host_expert_mib": host_expert_mib,
                 "native_moe_cache_requested": plan.cache_mib > 0,
                 "native_moe_cache_budget_mib": plan.cache_mib,
-                "native_moe_ram_mib": tier2_ram_mib,
+                "native_moe_ram_mib": tier2_ram_mib.filter(|_| OversizeStore::current() == OversizeStore::Arena),
+                "os_page_cache_budget_estimate_mib": tier2_ram_mib.filter(|_| OversizeStore::current() == OversizeStore::PageCache),
                 "planned_gpu_weight_mib": plan.gpu_weight_mib,
                 "planned_gpu_total_mib": plan.gpu_weight_mib + plan.cache_mib + plan.reserve_mib,
                 "cache_fraction_percent": HOT_CACHE_FRACTION_PERCENT,

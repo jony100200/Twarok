@@ -23,3 +23,14 @@ November 24 development service on RTX 4060 Ti 16 GB, Ornith 35B IQ4_XS, 10 GB e
 Keep the model file, hardware, context, prompt corpus, output budget and sampling settings identical. Measure quality, startup, warm/cold throughput, first-token latency and peak RAM/VRAM. For agents include all planning requests, tool calls, retries and total task completion time. Do not interpret synthetic schema bytes as model token savings.
 
 For the B60 constrained-memory comparison, the cache-on settings were `--n-cpu-moe 8 --moe-cache-mib 3072 --flash-attn on -b 2048 -ub 2048`. The automatic planner must still be tested separately from this hand-tuned configuration. See the [command reference](REFERENCE.md) and [reproduction guide](maintainers/REAL_MODEL_ACCEPTANCE.md).
+
+
+## Measured expert tuning (development source)
+
+The offline `expert-tune` command selects CPU expert share and SSD prefetch depth from caller-supplied paired measurements. It requires three comparable trials per policy, matching outputs, measured host/device peaks within the supplied limits, at least 5% lower median elapsed time, and no paired trial more than 2% slower. It does not launch a model or collect measurements. It never changes expert routing automatically; approximate routing still requires explicit opt-in.
+
+    twarok expert-tune evidence.txt --save-profile profile.txt
+
+The version-1 evidence file is canonical ASCII with a final newline. Its first line is `twarok-expert-tuning-v1`; its second line contains four space-separated lowercase SHA-256 fingerprints (complete model, backend/runtime, hardware/driver, workload/settings) followed by host and device limits in bytes. Its third line is the number of candidates (0-32). Each subsequent line is one policy: CPU share in units of 1/65536, prefetch depth, then three sets of elapsed microseconds, peak host bytes, peak device bytes and output-match flag (0 or 1). The baseline comes first. New profiles are only saved for qualifying improvements; an existing profile is never overwritten. Reuse requires matching the complete measurement scope and verifying backend support. These are offline recommendations, not automatically attested measurements or speed claims.
+
+On Windows, the current native backend uses the OS file cache for mapped experts rather than the explicit POSIX RAM arena. Memory plans distinguish that estimate from a native allocation.

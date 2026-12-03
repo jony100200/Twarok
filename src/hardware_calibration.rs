@@ -158,7 +158,7 @@ pub fn estimate_fit(
     }
     if miss_fraction > 0.0 {
         notes.push(format!(
-            "{resident_mib} / {expert_mib} MiB experts fit VRAM+Tier-2 RAM ({estimated_resident_pct:.1}%): expect ~{estimated_ssd_miss_mb_per_token:.0} MB/tok cold SSD reads; use --moe-cache-route-j 4, batching, or an <= {} MiB quant to keep decode SSD-free.",
+            "{resident_mib} / {expert_mib} MiB experts fit VRAM+Tier-2 RAM ({estimated_resident_pct:.1}%): expect ~{estimated_ssd_miss_mb_per_token:.0} MB/tok cold SSD reads; try batching or a smaller quant (estimated combined budget <= {} MiB). Approximate routing requires explicit opt-in.",
             free_vram_mib.saturating_add(avail_ram_mib).saturating_sub(dense_mib + kv_mib + 4096)
         ));
     }
@@ -255,7 +255,7 @@ pub async fn probe_hardware_and_fit(
         )?
     };
 
-    let (probe_report, free_vram_mib, cpu_share_hint) = if let Some(srv) = server {
+    let (probe_report, free_vram_mib) = if let Some(srv) = server {
         let report_json = crate::native_backend_probe::probe_server_binary(srv)
             .await?
             .to_json();
@@ -263,20 +263,9 @@ pub async fn probe_hardware_and_fit(
             .as_array()
             .and_then(|arr| arr.iter().filter_map(|d| d["free_mb"].as_u64()).max())
             .unwrap_or(0);
-        // If disk bandwidth is FUSE-limited (< 500 MB/s), avoid flooding CPU with uncached
-        // mmap misses; with resident/fast NVMe, recommend a balanced 0.25 hybrid split when supported.
-        let rand_mbps = io_rand["throughput_mib_s"].as_f64().unwrap_or(0.0);
-        let cores = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
-        let share = if rand_mbps > 500.0 && cores >= 8 {
-            0.25
-        } else {
-            0.0
-        };
-        (Some(report_json), best_free, share)
+        (Some(report_json), best_free)
     } else {
-        (None, 0, 0.0)
+        (None, 0)
     };
 
     let fit = estimate_fit(
@@ -291,21 +280,17 @@ pub async fn probe_hardware_and_fit(
             .any(|(k, v)| k.ends_with(".nextn_predict_layers") && v.as_u64().unwrap_or(0) > 0)
     });
 
-    let disk_paged = fit.estimated_ssd_miss_mb_per_token > 50.0;
-    let mut rec_args = vec![
-        "--spec-adaptive".to_string(),
-        "--spec-type".to_string(),
-        crate::serving::auto_spec_type(has_nextn).to_string(),
-    ];
-    if disk_paged {
-        let (j, m) = crate::serving::SpeedMode::Balanced
-            .cache_route()
-            .unwrap_or((4, 32));
-        rec_args.push("--moe-cache-route-j".into());
-        rec_args.push(j.to_string());
-        rec_args.push("--moe-cache-route-m".into());
-        rec_args.push(m.to_string());
+    let mut rec_args = Vec::new();
+    let caps = probe_report.as_ref().map(|report| &report["capabilities"]);
+    if caps.is_some_and(|c| c["spec_adaptive"] == true && c["spec_type"] == true) {
+        rec_args.extend([
+            "--spec-adaptive".to_string(),
+            "--spec-type".to_string(),
+            crate::serving::auto_spec_type(has_nextn).to_string(),
+        ]);
     }
+    // CPU share and prefetch depth require paired, workload-specific measurements.
+    // Never recommend approximate expert routing from an estimated SSD miss rate.
 
     let report = json!({
         "schema": "twarok.calibrate.v1",
@@ -335,7 +320,9 @@ pub async fn probe_hardware_and_fit(
             "guidance": fit.guidance,
         },
         "recommendations": {
-            "suggested_cpu_share": cpu_share_hint,
+            "suggested_cpu_share": Value::Null,
+            "expert_tuning": "not_measured",
+            "routing": "exact",
             "has_nextn_mtp": has_nextn,
             "flags": rec_args,
         }

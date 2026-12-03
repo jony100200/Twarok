@@ -15,6 +15,8 @@ Use `twarok probe` to identify the capabilities of the exact native binary and `
 
 Bring your own compatible GGUF. Architecture and quantization support depend on the supplied backend. Sparse MoE models may benefit from expert caching; dense models do not automatically gain the same advantage. Longer context and concurrent slots consume additional memory.
 
+Current development source can inspect version-1 trellis-coded GGUF matrix headers (six coding rates). This is inspection only: split trellis files, native execution, side-tensor contents and complete model graph compatibility are not qualified. The released alpha packages do not include this development feature.
+
 Large models can be mapped from SSD, but storage is much slower than GPU memory. Capacity is not the same as usable speed. Avoid assuming that multiple cards form one contiguous VRAM pool.
 
 [Performance](PERFORMANCE.md) · [Quickstart](GETTING_STARTED.md)

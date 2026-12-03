@@ -61,13 +61,22 @@ pub struct Backend {
 
 impl Backend {
     pub fn validate(&self) -> Result<Value> {
-        gguf::inspect(&self.prepare()?.model)
+        let report = gguf::inspect(&self.prepare()?.model)?;
+        ensure!(
+            report["trellis"].is_null(),
+            "trellis GGUF is inspection-only; native runtime support is not qualified"
+        );
+        Ok(report)
     }
 
     /// Verify the executable's native flags and selected GPU without loading weights.
     pub async fn preflight(&self) -> Result<(Backend, Value)> {
         let mut ready = self.prepare()?;
         let model = gguf::inspect(&ready.model)?;
+        ensure!(
+            model["trellis"].is_null(),
+            "trellis GGUF is inspection-only; native runtime support is not qualified"
+        );
         let mut report = native_backend_probe::probe_server_binary(&ready.server).await?;
         // The engine's free figure can ignore what other processes hold; the OS
         // accounting of each card corrects it before the device is selected and

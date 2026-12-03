@@ -315,6 +315,40 @@ async fn dispatch(command: Command) -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        Command::ExpertTune {
+            evidence,
+            save_profile,
+        } => {
+            use twarok::expert_tuning::{Evidence, Selection};
+            let evidence = Evidence::read(&evidence)?;
+            let selection = evidence.choose()?;
+            let (status, policy) = match selection {
+                Selection::InsufficientBaseline => ("insufficient_baseline", None),
+                Selection::KeepBaseline(p) => ("keep_baseline", Some(p)),
+                Selection::MeasuredCandidate(p) => ("measured_candidate", Some(p)),
+            };
+            if let Some(path) = save_profile {
+                evidence.save_new(&path)?;
+            }
+            let flags = policy.map(|p| {
+                vec![
+                    "--moe-cache-cpu-share".to_string(),
+                    p.cpu_share().to_string(),
+                    "--moe-prefetch".to_string(),
+                    p.prefetch.to_string(),
+                ]
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": "twarok.expert_tuning.v1",
+                    "status": status,
+                    "flags": flags,
+                    "measurement_provenance": "caller_supplied_not_attested",
+                    "note": "Offline selection only; match the complete scope and verify backend support before applying flags."
+                }))?
+            );
+        }
         Command::Calibrate {
             model,
             server,
@@ -768,7 +802,6 @@ async fn dispatch(command: Command) -> Result<()> {
                     k.ends_with(".nextn_predict_layers") && v.as_u64().unwrap_or(0) > 0
                 })
             });
-            let disk_paged = fit.estimated_ssd_miss_mb_per_token > 50.0;
             let effective_spec_type = spec_type.or_else(|| {
                 (auto_tune && caps["spec_type"] == true)
                     .then(|| twarok::serving::auto_spec_type(has_nextn).to_string())
@@ -781,15 +814,11 @@ async fn dispatch(command: Command) -> Result<()> {
             let effective_spec_adaptive =
                 spec_adaptive || (auto_tune && caps["spec_adaptive"] == true);
             let effective_prefetch = moe_prefetch;
-            let auto_route = auto_tune
-                && plan.profile.native_moe_cache()
-                && disk_paged
-                && caps["moe_cache_route_j"] == true;
             let effective_route = twarok::serving::resolve_cache_route(
                 moe_cache_route_j,
                 moe_cache_route_m,
                 speed,
-                auto_route,
+                false,
             );
             if let Some((j, m)) = effective_route {
                 let window = if m > 0 {

@@ -4,6 +4,7 @@ pub mod batch;
 pub mod expert_cache_curve;
 pub use expert_cache_curve as cache_curve;
 pub mod expert_pruning;
+pub mod expert_tuning;
 pub use expert_pruning as expert_keep;
 pub mod hardware_calibration;
 pub use hardware_calibration as calibrate;
