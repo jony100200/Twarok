@@ -51,3 +51,16 @@ This reference command limits work to 8,388,608 coefficients and dimensions
 of at most 65,536, rejects split trellis files and invalid side buffers, and
 does not load other model weights, allocate GPU memory or generate tokens.
 It is a correctness tool, not full NariQ model inference.
+
+### Owned expert sweep (development source)
+
+On Windows, `twarok expert-sweep --help` describes an explicit, serial six-launch
+comparison of the baseline (zero CPU share, zero SSD prefetch) and one chosen
+candidate. It requires a positive native expert cache on SYCL or Vulkan,
+exact routing, a fixed placement fingerprint, three paired long-decode trials,
+matching outputs and token counts, and explicit memory limits. The result is
+provisional: owned child peak RSS is measured, but GPU memory has only ready/end
+snapshots. It cannot create a persistent qualified profile or automatically
+alter serving settings. Do not run it on a GPU serving another workload.
+
+The current Windows native backend has no explicit RAM arena; the sweep therefore requires zero SSD prefetch and compares CPU share only. It does not claim to measure an inactive prefetch path.

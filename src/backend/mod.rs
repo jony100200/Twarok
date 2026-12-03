@@ -28,12 +28,14 @@ use tokio::{
 // Native backend output may contain private file paths and model metadata.
 // Retain only the whitelisted offload counters, never the raw output.
 
+mod expert_sweep;
 mod managed;
 mod native_log;
 mod process;
 mod smoke;
 mod watchdog;
 
+pub use expert_sweep::expert_sweep;
 pub use managed::managed;
 pub use smoke::{smoke, SmokeOptions};
 

@@ -401,6 +401,16 @@ fn summary(samples: &[Sample]) -> Value {
 /// Performs actual completions against two already-running local services.
 /// Never starts, shuts down, discovers or attaches to other processes.
 pub async fn bench(options: BenchOptions) -> Result<Value> {
+    bench_inner(options, false).await
+}
+
+// Only the owned tuning path consumes the digest of fixed, built-in prompts.
+// Ordinary acceptance receipts continue omitting model outputs and digests.
+pub(crate) async fn bench_for_tuning(options: BenchOptions) -> Result<Value> {
+    bench_inner(options, true).await
+}
+
+async fn bench_inner(options: BenchOptions, tuning: bool) -> Result<Value> {
     let (direct, gateway) = options.validate()?;
     let client = client(options.generation_seconds)?;
     check_model(&client, &direct, &options.model).await?;
@@ -478,7 +488,7 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
         Value::Null
     };
 
-    Ok(json!({
+    let mut report = json!({
         "schema": "twarok.inference_acceptance.v1",
         "runs": options.runs,
         "warmups": options.warmups,
@@ -496,7 +506,22 @@ pub async fn bench(options: BenchOptions) -> Result<Value> {
         "gateway": summary(&gateway_samples),
         "gateway_minus_direct_p50_ms": gateway_med - direct_med,
         "note": "Paired direct/gateway HTTP latency and optional native backend prefill/decode timings. Longer output is needed before comparing throughput; even with a depth PASS, native throughput is backend-reported, not proof of GPU execution. The two endpoints may share one engine and these data alone do not compare two different engines. Generated text, model ID, prompt and endpoints are omitted."
-    }))
+    });
+    if tuning {
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        for s in direct_samples.iter().chain(&gateway_samples) {
+            digest.update(&(s.content.len() as u64).to_le_bytes());
+            digest.update(s.content.as_bytes());
+            digest.update(&s.tokens.unwrap_or(u64::MAX).to_le_bytes());
+        }
+        report["_tuning_output_digest"] = json!(digest
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>());
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

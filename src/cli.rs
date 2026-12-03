@@ -194,6 +194,41 @@ pub(crate) enum Command {
         #[arg(long, value_name = "FILE")]
         save_profile: Option<PathBuf>,
     },
+    /// Run three paired real-model trials with exact routing on an explicitly selected GPU.
+    /// Reports provisional measurements only; never saves or applies a tuned profile.
+    ExpertSweep {
+        #[arg(long)]
+        server: PathBuf,
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long, value_enum)]
+        backend: BackendKind,
+        #[arg(long)]
+        device: String,
+        #[arg(long, default_value_t = 99)]
+        gpu_layers: u32,
+        #[arg(long, default_value_t = 1024)]
+        context_size: u32,
+        #[arg(long)]
+        max_model_mib: u64,
+        #[arg(long, default_value_t = 16384)]
+        share_q16: u32,
+        /// Keep zero on Windows: the current native RAM arena is unavailable.
+        #[arg(long, default_value_t = 0)]
+        prefetch: u32,
+        #[arg(long, default_value_t = 180)]
+        startup_seconds: u64,
+        #[arg(long, default_value_t = 90)]
+        generation_seconds: u16,
+        #[arg(long, default_value_t = 2048)]
+        gpu_headroom_mib: u64,
+        #[arg(long)]
+        host_limit_mib: u64,
+        #[arg(long)]
+        device_limit_mib: u64,
+        #[arg(long)]
+        execute: bool,
+    },
     /// Pure-Rust hardware calibration, filesystem check, and MoE tier fit estimator.
     Calibrate {
         #[arg(value_name = "MODEL.GGUF")]

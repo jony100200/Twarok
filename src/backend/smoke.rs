@@ -49,6 +49,14 @@ pub(super) fn smoke_arguments(
 /// Explicit, temporary model smoke run: owns one native process and a private proxy.
 /// This is never invoked by the default model-free regression tests.
 pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
+    smoke_inner(requested, options, None).await
+}
+
+pub(super) async fn smoke_inner(
+    requested: Backend,
+    options: SmokeOptions,
+    policy: Option<crate::expert_tuning::Policy>,
+) -> Result<Value> {
     let SmokeOptions {
         model_id,
         max_model_mib,
@@ -121,6 +129,50 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     let cache_requested = profile.receipt["native_moe_cache_budget_mib"]
         .as_u64()
         .is_some_and(|mib| mib > 0);
+    // Force explicit exact routing and require actual native expert-cache
+    // allocation. No tuning run is permitted on a dense or all-resident model.
+    let tuning = if let Some(policy) = policy {
+        ensure!(
+            memory_profile.native_moe_cache() && cache_requested,
+            "expert sweep requires a positive native expert cache"
+        );
+        let caps = &evidence["backend"]["capabilities"];
+        ensure!(
+            caps["moe_cache_route_j"] == true,
+            "cannot force exact routing"
+        );
+        let mut launch = ServingOptions {
+            moe_cache_cpu_share: Some(policy.cpu_share()),
+            moe_prefetch: Some(policy.prefetch),
+            ..Default::default()
+        }
+        .prepare(caps)?;
+        // Retain the measured Q16 value, rather than the normal serving CLI's
+        // rounded decimal representation. Capability validation is unchanged.
+        let index = launch
+            .args
+            .iter()
+            .position(|a| a == "--moe-cache-cpu-share")
+            .context("missing measured CPU-share flag")?;
+        launch.args[index + 1] = policy.cpu_share().to_string().into();
+        // The same resolved placement and runtime settings must be used in
+        // every trial, even if free memory fluctuates between launches.
+        let fingerprint = crate::native_integrity::sha256_hex(
+            format!(
+                "{:?}|{:?}|{:?}|{:?}|{}|{}",
+                profile.args,
+                profile.env,
+                backend.device,
+                backend.kind,
+                backend.context_size,
+                backend.gpu_layers
+            )
+            .as_bytes(),
+        );
+        Some((launch, fingerprint))
+    } else {
+        None
+    };
     // Applies to the standard baseline as well: a manual smoke must not
     // overcommit the host just because the opt-in profile is disabled.
     let pressure_before = MemoryProfile::smoke_headroom(model_bytes, memory_profile)?;
@@ -152,6 +204,11 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
         .args(smoke_arguments(&backend, &model_id, memory_profile)?)
         .args(&profile.args)
         .envs(profile.env.iter().map(|(key, value)| (key, value)));
+    if let Some((launch, _)) = &tuning {
+        command
+            .args(&launch.args)
+            .args(["--moe-cache-route-j", "0"]);
+    }
     drop(reservation);
 
     let mut child = command
@@ -244,7 +301,10 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     // Bench executes against our child and our gateway only. No unrelated process
     // can claim ownership after readiness; exit/cancellation stops the owned child.
     let result: Result<Value> = tokio::select! {
-        value = acceptance::bench(options) => value,
+        value = async {
+            if tuning.is_some() { acceptance::bench_for_tuning(options).await }
+            else { acceptance::bench(options).await }
+        } => value,
         error = axum::serve(gateway_listener, router) => {
             match error {
                 Ok(()) => Err(anyhow::anyhow!("temporary gateway closed unexpectedly")),
@@ -263,6 +323,25 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     };
 
     let child_memory = child_memory_stats(&child);
+    // This is a second snapshot, not a measured peak. Never reuse it as
+    // qualified peak-device evidence in the persistent tuner.
+    #[cfg(windows)]
+    let tuning_gpu_end = if tuning.is_some() {
+        match child.id() {
+            Some(pid) => {
+                tokio::task::spawn_blocking(move || crate::windows_gpu::largest_dedicated_mib(pid))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let tuning_gpu_end: Option<u64> = None;
     let pressure_after_inference = crate::memory::observe(200).ok();
     let _ = child.start_kill();
     let _ = child.wait().await;
@@ -277,6 +356,10 @@ pub async fn smoke(requested: Backend, options: SmokeOptions) -> Result<Value> {
     );
     let mut report = result?;
     report["schema"] = json!("twarok.managed_smoke.v1");
+    if let Some((_, fingerprint)) = tuning {
+        report["_tuning_placement_fingerprint"] = json!(fingerprint);
+        report["_tuning_gpu_end_mib"] = json!(tuning_gpu_end);
+    }
     report["model_bytes"] = json!(model_bytes);
     report["startup_ms"] = json!(load_ms);
     report["backend_kind"] = json!(format!("{:?}", backend.kind).to_lowercase());

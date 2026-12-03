@@ -375,6 +375,62 @@ async fn dispatch(command: Command) -> Result<()> {
                 }))?
             );
         }
+        Command::ExpertSweep {
+            server,
+            model,
+            backend: kind,
+            device,
+            gpu_layers,
+            context_size,
+            max_model_mib,
+            share_q16,
+            prefetch,
+            startup_seconds,
+            generation_seconds,
+            gpu_headroom_mib,
+            host_limit_mib,
+            device_limit_mib,
+            execute,
+        } => {
+            anyhow::ensure!(
+                execute,
+                "expert-sweep launches six real model trials; pass --execute explicitly"
+            );
+            let requested = backend(
+                server,
+                model,
+                1,
+                context_size,
+                gpu_layers,
+                Some(device),
+                kind,
+            );
+            let receipt = backend::expert_sweep(
+                requested,
+                backend::SmokeOptions {
+                    model_id: "expert-sweep".into(),
+                    max_model_mib,
+                    startup_seconds,
+                    generation_seconds,
+                    gpu_headroom_mib,
+                    runs: 1,
+                    streaming: true,
+                    require_gpu_evidence: true,
+                    memory_profile: twarok::memory_profile::MemoryProfile::GpuMoeHot,
+                    workload: twarok::acceptance::BenchWorkload::LongDecode,
+                    max_tokens: 192,
+                    min_completion_tokens: 128,
+                },
+                twarok::expert_tuning::Policy {
+                    share_q16,
+                    prefetch,
+                },
+                host_limit_mib,
+                device_limit_mib,
+            )
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+        }
         Command::Calibrate {
             model,
             server,
