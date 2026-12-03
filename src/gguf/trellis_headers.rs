@@ -2,7 +2,10 @@
 use super::trellis_math::{coded_bytes, descriptor_valid, FIRST_TYPE, LAST_TYPE, VERSION};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{Read, Seek, SeekFrom},
+};
 
 const MAX_HEADERS: usize = 16_384;
 const MAX_BANDS: u32 = 1024;
@@ -125,8 +128,120 @@ impl Headers {
         Ok(())
     }
 
+    /// Read only the selected matrix and its validated side buffers. Cap both
+    /// work and allocation before touching tensor data. The full model stays on disk.
+    pub(super) fn execute_linear<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        data_offset: u64,
+        weight: &str,
+        input: &[f32],
+    ) -> Result<Vec<f32>> {
+        const MAX_DIM: u64 = 65_536;
+        const MAX_COEFFICIENTS: u64 = 8 * 1024 * 1024;
+        const MAX_BUFFER: u64 = 8 * 1024 * 1024;
+        ensure!(
+            weight.len() < 64 && weight.ends_with(".weight"),
+            "invalid weight name"
+        );
+        let base = weight
+            .strip_suffix(".weight")
+            .context("invalid weight name")?;
+        let t = self.tensors.get(weight).context("coded weight not found")?;
+        ensure!(
+            (FIRST_TYPE..=LAST_TYPE).contains(&t.kind),
+            "weight is not trellis-coded"
+        );
+        let [k, n] = t.shape.as_slice() else {
+            anyhow::bail!("invalid coded shape")
+        };
+        ensure!(
+            *k <= MAX_DIM
+                && *n <= MAX_DIM
+                && k.checked_mul(*n).is_some_and(|v| v <= MAX_COEFFICIENTS),
+            "reference linear operation exceeds work budget"
+        );
+        let (k, n) = (*k as usize, *n as usize);
+        ensure!(
+            input.len() == k && input.iter().all(|v| v.is_finite()),
+            "invalid linear input"
+        );
+        let desc = self.descriptors.get(base).context("missing descriptor")?;
+
+        fn bytes<R: Read + Seek>(reader: &mut R, data_offset: u64, t: &Tensor) -> Result<Vec<u8>> {
+            ensure!(
+                t.bytes <= MAX_BUFFER,
+                "reference tensor exceeds byte budget"
+            );
+            let start = data_offset
+                .checked_add(t.offset)
+                .context("tensor offset overflow")?;
+            reader.seek(SeekFrom::Start(start))?;
+            let mut data = vec![0; t.bytes as usize];
+            reader
+                .read_exact(&mut data)
+                .context("truncated trellis tensor data")?;
+            Ok(data)
+        }
+        fn f32s(data: &[u8]) -> Vec<f32> {
+            data.chunks_exact(4)
+                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                .collect()
+        }
+        fn i32s(data: &[u8]) -> Vec<i32> {
+            data.chunks_exact(4)
+                .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+                .collect()
+        }
+        fn half(bits: u16) -> f32 {
+            let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+            let exp = (bits >> 10) & 31;
+            let frac = f32::from(bits & 1023);
+            match exp {
+                0 => sign * frac * 2.0f32.powi(-24),
+                31 if frac == 0.0 => sign * f32::INFINITY,
+                31 => f32::NAN,
+                _ => sign * (1.0 + frac / 1024.0) * 2.0f32.powi(i32::from(exp) - 15),
+            }
+        }
+        let codes = bytes(reader, data_offset, t)?;
+        let mut side = |suffix: &str, required: bool| -> Result<Option<Vec<u8>>> {
+            match self.tensors.get(&format!("{base}.{suffix}")) {
+                Some(t) => Ok(Some(bytes(reader, data_offset, t)?)),
+                None if !required => Ok(None),
+                None => anyhow::bail!("required trellis side tensor missing"),
+            }
+        };
+        let scale_bytes = side("trellis_s16", true)?.context("missing scales")?;
+        let scale: Vec<f32> = scale_bytes
+            .chunks_exact(2)
+            .map(|b| half(u16::from_le_bytes(b.try_into().unwrap())))
+            .collect();
+        let pre = f32s(&side("trellis_pre", true)?.context("missing pre")?);
+        let post = f32s(&side("trellis_post", true)?.context("missing post")?);
+        let pin = side("trellis_pin", false)?.map(|v| i32s(&v));
+        let pout = side("trellis_pout", false)?.map(|v| i32s(&v));
+        let mut output = vec![0.0; n];
+        let layer = super::trellis_math::Linear {
+            kind: t.kind,
+            k,
+            n,
+            codes: &codes,
+            scale: &scale,
+            pre: &pre,
+            post: &post,
+            pin: pin.as_deref(),
+            pout: pout.as_deref(),
+            descriptor: desc,
+        };
+        layer
+            .execute(input, &mut output)
+            .context("invalid trellis side contents or nonfinite result")?;
+        Ok(output)
+    }
+
     pub fn finish(
-        self,
+        &self,
         file_bytes: u64,
         data_offset: u64,
         alignment: u64,

@@ -174,6 +174,31 @@ pub fn expert_index(path: &Path) -> Result<ExpertIndex> {
     Ok(parsed.expert_index())
 }
 
+/// Execute one bounded coded linear operation directly from a single GGUF.
+/// This does not instantiate a transformer, embedding or generation graph.
+pub fn trellis_linear(path: &Path, weight: &str, input: &[f32]) -> Result<Vec<f32>> {
+    ensure!(
+        split_shard_paths(path).is_none(),
+        "split trellis GGUF is not qualified"
+    );
+    let mut file = File::open(path).context("cannot open GGUF model")?;
+    let length = file.metadata()?.len();
+    trellis_linear_reader(&mut file, length, weight, input)
+}
+
+fn trellis_linear_reader<R: Read + Seek>(
+    reader: &mut R,
+    length: u64,
+    weight: &str,
+    input: &[f32],
+) -> Result<Vec<f32>> {
+    let parsed = parse(&mut *reader, length)?;
+    ensure!(parsed.trellis.is_some(), "not a version-1 trellis GGUF");
+    parsed
+        .trellis_headers
+        .execute_linear(reader, parsed.data_offset, weight, input)
+}
+
 const DEFAULT_ALIGNMENT: u64 = 32;
 
 struct Parsed {
@@ -182,6 +207,7 @@ struct Parsed {
     file_bytes: u64,
     selected: Map<String, Value>,
     trellis: Option<Value>,
+    trellis_headers: trellis_headers::Headers,
     tensors: TensorSummary,
     alignment: u64,
     /// Absolute file offset of the tensor-data section (header end, aligned).
@@ -281,7 +307,10 @@ fn parse<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Parsed> {
             }
             _ => {}
         }
-        let keep = should_include(&key) && selected.len() < 32;
+        // Alignment and split count are structural, not merely descriptive
+        // metadata; retain them even if the report's optional field budget is full.
+        let keep = matches!(key.as_str(), "general.alignment" | "split.count")
+            || (should_include(&key) && selected.len() < 32);
         if let Some(value) = reader.read_value(kind, keep)? {
             if keep {
                 selected.insert(key, value);
@@ -301,13 +330,20 @@ fn parse<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<Parsed> {
         .checked_add(alignment - 1)
         .map(|n| n / alignment * alignment)
         .context("GGUF data offset overflows")?;
-    let trellis = trellis.finish(file_bytes, data_offset, alignment)?;
+    if trellis.version.is_some() {
+        ensure!(
+            !selected.contains_key("split.count") || selected["split.count"].as_u64() == Some(1),
+            "split trellis GGUF is not qualified"
+        );
+    }
+    let trellis_report = trellis.finish(file_bytes, data_offset, alignment)?;
     Ok(Parsed {
         version,
         tensor_count,
         file_bytes,
         selected,
-        trellis,
+        trellis: trellis_report,
+        trellis_headers: trellis,
         tensors,
         alignment,
         data_offset,

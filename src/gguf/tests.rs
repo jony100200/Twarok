@@ -447,3 +447,58 @@ fn ordinary_gguf_does_not_claim_trellis_support() {
     let report = inspect_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
     assert!(report["trellis"].is_null());
 }
+
+#[test]
+fn trellis_linear_reads_real_tensor_bytes_and_rejects_bad_content() {
+    for kind in 44..=49 {
+        let mut bytes = trellis_test_file(kind, 1, 4, false, true);
+        let code_bytes = (kind - 43) as usize * 32;
+        let data = bytes.len() - code_bytes - 160;
+        // Zero code ring decodes to -126. Scale is 0.5, pre and post are 1.
+        bytes[data + code_bytes..data + code_bytes + 2].copy_from_slice(&0x3800u16.to_le_bytes());
+        for offset in [data + code_bytes + 32, data + code_bytes + 96] {
+            for word in bytes[offset..offset + 64].chunks_exact_mut(4) {
+                word.copy_from_slice(&1.0f32.to_le_bytes());
+            }
+        }
+        let length = bytes.len() as u64;
+        let mut reader = Cursor::new(&bytes);
+        let output =
+            trellis_linear_reader(&mut reader, length, "blk.0.ffn_up.weight", &[1.0; 16]).unwrap();
+        assert_eq!(output, vec![-1008.0; 16]);
+        assert!(trellis_linear_reader(&mut reader, length, "missing.weight", &[1.0; 16]).is_err());
+        assert!(
+            trellis_linear_reader(&mut reader, length, "blk.0.ffn_up.weight", &[1.0; 15]).is_err()
+        );
+        bytes[data + code_bytes..data + code_bytes + 2].copy_from_slice(&0x7e00u16.to_le_bytes());
+        assert!(trellis_linear_reader(
+            &mut Cursor::new(&bytes),
+            length,
+            "blk.0.ffn_up.weight",
+            &[1.0; 16]
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn trellis_split_metadata_is_checked_even_when_not_named_as_a_shard() {
+    let original = trellis_test_file(44, 1, 4, false, true);
+    let mut extra = Vec::new();
+    string(&mut extra, "split.count");
+    extra.extend_from_slice(&2u32.to_le_bytes()); // UINT16
+    extra.extend_from_slice(&2u16.to_le_bytes());
+    let mut bytes = bare(4, 3);
+    bytes.extend_from_slice(&extra);
+    bytes.extend_from_slice(&original[24..]);
+    bytes.resize(bytes.len() + 64, 0);
+    let length = bytes.len() as u64;
+    assert!(inspect_reader(Cursor::new(&bytes), length).is_err());
+    assert!(trellis_linear_reader(
+        &mut Cursor::new(&bytes),
+        length,
+        "blk.0.ffn_up.weight",
+        &[1.0; 16]
+    )
+    .is_err());
+}

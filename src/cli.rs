@@ -158,6 +158,16 @@ pub(crate) enum Command {
         #[arg(value_name = "MODEL.GGUF")]
         model: PathBuf,
     },
+    /// Execute one bounded trellis-coded linear layer on CPU (not full model inference).
+    TrellisLinear {
+        #[arg(value_name = "MODEL.GGUF")]
+        model: PathBuf,
+        #[arg(long)]
+        weight: String,
+        /// JSON array of finite input values (maximum 1 MiB).
+        #[arg(long, value_name = "FILE")]
+        input: PathBuf,
+    },
     /// Pure-Rust evaluation harness: coding, JSON tool-call, general reasoning & concurrent batch throughput.
     Eval {
         #[arg(long, default_value = "http://127.0.0.1:8098")]

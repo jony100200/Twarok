@@ -40,3 +40,14 @@ On Windows, the current native backend uses the OS file cache for mapped experts
 The SYCL backend now runs F32 SCALE of a non-contiguous source into a contiguous destination on the GPU, instead of falling back to CPU. Contiguous SCALE is unchanged; unsupported strided in-place operations remain rejected. The local functional change is pinned separately from the original native revision. The small opt-in `tests/intel_strided_scale.cpp` probe passed on Intel Arc Pro B60 (contiguous and strided tensors, offset, exact reference output, source unchanged). A Qwen2.5-0.5B Q4_K_M inference smoke also passed on the rebuilt SYCL backend. These are correctness checks, not a new Inkling throughput measurement. The existing alpha download is unchanged.
 
 The trellis reference now implements one complete coded linear operation (six coding rates, normalized Sylvester/Paley transforms, fused parts, scaling and optional gather permutations). It requires caller-supplied code and side buffers; it is not native GGUF model execution or an optimized accelerator kernel.
+
+For CPU-only file-backed qualification, the development command reads just one
+coded matrix and its side tensors from a single GGUF file:
+
+    twarok trellis-linear model.gguf --weight blk.0.ffn_up.weight --input vector.json
+
+The input file is a JSON array of finite numbers. Output is a JSON vector.
+This reference command limits work to 8,388,608 coefficients and dimensions
+of at most 65,536, rejects split trellis files and invalid side buffers, and
+does not load other model weights, allocate GPU memory or generate tokens.
+It is a correctness tool, not full NariQ model inference.

@@ -291,6 +291,32 @@ async fn dispatch(command: Command) -> Result<()> {
         Command::Inspect { model } => {
             println!("{}", serde_json::to_string_pretty(&gguf::inspect(&model)?)?);
         }
+        Command::TrellisLinear {
+            model,
+            weight,
+            input,
+        } => {
+            use std::io::Read;
+            const MAX_INPUT: u64 = 1024 * 1024;
+            let file = std::fs::File::open(input)?;
+            let mut bytes = Vec::new();
+            file.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+            anyhow::ensure!(
+                bytes.len() as u64 <= MAX_INPUT,
+                "linear input exceeds 1 MiB"
+            );
+            let input: Vec<f32> = serde_json::from_slice(&bytes)?;
+            let output = gguf::trellis_linear(&model, &weight, &input)?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "schema":"twarok.trellis_linear.v1",
+                    "mode":"cpu_reference_single_linear",
+                    "output":output,
+                    "full_model_inference":false
+                }))?
+            );
+        }
         Command::Eval {
             url,
             model,
