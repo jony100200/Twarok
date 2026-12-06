@@ -29,6 +29,12 @@ Selected historical development measurements, not benchmarks of the downloadable
 
 See [measurement conditions, quality and limitations](docs/PERFORMANCE.md). These results depend on model, quantization, memory, backend and workload. The cache and other native capabilities may also be available in upstream engines; Twarok's focus is selecting and combining useful settings.
 
+## Qwen 4 Ojon PQ25
+
+[Download Qwen 4 Ojon PQ25 (24.94 GB) on Hugging Face](https://huggingface.co/KalponicStudio/Qwen4-35B-A3B-Heretic-Ojon-PQ25-GGUF). It scored 25/25 on our local task set using a compatible development runtime on Linux with an RTX 4060 Ti 16 GB and 48 GB system RAM. Benchmark evidence and limitations are on the model page.
+
+A public PQ25-compatible runtime is undergoing release checks. The existing alpha does not support this model. Check [Twarok releases](https://github.com/jony100200/Twarok/releases) for the compatible build before attempting to run it.
+
 ## Get started
 
 **Download [v0.1.0-alpha](https://github.com/jony100200/Twarok/releases/tag/v0.1.0-alpha).** Windows CPU AVX2, Intel SYCL and Vulkan packages passed local GGUF inference checks. Independent clean-machine testing remains pending. See the release notes for available builds and requirements.
