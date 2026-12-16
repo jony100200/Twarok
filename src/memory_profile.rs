@@ -513,39 +513,86 @@ impl MemoryProfile {
         fallback
     }
 
-    /// f16 KV bytes for `context` tokens from the GGUF attention geometry:
-    /// layers × tokens × kv_heads × (key + value length) × 2 bytes.
-    /// Hybrid/sliding-window models need less; this over-estimates on purpose.
-    pub fn kv_estimate_mib(metadata: &Value, context: u64) -> (u64, &'static str) {
-        let meta = metadata.as_object();
-        let count = |suffix: &str| {
-            meta.and_then(|m| {
-                m.iter()
-                    .find(|(key, _)| key.ends_with(suffix))
-                    .and_then(|(_, value)| value.as_u64())
-            })
+    /// Scalar geometry for a single GGUF architecture. Never mix metadata
+    /// from different namespaces or treat zero/invalid dimensions as a fit.
+    fn kv_geometry(metadata: &Value) -> Option<(u64, u64, u64)> {
+        let meta = metadata.as_object()?;
+        let arch = match meta.get("general.architecture") {
+            Some(value) => value.as_str()?,
+            None => {
+                let mut prefixes = meta
+                    .keys()
+                    .filter_map(|key| key.strip_suffix(".block_count"));
+                let prefix = prefixes.next()?;
+                if prefixes.next().is_some() {
+                    return None;
+                }
+                prefix
+            }
         };
-        let (Some(layers), Some(kv_heads)) =
-            (count(".block_count"), count(".attention.head_count_kv"))
-        else {
-            return (HOT_KV_FALLBACK_MIB, "fallback");
+        let count = |suffix: &str| {
+            meta.get(&format!("{arch}.{suffix}"))?
+                .as_u64()
+                .filter(|&n| n > 0)
         };
         let head_dim = || {
-            let embed = count(".embedding_length")?;
-            let heads = count(".attention.head_count")?;
-            (heads > 0).then(|| embed / heads)
+            let embed = count("embedding_length")?;
+            let heads = count("attention.head_count")?;
+            (embed % heads == 0 && embed >= heads).then(|| embed / heads)
         };
-        let key = count(".attention.key_length").or_else(head_dim);
-        let value = count(".attention.value_length").or_else(head_dim);
-        let (Some(key), Some(value)) = (key, value) else {
+        let length = |suffix: &str| {
+            if meta.contains_key(&format!("{arch}.{suffix}")) {
+                count(suffix)
+            } else {
+                head_dim()
+            }
+        };
+        let layers = count("block_count")?;
+        let heads = count("attention.head_count_kv")?;
+        let key = heads.saturating_mul(length("attention.key_length")?);
+        let value = heads.saturating_mul(length("attention.value_length")?);
+        Some((layers, key, value))
+    }
+
+    /// F16 cache estimate for placement. Retains the established fallback
+    /// and conservative full-context budget; never credits low-bit savings.
+    pub fn kv_estimate_mib(metadata: &Value, context: u64) -> (u64, &'static str) {
+        let Some((layers, key, value)) = Self::kv_geometry(metadata) else {
             return (HOT_KV_FALLBACK_MIB, "fallback");
         };
         let bytes = layers
             .saturating_mul(context)
-            .saturating_mul(kv_heads)
             .saturating_mul(key.saturating_add(value))
             .saturating_mul(2);
         (bytes.div_ceil(MIB), "gguf_attention_geometry")
+    }
+
+    /// Informational payload comparison only. GGML Q8_0 uses 34 bytes
+    /// per 32 elements; Q4_0 uses 18. Runtime padding and workspaces excluded.
+    pub fn kv_payload_plan(metadata: &Value, context: u64) -> Option<Value> {
+        let (layers, key, value) = Self::kv_geometry(metadata)?;
+        let payload = |k: (u64, u64), v: (u64, u64)| -> Option<u64> {
+            if key % k.0 != 0 || value % v.0 != 0 {
+                return None;
+            }
+            (key / k.0)
+                .checked_mul(k.1)?
+                .checked_add((value / v.0).checked_mul(v.1)?)?
+                .checked_mul(layers)?
+                .checked_mul(context)
+        };
+        let f16 = (1, 2);
+        let q8 = (32, 34);
+        let q4 = (32, 18);
+        Some(json!({
+            "context_tokens": context,
+            "payload_only": true,
+            "placement_attested": false,
+            "f16_f16_bytes": payload(f16, f16)?,
+            "q8_0_q8_0_bytes": payload(q8, q8),
+            "q8_0_q4_0_bytes": payload(q8, q4),
+            "q4_0_q4_0_bytes": payload(q4, q4),
+        }))
     }
 
     fn moe_cache_budget_mib(free_mib: u64) -> Option<u64> {
@@ -910,6 +957,7 @@ impl MemoryProfile {
                 "context_size": context,
                 "kv_estimate_mib": plan.kv_estimate_mib,
                 "kv_estimate_source": kv_source,
+                "kv_payload_plan": Self::kv_payload_plan(&evidence["model"]["metadata"], context),
                 "gpu_reserve_mib": hot_gpu_reserve_mib(free),
                 "planned_cpu_expert_layers": plan.cpu_expert_layers,
                 "planned_cpu_transformer_prefix": plan.cpu_expert_layers,

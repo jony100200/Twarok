@@ -406,6 +406,49 @@ fn kv_estimate_uses_gguf_geometry_and_falls_back_when_absent() {
 }
 
 #[test]
+fn kv_payload_plan_matches_ggml_block_sizes_and_rejects_invalid_geometry() {
+    let mut meta = json!({
+        "general.architecture": "llama",
+        "llama.block_count": 30,
+        "llama.attention.head_count_kv": 3,
+        "llama.attention.key_length": 64,
+        "llama.attention.value_length": 64,
+        "aaa.block_count": 1,
+        "aaa.attention.head_count_kv": 1
+    });
+    let plan = MemoryProfile::kv_payload_plan(&meta, 4096).unwrap();
+    assert_eq!(plan["f16_f16_bytes"], 94371840u64);
+    assert_eq!(plan["q8_0_q8_0_bytes"], 50135040u64);
+    assert_eq!(plan["q8_0_q4_0_bytes"], 38338560u64);
+    assert_eq!(plan["q4_0_q4_0_bytes"], 26542080u64);
+    assert_eq!(plan["placement_attested"], false);
+    assert_eq!(
+        MemoryProfile::kv_estimate_mib(&meta, 4096),
+        (90, "gguf_attention_geometry")
+    );
+    meta["llama.attention.key_length"] = json!(65);
+    let plan = MemoryProfile::kv_payload_plan(&meta, 4096).unwrap();
+    assert!(plan["q8_0_q4_0_bytes"].is_null());
+    meta["llama.attention.key_length"] = json!(0);
+    assert!(MemoryProfile::kv_payload_plan(&meta, 4096).is_none());
+    assert_eq!(
+        MemoryProfile::kv_estimate_mib(&meta, 4096),
+        (HOT_KV_FALLBACK_MIB, "fallback")
+    );
+    meta["llama.attention.key_length"] = json!(64);
+    assert!(MemoryProfile::kv_payload_plan(&meta, u64::MAX).is_none());
+    meta["llama.attention.head_count_kv"] = json!(u64::MAX);
+    assert!(MemoryProfile::kv_payload_plan(&meta, 4096).is_none());
+    assert_eq!(
+        MemoryProfile::kv_estimate_mib(&meta, 4096).0,
+        u64::MAX.div_ceil(MIB)
+    );
+    meta["llama.attention.head_count_kv"] = json!(3);
+    meta.as_object_mut().unwrap().remove("general.architecture");
+    assert!(MemoryProfile::kv_payload_plan(&meta, 4096).is_none());
+}
+
+#[test]
 fn hot_profile_flags_and_plan_arguments() {
     let flags = MemoryProfile::GpuMoeHot.flags();
     assert!(flags.contains(&("--flash-attn", Some("on"), "flash_attn")));
