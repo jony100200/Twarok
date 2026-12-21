@@ -14,6 +14,8 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
                             /* attn */
                 ggml_type   type_k,
                 ggml_type   type_v,
+                ggml_type   type_k_swa,
+                ggml_type   type_v_swa,
                      bool   v_trans,
                      bool   swa_full,
                  uint32_t   kv_size,
@@ -36,6 +38,8 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
         no_alloc,
         type_k,
         type_v,
+        type_k_swa,
+        type_v_swa,
         v_trans,
         offload,
         swa_full,
@@ -59,6 +63,7 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
         rs_size,
         n_seq_max,
         n_rs_seq,
+        false,
         filter_recr == nullptr ?
             [&](int32_t il) { return hparams.is_recr(il); }
             : filter_recr

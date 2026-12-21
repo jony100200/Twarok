@@ -2,22 +2,20 @@
   "schema": "twarok.native_source_snapshot.v2",
   "status": "native_source_imported_build_unverified",
   "source_repository": "jony100200/KS_llama.cpp",
-  "source_commit": "2f72f584a37fdc201aa34b168672b51da2ef0547",
-  "source_tree_sha": "ef4bac5a19b0e7cc237191986d786b999e3f1164",
-  "source_lock_sha256": "6c938bdd5a829313518fc38e0165ef5ccdccb97a8515104bfe016e2886665704",
-  "imported_file_count": 3750,
-  "original_source_blobs_verified": 3750,
-  "imported_bytes": 56486165,
-  "ignored_archive_entries": 374,
-  "content_manifest_sha256": "5f778c14bd467d574e90e00060f60e4872555196ad8f5f86ee354fef77685604",
+  "source_commit": "86d0c1e69f700d98670b9de6cdcc138f6eff4019",
+  "source_tree_sha": "b923fab2b464a768ff8f09abbc95a95e2d0803fc",
+  "source_lock_sha256": "6098f7deafdfc53cc1ec3985ddfa84dee96c902d1e90e9267fbbc95c2cd90997",
+  "imported_file_count": 3021,
+  "original_source_blobs_verified": 3021,
+  "imported_bytes": 56639849,
+  "ignored_archive_entries": 237,
+  "content_manifest_sha256": "f81c7d45d1cea74719011eba02cc72982d3772d079dbe1204c445d5fd1d1c540",
   "source_path_prefix": "engine/native",
   "preserved_privacy_overrides": [
     "common/ks-planner.h",
     "tests/test-ks-planner.cpp"
   ],
+  "preserved_functional_overrides": [],
   "native_build": "NOT_RUN",
-  "hardware_execution": "NOT_RUN",
-  "preserved_functional_overrides": [
-    "ggml/src/ggml-sycl/ggml-sycl.cpp"
-  ]
+  "hardware_execution": "NOT_RUN"
 }

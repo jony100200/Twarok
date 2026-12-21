@@ -33,4 +33,12 @@ bool ggml_sycl_dequantize_mul_mat_vec_glu_reorder_esimd(
     const void * vx, const void * vgate, const float * y,
     float * dst, int ncols, int nrows, dpct::queue_ptr stream);
 
+// Batched small-dimension BF16 x F32 -> F32 mul_mat (e.g. depthwise/PLE conv1d projections)
+// executed in a single SYCL launch rather than looping per batch slice on the host.
+void ggml_sycl_mul_mat_batched_bf16_f32(
+    ggml_backend_sycl_context & ctx,
+    const ggml_tensor * src0,
+    const ggml_tensor * src1,
+    ggml_tensor * dst);
+
 #endif // GGML_SYCL_DMMV_HPP

@@ -1,9 +1,9 @@
 #pragma once
 
 #include "llama.h"
+#include "ks-qwen4-ffn-refine.h"
 
 #include <cstdint>
-#include <string>
 #include <vector>
 
 #define LLAMA_MAX_SEQ 256
@@ -15,6 +15,7 @@ struct llama_cparams {
     uint32_t n_ubatch;
     uint32_t n_seq_max;
     uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
+    bool     rs_replay;       // roll back by replaying kept tokens instead of keeping n_rs_seq snapshots
     uint32_t n_outputs_max;   // max outputs supported by the context
     uint32_t n_outputs_max_per_seq;
     int32_t  n_threads;       // number of threads to use for generation
@@ -40,8 +41,6 @@ struct llama_cparams {
     bool offload_kqv;
     bool flash_attn;
     bool auto_fa;
-    bool fused_lid;          // use fused lightning indexer
-    bool auto_flid;
     bool fused_dsv4_hc_pre;
     bool fused_dsv4_hc_comb;
     bool fused_dsv4_hc_post;
@@ -53,16 +52,15 @@ struct llama_cparams {
     bool no_perf;
     bool op_offload;
     bool kv_unified;
+    bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output
     bool pipeline_parallel;
     bool training;           // set by llama_opt_init()
+    bool moe_random_routing; // benchmark only: random expert ids in the MoE GEMMs
+
+    ks_qwen4_ffn_refine qwen4_ffn_refine;
 
     size_t moe_cache_size;
     float  moe_cache_cpu_share;
-    size_t moe_ram_size;
-    std::string moe_heat_file;
-    int32_t moe_prefetch;
-    int32_t moe_cache_route_j;
-    int32_t moe_cache_route_m;
 
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host

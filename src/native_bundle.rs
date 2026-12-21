@@ -423,7 +423,7 @@ pub(crate) mod tests {
             });
         let report = generate_full_fixture(&folder);
         assert_eq!(report["status"], "validated_dry_run");
-        assert_eq!(report["imported_file_count"], 3750);
+        assert_eq!(report["imported_file_count"], 3021);
         if chosen.is_none() {
             fs::remove_dir_all(folder).unwrap();
         }
@@ -503,7 +503,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let report = verify(root, folder).unwrap();
-        assert_eq!(report["imported_file_count"], 3750);
+        assert_eq!(report["imported_file_count"], 3021);
         assert_eq!(report["status"], "validated_dry_run");
         assert_eq!(report["content_manifest_sha256"], expected_digest);
         assert_eq!(report["imported_bytes"], sum);
@@ -533,9 +533,10 @@ pub(crate) mod tests {
             "functional_overrides":lock.functional_overrides,
             "files":records,
         });
-        assert_eq!(validate_manifest(&lock, &valid).unwrap().len(), 3750);
+        assert_eq!(validate_manifest(&lock, &valid).unwrap().len(), 3021);
         let mut wrong_functional = valid.clone();
-        wrong_functional["functional_overrides"] = json!({});
+        wrong_functional["functional_overrides"] =
+            json!({"ggml/src/ggml-sycl/ggml-sycl.cpp": "0000000000000000000000000000000000000000"});
         assert!(validate_manifest(&lock, &wrong_functional).is_err());
         let mut wrong_sha = valid.clone();
         wrong_sha["files"][0][2] = json!("0000000000000000000000000000000000000000");
