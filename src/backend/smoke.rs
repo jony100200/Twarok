@@ -375,6 +375,19 @@ pub(super) async fn smoke_inner(
     });
     report["native_process_stopped"] = json!(true);
     report["native_gpu_offload"] = offload.receipt();
+    if let Some(budget) =
+        MemoryProfile::qwen4_ple_budget(&evidence["model"], &evidence["backend"]["capabilities"])
+    {
+        let expected = budget["layer_embedding_bytes"].as_u64();
+        let observed = report["native_gpu_offload"]["ple_mapped_bytes_reported"].as_u64();
+        report["ple_mapping"] = json!({
+            "expected_bytes": expected,
+            "native_reported_mapped_bytes": observed,
+            "matches_catalog": expected.is_some() && expected == observed,
+            "source": "owned_native_loader_mapping_log",
+            "note": "Matches file-backed CPU tensor mapping only; does not prove peak RSS, SSD traffic, GPU allocations or numerical parity."
+        });
+    }
     report["gpu_process_memory"] = json!({
         "source": if cfg!(windows) { "windows_wddm_pdh_owned_process" } else { "not_available" },
         "largest_adapter_dedicated_mib": gpu_process_memory_mib,

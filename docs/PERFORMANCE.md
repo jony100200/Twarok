@@ -49,7 +49,9 @@ coded matrix and its side tensors from a single GGUF file:
 The input file is a JSON array of finite numbers. Output is a JSON vector.
 This reference command limits work to 8,388,608 coefficients and dimensions
 of at most 65,536, rejects split trellis files and invalid side buffers, and
-does not load other model weights, allocate GPU memory or generate tokens.
+streams coded matrix tiles through a bounded 64 KiB read buffer instead of
+loading the entire coded matrix. It does not load other model weights,
+allocate GPU memory or generate tokens.
 It is a correctness tool, not full NariQ model inference.
 
 ### Owned expert sweep (development source)
@@ -58,8 +60,9 @@ On Windows, `twarok expert-sweep --help` describes an explicit, serial six-launc
 comparison of the baseline (zero CPU share, zero SSD prefetch) and one chosen
 candidate. It requires a positive native expert cache on SYCL or Vulkan,
 exact routing, a fixed placement fingerprint, three paired long-decode trials,
-matching outputs and token counts, and explicit memory limits. The result is
-provisional: owned child peak RSS is measured, but GPU memory has only ready/end
+matching outputs and token counts, and explicit memory limits. The sweep
+stops immediately on a cross-trial output, token-count or placement mismatch.
+The result is provisional: owned child peak RSS is measured, but GPU memory has only ready/end
 snapshots. It cannot create a persistent qualified profile or automatically
 alter serving settings. Do not run it on a GPU serving another workload.
 

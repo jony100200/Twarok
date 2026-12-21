@@ -79,6 +79,19 @@ impl Sample {
     }
 }
 
+/// Stop a sweep before launching another expensive trial if exactness has failed.
+fn verify_trial_identity(reference: &Sample, trial: &Sample) -> Result<()> {
+    ensure!(
+        trial.placement == reference.placement,
+        "resolved placement changed between trials"
+    );
+    ensure!(
+        trial.digest == reference.digest && trial.completed_tokens == reference.completed_tokens,
+        "stopping sweep after output or token-count mismatch"
+    );
+    Ok(())
+}
+
 fn summarize(
     base: &[Sample],
     candidate: &[Sample],
@@ -189,10 +202,7 @@ pub async fn expert_sweep(
             );
             if let Some(first) = base.first().or(trial.first()) {
                 let first: &Sample = first;
-                ensure!(
-                    s.placement == first.placement,
-                    "resolved placement changed between trials"
-                );
+                verify_trial_identity(first, &s)?;
             }
             if policy == BASE {
                 base.push(s)
@@ -252,6 +262,20 @@ mod tests {
             summarize(&a, &b, 300, 400).unwrap()["provisional_candidate"],
             false
         );
+    }
+    #[test]
+    fn incompatible_trial_stops_before_another_launch() {
+        let reference = sample(1000);
+        let mut candidate = sample(850);
+        assert!(verify_trial_identity(&reference, &candidate).is_ok());
+        candidate.completed_tokens += 1;
+        assert!(verify_trial_identity(&reference, &candidate).is_err());
+        candidate = sample(850);
+        candidate.digest = "different".into();
+        assert!(verify_trial_identity(&reference, &candidate).is_err());
+        candidate = sample(850);
+        candidate.placement = "different".into();
+        assert!(verify_trial_identity(&reference, &candidate).is_err());
     }
     #[test]
     fn missing_receipt_or_gpu_peak_cannot_be_invented() {

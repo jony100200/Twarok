@@ -88,6 +88,9 @@ pub fn inspect(path: &Path) -> Result<Value> {
         let mut all_complete = merged["tensors"]["sizes_complete"].as_bool() == Some(true);
         let mut total_weight_bytes = merged["tensors"]["weight_bytes"].as_u64().unwrap_or(0);
         let mut total_expert_bytes = merged["tensors"]["expert_bytes"].as_u64().unwrap_or(0);
+        let mut total_layer_embedding_bytes = merged["tensors"]["layer_embedding_bytes"]
+            .as_u64()
+            .unwrap_or(0);
         let mut by_layer: BTreeMap<u64, u64> = BTreeMap::new();
         if let Some(map) = merged["tensors"]["expert_bytes_by_layer"].as_object() {
             for (k, v) in map {
@@ -117,6 +120,11 @@ pub fn inspect(path: &Path) -> Result<Value> {
                     .saturating_add(report["tensors"]["weight_bytes"].as_u64().unwrap_or(0));
                 total_expert_bytes = total_expert_bytes
                     .saturating_add(report["tensors"]["expert_bytes"].as_u64().unwrap_or(0));
+                total_layer_embedding_bytes = total_layer_embedding_bytes.saturating_add(
+                    report["tensors"]["layer_embedding_bytes"]
+                        .as_u64()
+                        .unwrap_or(0),
+                );
                 if let Some(map) = report["tensors"]["expert_bytes_by_layer"].as_object() {
                     for (k, v) in map {
                         if let (Ok(layer), Some(bytes)) = (k.parse::<u64>(), v.as_u64()) {
@@ -140,6 +148,7 @@ pub fn inspect(path: &Path) -> Result<Value> {
             merged["tensors"] = json!({
                 "weight_bytes": total_weight_bytes,
                 "expert_bytes": total_expert_bytes,
+                "layer_embedding_bytes": total_layer_embedding_bytes,
                 "expert_layers": expert_layers,
                 "expert_bytes_by_layer": Value::Object(by_layer_json),
                 "sizes_complete": true,
@@ -148,6 +157,7 @@ pub fn inspect(path: &Path) -> Result<Value> {
             merged["tensors"] = json!({
                 "weight_bytes": Value::Null,
                 "expert_bytes": Value::Null,
+                "layer_embedding_bytes": Value::Null,
                 "expert_layers": by_layer.len() as u64,
                 "expert_bytes_by_layer": json!({}),
                 "sizes_complete": false,
@@ -553,6 +563,9 @@ pub struct TensorSummary {
     pub weight_bytes: Option<u64>,
     /// Bytes of routed-expert tensors (`blk.N.ffn_{up,down,gate}_exps`), same caveat.
     pub expert_bytes: Option<u64>,
+    /// Bytes of the separately addressable per-layer embedding table, if known.
+    /// This is storage accounting, not a claim about runtime memory placement.
+    pub layer_embedding_bytes: Option<u64>,
     /// Number of distinct layers that carry routed-expert tensors.
     pub expert_layers: u64,
     /// Exact routed-expert bytes by layer. Sparse indices are preserved rather
@@ -567,6 +580,7 @@ impl TensorSummary {
         json!({
             "weight_bytes": self.weight_bytes,
             "expert_bytes": self.expert_bytes,
+            "layer_embedding_bytes": self.layer_embedding_bytes,
             "expert_layers": self.expert_layers,
             "expert_bytes_by_layer": self.expert_bytes_by_layer,
             "sizes_complete": self.weight_bytes.is_some(),
@@ -656,6 +670,7 @@ fn read_tensor_headers<R: Read + Seek>(
     let mut summary = TensorSummary {
         weight_bytes: Some(0),
         expert_bytes: Some(0),
+        layer_embedding_bytes: Some(0),
         expert_layers: 0,
         expert_bytes_by_layer: BTreeMap::new(),
         expert_tensors: Vec::new(),
@@ -730,6 +745,9 @@ fn read_tensor_headers<R: Read + Seek>(
             (Some(total), Some(bytes)) => Some(total.saturating_add(bytes)),
             _ => None,
         };
+        if name == "per_layer_token_embd.weight" {
+            summary.layer_embedding_bytes = bytes;
+        }
         if let Some((layer, kind)) = key {
             expert_layer_set.insert(layer);
             summary.expert_tensors.push(ExpertTensor {
@@ -753,6 +771,7 @@ fn read_tensor_headers<R: Read + Seek>(
     }
     if summary.weight_bytes.is_none() {
         summary.expert_bytes = None;
+        summary.layer_embedding_bytes = None;
         summary.expert_bytes_by_layer.clear();
     } else if !nextn_layers.is_empty() {
         // NextN/MTP speculative layers (e.g. blk.48.nextn.*) are skipped by default inference.

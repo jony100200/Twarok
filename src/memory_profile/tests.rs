@@ -317,6 +317,55 @@ fn hot_plan_uses_spare_vram_for_a_large_cache_when_available() {
 }
 
 #[test]
+fn qwen4_ple_candidate_fits_only_with_valid_exact_expert_map() {
+    let mut model = json!({
+        "metadata":{"general.architecture":"qwen4exp"},
+        "tensors":{"sizes_complete":true,"weight_bytes":48_000*MIB,
+            "layer_embedding_bytes":20_000*MIB,"expert_bytes":24_000*MIB,
+            "expert_layers":3,"expert_bytes_by_layer":{
+                "0":8_000*MIB,"1":8_000*MIB,"2":8_000*MIB
+            }}
+    });
+    let flags = json!({"lazy_mode":true,"load_mode":true,"n_cpu_moe":true,"moe_cache_mib":true});
+    assert!(
+        MemoryProfile::plan_hot_for_device(&model["tensors"], 512, 16_000, Some("CUDA0")).is_none()
+    );
+    let candidate =
+        MemoryProfile::qwen4_ple_hot_candidate(&model, &flags, 512, 16_000, Some("CUDA0")).unwrap();
+    assert!(candidate["gpu_total_mib"].as_u64().unwrap() <= 16_000);
+    assert_eq!(candidate["launch_admitted"], false);
+    assert_eq!(candidate["ple_bytes"], 20_000 * MIB);
+    model["tensors"]["expert_bytes_by_layer"]["0"] = json!(7_000 * MIB);
+    assert!(
+        MemoryProfile::qwen4_ple_hot_candidate(&model, &flags, 512, 16_000, Some("CUDA0"))
+            .is_none()
+    );
+}
+
+#[test]
+fn qwen4_ple_budget_is_separate_and_never_assumed_qualified() {
+    let mut model = json!({
+        "metadata":{"general.architecture":"qwen4exp"},
+        "tensors":{"sizes_complete":true,"weight_bytes":48_000*MIB,
+            "layer_embedding_bytes":20_000*MIB,"expert_bytes":24_000*MIB}
+    });
+    let flags = json!({"lazy_mode":true,"load_mode":true});
+    let budget = MemoryProfile::qwen4_ple_budget(&model, &flags).unwrap();
+    assert_eq!(budget["main_weight_bytes"], 28_000 * MIB);
+    assert_eq!(budget["non_expert_main_bytes"], 4_000 * MIB);
+    assert_eq!(budget["placement_attested"], false);
+    assert!(MemoryProfile::qwen4_ple_budget(&model, &json!({"lazy_mode":true})).is_none());
+    model["tensors"]["expert_bytes"] = json!(29_000 * MIB);
+    assert!(MemoryProfile::qwen4_ple_budget(&model, &flags).is_none());
+    model["tensors"]["expert_bytes"] = json!(24_000 * MIB);
+    model["tensors"]["layer_embedding_bytes"] = json!(4096 * MIB);
+    assert!(MemoryProfile::qwen4_ple_budget(&model, &flags).is_none());
+    model["tensors"]["layer_embedding_bytes"] = json!(20_000 * MIB);
+    model["metadata"]["general.architecture"] = json!("gemma3n");
+    assert!(MemoryProfile::qwen4_ple_budget(&model, &flags).is_none());
+}
+
+#[test]
 fn exact_expert_prefix_prevents_inaccurate_vram_and_ram_budgets() {
     // An uneven three-layer MoE: average accounting would place 4,000 MiB
     // in host RAM at N=2, while the actual prefix contains 5,000 MiB.

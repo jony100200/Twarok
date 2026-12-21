@@ -16,6 +16,8 @@ pub(super) struct NativeOffload {
     pub(super) layers: Option<u32>,
     pub(super) total_layers: Option<u32>,
     pub(super) moe_cache_allocated_mib: Option<f64>,
+    ple_mapped_bytes: Option<u64>,
+    ple_mapping_conflict: bool,
     pub(super) moe_small: Option<MoeTraffic>,
     pub(super) moe_large: Option<MoeTraffic>,
     pub(super) native_failure_class: Option<&'static str>,
@@ -113,6 +115,12 @@ impl NativeOffload {
         if self.native_failure_class.is_none() {
             self.native_failure_class = native_failure_class(text);
         }
+        if let Some((_, raw)) = text.split_once("KS PLE mapped bytes = ") {
+            match raw.trim().parse::<u64>() {
+                Ok(bytes) if bytes > 0 => self.record_ple_mapping(bytes),
+                _ => self.ple_mapping_conflict = true,
+            }
+        }
         if let Some((small, stats)) = parse_moe_traffic(text) {
             let slot = if small {
                 &mut self.moe_small
@@ -159,7 +167,21 @@ impl NativeOffload {
         }
     }
 
+    fn record_ple_mapping(&mut self, bytes: u64) {
+        if self
+            .ple_mapped_bytes
+            .is_some_and(|previous| previous != bytes)
+        {
+            self.ple_mapping_conflict = true;
+        }
+        self.ple_mapped_bytes = Some(bytes);
+    }
+
     pub(super) fn merge(&mut self, other: Self) {
+        self.ple_mapping_conflict |= other.ple_mapping_conflict;
+        if let Some(bytes) = other.ple_mapped_bytes {
+            self.record_ple_mapping(bytes);
+        }
         if self.native_failure_class.is_none() {
             self.native_failure_class = other.native_failure_class;
         }
@@ -206,6 +228,8 @@ impl NativeOffload {
             "total_layers": self.total_layers,
             "positive_gpu_offload_reported": self.layers.is_some_and(|n| n > 0),
             "moe_cache_allocated_mib": self.moe_cache_allocated_mib,
+            "ple_mapped_bytes_reported": self.ple_mapped_bytes.filter(|_| !self.ple_mapping_conflict),
+            "ple_mapping_conflict": self.ple_mapping_conflict,
             "positive_moe_cache_allocation_reported": self.moe_cache_allocated_mib.is_some_and(|n| n > 0.0),
             "native_failure_class": self.native_failure_class,
             "moe_cache_traffic": if self.moe_small.is_some() || self.moe_large.is_some() {

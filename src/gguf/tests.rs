@@ -109,6 +109,18 @@ fn sums_weight_and_routed_expert_bytes_from_headers_only() {
 }
 
 #[test]
+fn reports_separate_layer_embedding_storage_without_subtracting_weights() {
+    let mut bytes = bare(3, 0);
+    tensor(&mut bytes, "token_embd.weight");
+    tensor(&mut bytes, "per_layer_token_embd.weight");
+    tensor(&mut bytes, "blk.0.ffn_up_exps.weight");
+    let report = inspect_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+    assert_eq!(report["tensors"]["weight_bytes"], 48);
+    assert_eq!(report["tensors"]["layer_embedding_bytes"], 16);
+    assert_eq!(report["tensors"]["expert_bytes"], 16);
+}
+
+#[test]
 fn quantised_block_sizes_match_ggml() {
     // 256-element Q4_K block is 144 bytes; 32-element Q8_0 block is 34 bytes.
     assert_eq!(ggml_type_size(12), Some((256, 144)));
@@ -457,7 +469,7 @@ fn trellis_linear_reads_real_tensor_bytes_and_rejects_bad_content() {
         // Zero code ring decodes to -126. Scale is 0.5, pre and post are 1.
         bytes[data + code_bytes..data + code_bytes + 2].copy_from_slice(&0x3800u16.to_le_bytes());
         for offset in [data + code_bytes + 32, data + code_bytes + 96] {
-            for word in bytes[offset..offset + 64].chunks_exact_mut(4) {
+            for word in bytes[offset..offset + 64].as_chunks_mut::<4>().0 {
                 word.copy_from_slice(&1.0f32.to_le_bytes());
             }
         }

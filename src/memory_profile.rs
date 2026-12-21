@@ -347,6 +347,80 @@ impl MemoryProfile {
         })
     }
 
+    /// Qwen4's native loader marks the large per-layer token table TENSOR_READ_LAZY.
+    /// Report the potential saving separately from the conservative launch gate.
+    /// No other architecture or incomplete tensor catalog is assumed eligible.
+    pub fn qwen4_ple_budget(model: &Value, capabilities: &Value) -> Option<Value> {
+        if model["metadata"]["general.architecture"].as_str() != Some("qwen4exp")
+            || capabilities["lazy_mode"] != true
+            || capabilities["load_mode"] != true
+        {
+            return None;
+        }
+        let t = &model["tensors"];
+        if t["sizes_complete"] != true {
+            return None;
+        }
+        let total = t["weight_bytes"].as_u64()?;
+        let ple = t["layer_embedding_bytes"].as_u64()?;
+        let experts = t["expert_bytes"].as_u64()?;
+        // Native AUTO lazy threshold is strictly greater than 4 GiB.
+        if ple <= 4 * 1024 * MIB {
+            return None;
+        }
+        let main = total.checked_sub(ple)?;
+        let dense = main.checked_sub(experts)?;
+        Some(json!({
+            "schema": "twarok.ple_budget.v1",
+            "total_weight_bytes": total,
+            "layer_embedding_bytes": ple,
+            "main_weight_bytes": main,
+            "routed_expert_bytes": experts,
+            "non_expert_main_bytes": dense,
+            "required_load_mode": "mmap",
+            "required_lazy_mode": "auto",
+            "placement_attested": false,
+            "note": "Potential file-backed PLE placement; not deducted from the existing conservative launch admission until native device allocation is qualified."
+        }))
+    }
+
+    /// Compute a conditional hot-cache plan for Qwen4 without charging the
+    /// file-backed PLE table against GPU weights. This is an estimate only:
+    /// callers must not use it for admission before placement qualification.
+    pub fn qwen4_ple_hot_candidate(
+        model: &Value,
+        capabilities: &Value,
+        kv_mib: u64,
+        free_mib: u64,
+        device: Option<&str>,
+    ) -> Option<Value> {
+        let budget = Self::qwen4_ple_budget(model, capabilities)?;
+        if capabilities["n_cpu_moe"] != true || capabilities["moe_cache_mib"] != true {
+            return None;
+        }
+        let mut tensors = model["tensors"].clone();
+        // The actual per-layer byte map is required, not the legacy uniform estimate.
+        if !tensors["expert_bytes_by_layer"].is_object() {
+            return None;
+        }
+        tensors["weight_bytes"] = budget["main_weight_bytes"].clone();
+        let plan = Self::plan_hot_for_device(&tensors, kv_mib, free_mib, device)?;
+        Some(json!({
+            "schema": "twarok.qwen4_ple_hot_candidate.v1",
+            "cpu_expert_layers": plan.cpu_expert_layers,
+            "host_expert_mib": plan.host_expert_mib,
+            "gpu_weight_mib": plan.gpu_weight_mib,
+            "gpu_expert_cache_mib": plan.cache_mib,
+            "kv_estimate_mib": plan.kv_estimate_mib,
+            "reserve_mib": plan.reserve_mib,
+            "gpu_total_mib": plan.gpu_weight_mib.checked_add(plan.cache_mib)?.checked_add(plan.reserve_mib)?,
+            "ple_bytes": budget["layer_embedding_bytes"],
+            "launch_admitted": false,
+            "required_load_mode": "mmap",
+            "required_lazy_mode": "auto"
+        }))
+    }
+
     /// The hot plan for a device: cache-first where it was measured faster, else the static plan.
     pub fn plan_hot_for_device(
         tensors: &Value,

@@ -184,13 +184,17 @@ impl Headers {
             Ok(data)
         }
         fn f32s(data: &[u8]) -> Vec<f32> {
-            data.chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&b| f32::from_le_bytes(b))
                 .collect()
         }
         fn i32s(data: &[u8]) -> Vec<i32> {
-            data.chunks_exact(4)
-                .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&b| i32::from_le_bytes(b))
                 .collect()
         }
         fn half(bits: u16) -> f32 {
@@ -204,7 +208,6 @@ impl Headers {
                 _ => sign * (1.0 + frac / 1024.0) * 2.0f32.powi(i32::from(exp) - 15),
             }
         }
-        let codes = bytes(reader, data_offset, t)?;
         let mut side = |suffix: &str, required: bool| -> Result<Option<Vec<u8>>> {
             match self.tensors.get(&format!("{base}.{suffix}")) {
                 Some(t) => Ok(Some(bytes(reader, data_offset, t)?)),
@@ -214,8 +217,10 @@ impl Headers {
         };
         let scale_bytes = side("trellis_s16", true)?.context("missing scales")?;
         let scale: Vec<f32> = scale_bytes
-            .chunks_exact(2)
-            .map(|b| half(u16::from_le_bytes(b.try_into().unwrap())))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| half(u16::from_le_bytes(b)))
             .collect();
         let pre = f32s(&side("trellis_pre", true)?.context("missing pre")?);
         let post = f32s(&side("trellis_post", true)?.context("missing post")?);
@@ -226,7 +231,7 @@ impl Headers {
             kind: t.kind,
             k,
             n,
-            codes: &codes,
+            codes: &[],
             scale: &scale,
             pre: &pre,
             post: &post,
@@ -234,9 +239,14 @@ impl Headers {
             pout: pout.as_deref(),
             descriptor: desc,
         };
+        let start = data_offset
+            .checked_add(t.offset)
+            .context("coded matrix offset overflow")?;
+        reader.seek(SeekFrom::Start(start))?;
+        let mut codes = std::io::BufReader::with_capacity(64 * 1024, reader.take(t.bytes));
         layer
-            .execute(input, &mut output)
-            .context("invalid trellis side contents or nonfinite result")?;
+            .execute_from_reader(input, &mut output, &mut codes)
+            .context("invalid or truncated trellis data, side contents or nonfinite result")?;
         Ok(output)
     }
 

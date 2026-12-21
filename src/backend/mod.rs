@@ -359,6 +359,27 @@ mod tests {
     }
 
     #[test]
+    fn ple_mapping_receipt_rejects_conflicting_or_invalid_reports() {
+        let mut capture = NativeOffload::default();
+        assert_eq!(capture.receipt()["ple_mapped_bytes_reported"], Value::Null);
+        capture.observe(b"KS PLE mapped bytes = 21474836480");
+        assert_eq!(
+            capture.receipt()["ple_mapped_bytes_reported"],
+            21474836480u64
+        );
+        let mut other = NativeOffload::default();
+        other.observe(b"KS PLE mapped bytes = 21474836480");
+        capture.merge(other);
+        assert_eq!(capture.receipt()["ple_mapping_conflict"], false);
+        capture.observe(b"KS PLE mapped bytes = 1");
+        assert_eq!(capture.receipt()["ple_mapped_bytes_reported"], Value::Null);
+        assert_eq!(capture.receipt()["ple_mapping_conflict"], true);
+        let mut invalid = NativeOffload::default();
+        invalid.observe(b"KS PLE mapped bytes = 0");
+        assert_eq!(invalid.receipt()["ple_mapping_conflict"], true);
+    }
+
+    #[test]
     fn parses_only_valid_native_layer_offload_counters() {
         let mut proof = NativeOffload::default();
         proof.observe(b"llama_model_load_tensors: offloaded 34/34 layers to GPU");

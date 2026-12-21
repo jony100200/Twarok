@@ -72,8 +72,8 @@ pub fn decode_tile(kind: u32, packed: &[u8]) -> Option<[i8; 256]> {
     }
     let mut words = [0u32; 48];
     let count = width * 8;
-    for (dst, chunk) in words[..count].iter_mut().zip(packed.chunks_exact(4)) {
-        *dst = u32::from_le_bytes(chunk.try_into().ok()?);
+    for (dst, &chunk) in words[..count].iter_mut().zip(packed.as_chunks::<4>().0) {
+        *dst = u32::from_le_bytes(chunk);
     }
     let ring = width * 256;
     let mut output = [0i8; 256];
@@ -110,21 +110,41 @@ pub fn rotated_gemv(
     out: &mut [f32],
 ) -> Option<()> {
     let bytes = usize::try_from(coded_bytes(VERSION, kind, &[k as u64, n as u64])?).ok()?;
+    if codes.len() != bytes {
+        return None;
+    }
+    let mut source = codes;
+    rotated_gemv_with(kind, k, n, scale, input, out, |tile| {
+        std::io::Read::read_exact(&mut source, tile).ok()
+    })
+}
+
+/// Read the coded matrix sequentially, retaining only one packed tile.
+fn rotated_gemv_with(
+    kind: u32,
+    k: usize,
+    n: usize,
+    scale: &[f32],
+    input: &[f32],
+    out: &mut [f32],
+    mut read_tile: impl FnMut(&mut [u8]) -> Option<()>,
+) -> Option<()> {
+    coded_bytes(VERSION, kind, &[k as u64, n as u64])?;
     let tile_bytes = bits(kind)? as usize * 32;
-    if codes.len() != bytes
-        || scale.len() != k / 16
+    if scale.len() != k / 16
         || input.len() != k
         || out.len() != n
         || scale.iter().chain(input).any(|v| !v.is_finite())
     {
         return None;
     }
+    let mut packed = [0u8; 192];
     out.fill(0.0);
-    for (j, rows) in out.chunks_exact_mut(16).enumerate() {
-        for (i, x) in input.chunks_exact(16).enumerate() {
-            let off = (j * (k / 16) + i) * tile_bytes;
-            let tile = decode_tile(kind, &codes[off..off + tile_bytes])?;
-            for (y, row) in rows.iter_mut().zip(tile.chunks_exact(16)) {
+    for rows in out.as_chunks_mut::<16>().0 {
+        for (i, x) in input.as_chunks::<16>().0.iter().enumerate() {
+            read_tile(&mut packed[..tile_bytes])?;
+            let tile = decode_tile(kind, &packed[..tile_bytes])?;
+            for (y, row) in rows.iter_mut().zip(tile.as_chunks::<16>().0) {
                 let mut sum = 0.0f32;
                 for (&w, &v) in row.iter().zip(x) {
                     sum += (w as f32 * scale[i]) * v;
@@ -145,8 +165,8 @@ mod tests {
     fn bit_oracle(kind: u32, code: &[u8]) -> [i8; 256] {
         let b = bits(kind).unwrap() as usize;
         let mut stream = Vec::new();
-        for chunk in code.chunks_exact(4) {
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+        for &chunk in code.as_chunks::<4>().0 {
+            let word = u32::from_le_bytes(chunk);
             stream.extend((0..32).rev().map(|s| (word >> s) & 1));
         }
         let mut result = [0; 256];
@@ -413,6 +433,23 @@ pub struct Linear<'a> {
 
 impl Linear<'_> {
     pub fn execute(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+        if self.codes.len() as u64
+            != coded_bytes(VERSION, self.kind, &[self.k as u64, self.n as u64])?
+        {
+            return None;
+        }
+        let mut codes = self.codes;
+        self.execute_from_reader(input, output, &mut codes)
+    }
+
+    /// Stream exactly one matrix from a reader positioned at its first tile.
+    /// The caller may supply a buffered reader. The in-memory codes field is ignored.
+    pub fn execute_from_reader(
+        &self,
+        input: &[f32],
+        output: &mut [f32],
+        reader: &mut impl std::io::Read,
+    ) -> Option<()> {
         let (k, n, d) = (self.k, self.n, self.descriptor);
         if !descriptor_valid(k as u64, n as u64, d)
             || input.len() != k
@@ -420,7 +457,6 @@ impl Linear<'_> {
             || self.pre.len() != k
             || self.post.len() != n
             || self.scale.len() != k / 16
-            || self.codes.len() as u64 != coded_bytes(VERSION, self.kind, &[k as u64, n as u64])?
             || input
                 .iter()
                 .chain(self.pre)
@@ -437,7 +473,9 @@ impl Linear<'_> {
             .collect();
         transform(&mut x, d[3], d[4], d[5], &[], false)?;
         let mut y = vec![0.0; n];
-        rotated_gemv(self.kind, k, n, self.codes, self.scale, &x, &mut y)?;
+        rotated_gemv_with(self.kind, k, n, self.scale, &x, &mut y, |tile| {
+            reader.read_exact(tile).ok()
+        })?;
         transform(&mut y, d[0], d[1], d[2], &d[7..], true)?;
         for (v, &s) in y.iter_mut().zip(self.post) {
             *v *= s;
@@ -449,6 +487,71 @@ impl Linear<'_> {
             *v = y[self.pout.map_or(i, |p| p[i] as usize)];
         }
         Some(())
+    }
+}
+
+/// Side data for one independently coded expert. Descriptors and permutations
+/// may differ between experts even when their matrix dimensions are identical.
+pub struct ExpertSide<'a> {
+    pub scale: &'a [f32],
+    pub pre: &'a [f32],
+    pub post: &'a [f32],
+    pub pin: Option<&'a [i32]>,
+    pub pout: Option<&'a [i32]>,
+    pub descriptor: &'a [i32],
+}
+
+/// Internal rank-3 [K, N, experts] reference execution contract. The caller
+/// supplies a bank of equal-sized, independently coded matrices in expert
+/// order, starting at code_offset. This is NOT a new GGUF format: external
+/// rank-3 metadata remains unsupported until the actual format is qualified.
+pub struct ExpertBank<'a> {
+    pub kind: u32,
+    pub k: usize,
+    pub n: usize,
+    pub code_offset: u64,
+    pub sides: &'a [ExpertSide<'a>],
+}
+
+impl ExpertBank<'_> {
+    /// Checked storage range for one expert, without touching other weights.
+    pub fn expert_range(&self, expert: usize) -> Option<(u64, u64)> {
+        self.sides.get(expert)?;
+        let stride = coded_bytes(VERSION, self.kind, &[self.k as u64, self.n as u64])?;
+        let total = stride.checked_mul(u64::try_from(self.sides.len()).ok()?)?;
+        self.code_offset.checked_add(total)?;
+        let start = self
+            .code_offset
+            .checked_add(stride.checked_mul(u64::try_from(expert).ok()?)?)?;
+        Some((start, stride))
+    }
+
+    /// Execute only the routed expert. No full-bank read or dense expansion.
+    pub fn execute_selected<R: std::io::Read + std::io::Seek>(
+        &self,
+        expert: usize,
+        reader: &mut R,
+        input: &[f32],
+        output: &mut [f32],
+    ) -> Option<()> {
+        let (start, bytes) = self.expert_range(expert)?;
+        let side = self.sides.get(expert)?;
+        let linear = Linear {
+            kind: self.kind,
+            k: self.k,
+            n: self.n,
+            codes: &[],
+            scale: side.scale,
+            pre: side.pre,
+            post: side.post,
+            pin: side.pin,
+            pout: side.pout,
+            descriptor: side.descriptor,
+        };
+        reader.seek(std::io::SeekFrom::Start(start)).ok()?;
+        let bounded = std::io::Read::take(reader, bytes);
+        let mut buffered = std::io::BufReader::with_capacity(64 * 1024, bounded);
+        linear.execute_from_reader(input, output, &mut buffered)
     }
 }
 
@@ -485,6 +588,109 @@ mod linear_tests {
         transform(&mut v, 2, 0, 2, &[32, 64], true).unwrap();
         assert!(v.iter().zip(orig).all(|(a, b)| (a - b).abs() < 0.00001));
     }
+    #[test]
+    fn streamed_matrix_matches_memory_at_all_rates_and_rejects_truncation() {
+        for kind in FIRST_TYPE..=LAST_TYPE {
+            let bytes = coded_bytes(VERSION, kind, &[32, 48]).unwrap() as usize;
+            let codes: Vec<u8> = (0..bytes).map(|i| (i * 73 + 7) as u8).collect();
+            let layer = Linear {
+                kind,
+                k: 32,
+                n: 48,
+                codes: &codes,
+                scale: &[0.25, 0.5],
+                pre: &[1.0; 32],
+                post: &[1.0; 48],
+                pin: None,
+                pout: None,
+                descriptor: &[0, 0, 0, 0, 0, 0, 0],
+            };
+            let mut expected = [0.0; 48];
+            let mut streamed = [0.0; 48];
+            layer.execute(&[0.5; 32], &mut expected).unwrap();
+            let mut reader = std::io::Cursor::new(&codes);
+            layer
+                .execute_from_reader(&[0.5; 32], &mut streamed, &mut reader)
+                .unwrap();
+            assert_eq!(streamed, expected);
+            assert_eq!(reader.position(), bytes as u64);
+            assert!(layer
+                .execute_from_reader(&[0.5; 32], &mut streamed, &mut &codes[..bytes - 1])
+                .is_none());
+        }
+    }
+    #[test]
+    fn expert_bank_reads_only_selected_matrix_and_rejects_bad_ranges() {
+        for kind in FIRST_TYPE..=LAST_TYPE {
+            let stride = coded_bytes(VERSION, kind, &[16, 32]).unwrap() as usize;
+            let first: Vec<u8> = (0..stride).map(|i| (i * 73 + 7) as u8).collect();
+            let second: Vec<u8> = (0..stride).map(|i| (i * 19 + 31) as u8).collect();
+            let identity = [0, 0, 0, 0, 0, 0, 0];
+            let transformed = [1, 16, 1, 1, 16, 1, 0];
+            let sides = [
+                ExpertSide {
+                    scale: &[0.25],
+                    pre: &[1.0; 16],
+                    post: &[1.0; 32],
+                    pin: None,
+                    pout: None,
+                    descriptor: &identity,
+                },
+                ExpertSide {
+                    scale: &[0.5],
+                    pre: &[0.75; 16],
+                    post: &[1.0; 32],
+                    pin: None,
+                    pout: None,
+                    descriptor: &transformed,
+                },
+            ];
+            let mut file = vec![0xa5; 32];
+            file.extend_from_slice(&first);
+            file.extend_from_slice(&second);
+            let mut bank = ExpertBank {
+                kind,
+                k: 16,
+                n: 32,
+                code_offset: 32,
+                sides: &sides,
+            };
+            let mut reader = std::io::Cursor::new(&file);
+            let input = [0.5; 16];
+            for (id, packed) in [&first, &second].into_iter().enumerate() {
+                let s = &sides[id];
+                let linear = Linear {
+                    kind,
+                    k: 16,
+                    n: 32,
+                    codes: packed,
+                    scale: s.scale,
+                    pre: s.pre,
+                    post: s.post,
+                    pin: s.pin,
+                    pout: s.pout,
+                    descriptor: s.descriptor,
+                };
+                let mut expected = [0.0; 32];
+                let mut actual = [0.0; 32];
+                linear.execute(&input, &mut expected).unwrap();
+                bank.execute_selected(id, &mut reader, &input, &mut actual)
+                    .unwrap();
+                assert_eq!(actual, expected);
+                assert_eq!(reader.position(), 32 + (id as u64 + 1) * stride as u64);
+            }
+            assert!(bank.expert_range(2).is_none());
+            let mut actual = [99.0; 32];
+            let mut truncated = std::io::Cursor::new(&file[..file.len() - 1]);
+            assert!(bank
+                .execute_selected(1, &mut truncated, &input, &mut actual)
+                .is_none());
+            assert_eq!(actual, [99.0; 32]);
+            bank.code_offset = u64::MAX;
+            assert!(bank.expert_range(0).is_none());
+        }
+    }
+
     #[test]
     fn identity_linear_gathers_and_scales_match_dense() {
         let codes: Vec<u8> = (0..64).map(|i| (i * 73 + 7) as u8).collect();

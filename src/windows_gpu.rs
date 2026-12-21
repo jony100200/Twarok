@@ -280,8 +280,10 @@ fn query_value(key: &Key, name: &str) -> Option<RegValue> {
         )))),
         REG_SZ => {
             let units: Vec<u16> = data
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| u16::from_le_bytes(pair))
                 .take_while(|unit| *unit != 0)
                 .collect();
             Some(RegValue::Text(String::from_utf16_lossy(&units)))
@@ -386,7 +388,7 @@ pub fn adapters() -> Result<Vec<crate::run::OsAdapter>> {
             used_mib: used.get(&luid).copied().unwrap_or(0),
         })
         .collect();
-    out.sort_by(|a, b| b.total_mib.cmp(&a.total_mib));
+    out.sort_by_key(|a| std::cmp::Reverse(a.total_mib));
     Ok(out)
 }
 

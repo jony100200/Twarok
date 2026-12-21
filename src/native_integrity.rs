@@ -503,9 +503,7 @@ fn check(root: &Path) -> Result<VerifiedSource> {
         "source manifest pin mismatch"
     );
     let schema = str_field(&manifest, "schema")?;
-    let report;
-    let complete;
-    if schema == "twarok.native_source_snapshot.v1" {
+    let (report, complete) = if schema == "twarok.native_source_snapshot.v1" {
         let list = manifest
             .get("files")
             .and_then(Value::as_array)
@@ -559,16 +557,18 @@ fn check(root: &Path) -> Result<VerifiedSource> {
                 verified_exact += 1;
             }
         }
-        report = json!({
-            "schema":"twarok.source_integrity_check.v2", "status":"PASS",
-            "source_status":str_field(&manifest,"status")?, "source_commit":lock.commit,
-            "imported_file_count":count, "locked_native_source_file_count":lock.files.len(),
-            "byte_identical_source_blobs":verified_exact,
-            "documented_privacy_overrides":lock.overrides.len(),
-            "documented_functional_overrides":lock.functional_overrides.len(),
-            "source_complete":false, "native_build":"NOT_RUN"
-        });
-        complete = false;
+        (
+            json!({
+                "schema":"twarok.source_integrity_check.v2", "status":"PASS",
+                "source_status":str_field(&manifest,"status")?, "source_commit":lock.commit,
+                "imported_file_count":count, "locked_native_source_file_count":lock.files.len(),
+                "byte_identical_source_blobs":verified_exact,
+                "documented_privacy_overrides":lock.overrides.len(),
+                "documented_functional_overrides":lock.functional_overrides.len(),
+                "source_complete":false, "native_build":"NOT_RUN"
+            }),
+            false,
+        )
     } else {
         ensure!(
             schema == "twarok.native_source_snapshot.v2",
@@ -629,15 +629,17 @@ fn check(root: &Path) -> Result<VerifiedSource> {
                         .context("invalid imported byte count")?,
             "native content digest or byte count differs from locked manifest"
         );
-        report = json!({
-            "schema":"twarok.source_integrity_check.v2", "status":"PASS",
-            "source_status":str_field(&manifest,"status")?, "source_commit":lock.commit,
-            "imported_file_count":count, "source_digest_verified":true,
-            "pinned_original_or_audited_override_verified":count,
-            "source_complete":true, "native_build":"NOT_RUN"
-        });
-        complete = true;
-    }
+        (
+            json!({
+                "schema":"twarok.source_integrity_check.v2", "status":"PASS",
+                "source_status":str_field(&manifest,"status")?, "source_commit":lock.commit,
+                "imported_file_count":count, "source_digest_verified":true,
+                "pinned_original_or_audited_override_verified":count,
+                "source_complete":true, "native_build":"NOT_RUN"
+            }),
+            true,
+        )
+    };
     Ok(VerifiedSource {
         lock,
         report,

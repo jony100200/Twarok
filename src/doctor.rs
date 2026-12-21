@@ -518,6 +518,16 @@ fn hot_plan_lines(
     host_available_mib: Option<u64>,
 ) {
     let tensors = &inspected["tensors"];
+    if let Some(ple) = MemoryProfile::qwen4_ple_budget(inspected, &probe_json["capabilities"]) {
+        report.say(
+            Verdict::Ok,
+            "ple_budget",
+            format!("{} MiB PLE table may be file-backed; {} MiB main weights (placement not yet verified)",
+                ple["layer_embedding_bytes"].as_u64().unwrap_or(0).div_ceil(MIB),
+                ple["main_weight_bytes"].as_u64().unwrap_or(0).div_ceil(MIB)),
+        );
+        section["ple_budget"] = ple;
+    }
     if tensors["sizes_complete"] != true {
         report.say(
             Verdict::Fail,
@@ -538,6 +548,19 @@ fn hot_plan_lines(
                 .and_then(|d| d["free_mb"].as_u64())
         })
         .unwrap_or(0);
+    if let Some(candidate) = MemoryProfile::qwen4_ple_hot_candidate(
+        inspected,
+        &probe_json["capabilities"],
+        kv_mib,
+        free,
+        plan.device.as_deref(),
+    ) {
+        report.say(Verdict::Warn, "ple_candidate", format!(
+            "conditional PLE-backed plan: {} MiB GPU total, {} MiB expert cache; runtime qualification required",
+            candidate["gpu_total_mib"], candidate["gpu_expert_cache_mib"]
+        ));
+        section["ple_hot_candidate"] = candidate;
+    }
     match MemoryProfile::plan_hot_for_device(tensors, kv_mib, free, plan.device.as_deref()) {
         None => {
             report.say(

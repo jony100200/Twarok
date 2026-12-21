@@ -40,7 +40,7 @@ fn trellis_cli_executes_one_file_backed_matrix_without_model_launch() {
     let data = bytes.len().div_ceil(32) * 32;
     bytes.resize(data + 192, 0);
     bytes[data + 32..data + 34].copy_from_slice(&0x3800u16.to_le_bytes());
-    for word in bytes[data + 64..data + 192].chunks_exact_mut(4) {
+    for word in bytes[data + 64..data + 192].as_chunks_mut::<4>().0 {
         word.copy_from_slice(&1.0f32.to_le_bytes());
     }
     fs::write(&model, &bytes).unwrap();
