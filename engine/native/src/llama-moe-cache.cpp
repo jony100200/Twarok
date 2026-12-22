@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -116,9 +117,15 @@ struct moe_cache_lru {
     int32_t key_layer (int32_t key) const { return key / n_expert; }
     int32_t key_expert(int32_t key) const { return key % n_expert; }
 
-    // for a key after use(): its CRF is >= 1, so log2 is >= 0 and the cast is the floor
+    // for a key after use(): its CRF is >= 1, so log2 is >= 0 and the cast is the floor.
+    // LLAMA_MOE_CACHE_POLICY=lru puts every expert in class 0: the victim is then the least recently used (pure LRU, the
+    // MiniMax MFlashKV/PureLRU policy), for A/B against the default ClassLRU.
     int class_of(int32_t key) const {
-        return std::min(n_class - 1, (int) std::log2(crf[key]));
+        static const bool pure_lru = [] {
+            const char * v = std::getenv("LLAMA_MOE_CACHE_POLICY");
+            return v != nullptr && std::string(v) == "lru";
+        }();
+        return pure_lru ? 0 : std::min(n_class - 1, (int) std::log2(crf[key]));
     }
 
     // the CRF of a key, decayed by the time since its last use
