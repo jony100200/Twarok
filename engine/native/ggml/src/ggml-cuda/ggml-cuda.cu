@@ -1769,9 +1769,77 @@ static bool ggml_backend_buft_is_cuda_host(ggml_backend_buffer_type_t buft) {
     return buft->iface.get_name == ggml_backend_cuda_host_buffer_type_name;
 }
 
+// KS: hugepage pinned host memory.
+// TWAROK_HOST_HUGEPAGE=1: pinned buffers are anonymous 2 MiB-aligned THP memory registered with cudaHostRegister
+// instead of cudaMallocHost's 4 KiB pages: fewer PCIe/IOMMU TLB misses when experts stream from RAM to the GPU.
+// Any failure falls back to cudaMallocHost, so it never changes results.
+#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#include <sys/mman.h>
+static bool ggml_cuda_host_hugepage_enabled() {
+    static const bool enabled = [] {
+        const char * v = getenv("TWAROK_HOST_HUGEPAGE");
+        return v != nullptr && v[0] != '\0' && strcmp(v, "0") != 0;
+    }();
+    return enabled;
+}
+
+static std::mutex                g_cuda_host_thp_mutex;
+static std::map<void *, size_t>  g_cuda_host_thp_sizes;
+
+static void * ggml_cuda_host_thp_alloc(size_t size) {
+    constexpr size_t thp = 2ull*1024*1024;
+    if (!ggml_cuda_host_hugepage_enabled() || size < thp || size > SIZE_MAX - (thp - 1)) {
+        return nullptr;
+    }
+    const size_t alloc_size = (size + thp - 1) & ~(thp - 1);
+    void * ptr = mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (ptr == MAP_FAILED) {
+        return nullptr;
+    }
+#ifdef MADV_HUGEPAGE
+    (void) madvise(ptr, alloc_size, MADV_HUGEPAGE);
+#endif
+    volatile char * p = static_cast<volatile char *>(ptr);
+    for (size_t off = 0; off < alloc_size; off += thp) {
+        p[off] = 0; // commit one 2 MiB folio at a time before pinning
+    }
+    if (cudaHostRegister(ptr, alloc_size, cudaHostRegisterPortable) != cudaSuccess) {
+        (void) cudaGetLastError();
+        munmap(ptr, alloc_size);
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(g_cuda_host_thp_mutex);
+    g_cuda_host_thp_sizes[ptr] = alloc_size;
+    return ptr;
+}
+
+static bool ggml_cuda_host_thp_free(void * ptr) {
+    size_t alloc_size = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_cuda_host_thp_mutex);
+        auto it = g_cuda_host_thp_sizes.find(ptr);
+        if (it == g_cuda_host_thp_sizes.end()) {
+            return false;
+        }
+        alloc_size = it->second;
+        g_cuda_host_thp_sizes.erase(it);
+    }
+    if (cudaHostUnregister(ptr) != cudaSuccess) {
+        (void) cudaGetLastError();
+    }
+    munmap(ptr, alloc_size);
+    return true;
+}
+#else
+static void * ggml_cuda_host_thp_alloc(size_t) { return nullptr; }
+static bool   ggml_cuda_host_thp_free(void *)  { return false; }
+#endif
+
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     ggml_cuda_pinned_budget_release(buffer->size);
-    CUDA_CHECK(cudaFreeHost(buffer->context));
+    if (!ggml_cuda_host_thp_free(buffer->context)) {
+        CUDA_CHECK(cudaFreeHost(buffer->context));
+    }
 }
 
 static void * ggml_cuda_host_malloc(size_t size) {
@@ -1792,7 +1860,10 @@ static void * ggml_cuda_host_malloc(size_t size) {
         return nullptr;
     }
 
-    void * ptr = nullptr;
+    void * ptr = ggml_cuda_host_thp_alloc(size);
+    if (ptr != nullptr) {
+        return ptr;
+    }
     cudaError_t err = cudaMallocHost((void **) &ptr, size);
     if (err != cudaSuccess) {
         // clear the error
