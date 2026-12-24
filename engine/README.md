@@ -9,4 +9,6 @@ The source lock (source-lock.json) and manifest (source-manifest.json) record th
 
 The current native snapshot contains 3,750 files, including two audited privacy-only substitutions and one separately pinned local functional change (Intel SYCL strided SCALE). Preserve original notices and provenance. Source integrity is not a substitute for model or hardware acceptance.
 
+The licenses of the code it contains are in [LICENSES.txt](LICENSES.txt).
+
 See [build and release instructions](../docs/maintainers/RELEASE.md) and [hardware compatibility](../docs/COMPATIBILITY.md).
