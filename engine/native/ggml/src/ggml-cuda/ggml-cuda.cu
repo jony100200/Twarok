@@ -1803,7 +1803,10 @@ static void * ggml_cuda_host_thp_alloc(size_t size) {
     for (size_t off = 0; off < alloc_size; off += thp) {
         p[off] = 0; // commit one 2 MiB folio at a time before pinning
     }
-    if (cudaHostRegister(ptr, alloc_size, cudaHostRegisterPortable) != cudaSuccess) {
+    // KS: with TWAROK_CUDA_HOST_ZEROCOPY=1 the GPU reads these pages in place, so map them into the device address space
+    const char * zc = getenv("TWAROK_CUDA_HOST_ZEROCOPY");
+    const unsigned int reg_flags = cudaHostRegisterPortable | ((zc && atoi(zc) != 0) ? cudaHostRegisterMapped : 0);
+    if (cudaHostRegister(ptr, alloc_size, reg_flags) != cudaSuccess) {
         (void) cudaGetLastError();
         munmap(ptr, alloc_size);
         return nullptr;
@@ -4802,7 +4805,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
 static bool ggml_backend_cuda_device_supports_buft(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
     const bool integrated = ggml_cuda_info().devices[dev_ctx->device].integrated;
-    return (ggml_backend_buft_is_cuda(buft) && buft->device == dev) || (integrated && ggml_backend_buft_is_cuda_host(buft));
+    // KS (TWAROK_CUDA_HOST_ZEROCOPY=1): a discrete GPU reads pinned host buffers in place over PCIe (unified addressing),
+    // like an integrated one, so ops on RAM-resident tensors (the QSA KV RAM tier, host experts) run on the GPU and fetch
+    // only the rows they touch instead of being scheduled on the CPU
+    static const bool host_zerocopy = [] { const char * e = getenv("TWAROK_CUDA_HOST_ZEROCOPY"); return e && atoi(e) != 0; }();
+    return (ggml_backend_buft_is_cuda(buft) && buft->device == dev) ||
+           ((integrated || host_zerocopy) && ggml_backend_buft_is_cuda_host(buft));
 }
 
 static int64_t get_op_batch_size(const ggml_tensor * op) {
