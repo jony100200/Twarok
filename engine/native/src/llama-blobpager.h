@@ -1,6 +1,6 @@
 #pragma once
 
-// llama-blobpager.h — E7b hybrid hit/miss execution module (BlobPager + Strata MoE offloading).
+// llama-blobpager.h — E7b hybrid hit/miss execution module.
 //
 // MIT License. Adapted for KS llama.cpp with fused gate_up support and auto-pins.
 //

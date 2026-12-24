@@ -60,7 +60,7 @@ struct selection {
 // Phase 15 forbids enabling a method "merely because supported."
 selection choose_spec_mode(const std::vector<spec_mode_stats> & candidates);
 
-// Live per-slot draft-size controller (ported from Strata src/spec/controller.cpp + draft_policy.cpp, MIT).
+// Live per-slot draft-size controller.
 // Each step pick k in [0, k_max] maximising  E[tokens committed | k] / T(k):
 //   E(k) = 1 + p0 + p0*p1 + ...       p_i = EMA of position i's conditional acceptance
 //   T(k) = measured round time of a k-draft step on this machine (EMA; unseen k scaled from seen ones)
