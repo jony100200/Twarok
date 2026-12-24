@@ -4275,17 +4275,19 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
 static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
 
-    // KS: with TWAROK_CUDA_HOST_ZEROCOPY the expert matmuls on host-resident experts stay on the CPU: the MoE cache's
-    // miss path marks skipped experts with id -1, which only the CPU mul_mat_id reads as zero (12-24: illegal memory
-    // access on the GPU with --moe-cache-cpu-share 1). The QSA KV RAM tier (attention ops) is not affected.
-    // Exception: single-token decode on quantized experts goes to mmvq, which skips id -1 (see mmvq.cu)
-    if (op->op == GGML_OP_MUL_MAT_ID && op->src[0] && op->src[0]->buffer &&
-            ggml_backend_buft_is_cuda_host(op->src[0]->buffer->buft) && !ggml_cuda_info().devices[dev_ctx->device].integrated) {
+    // KS: with TWAROK_CUDA_HOST_ZEROCOPY=1 the GPU may read host-resident experts in place. The MoE cache's miss path marks
+    // skipped experts with id -1 in batches of 2..32 tokens, which only mmvq (1 token) and the CPU read as zero (12-24: illegal
+    // memory access otherwise), so those batches stay on the CPU. Without the switch nothing changes: a guard here also
+    // decided where the experts are stored at load time and turned the MoE cache off.
+    {
+        static const bool host_zc = [] { const char * e = getenv("TWAROK_CUDA_HOST_ZEROCOPY"); return e && atoi(e) != 0; }();
         static const bool zc_mmvq = [] { const char * e = getenv("TWAROK_CUDA_HOST_ZEROCOPY_EXPERTS"); return e && atoi(e) != 0; }();
-        const bool mmvq_path = zc_mmvq && ggml_is_quantized(op->src[0]->type) && op->ne[2] == 1 &&
-            op->src[1] && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
-        if (!mmvq_path) {
-            return false;
+        if (host_zc && op->op == GGML_OP_MUL_MAT_ID && op->src[0] && op->src[0]->buffer &&
+                ggml_backend_buft_is_cuda_host(op->src[0]->buffer->buft) && !ggml_cuda_info().devices[dev_ctx->device].integrated) {
+            const int64_t n_tok = op->ne[2];
+            if ((n_tok == 1 && !zc_mmvq) || (n_tok > 1 && n_tok <= 32)) {
+                return false;
+            }
         }
     }
 

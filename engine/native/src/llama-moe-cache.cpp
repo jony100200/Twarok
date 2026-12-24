@@ -366,6 +366,7 @@ struct llama_moe_cache::impl {
         ggml_tensor * slot_map = nullptr;   // I32 [1, n_expert] in host memory
         ggml_tensor * slot_map_cpu = nullptr; // looked up in place of slot_map by the graphs with a CPU part, if cpu_share > 0, its data is not used
         ggml_tensor * cpu_map  = nullptr;   // I32 [1, n_expert] in host memory, if cpu_share > 0
+        bool          frozen_ready = false; // KS: cpu_map holds every uncached expert (TWAROK_MOE_CACHE_FREEZE)
         std::vector<int32_t> cpu_experts;   // experts set in cpu_map
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
         int32_t n_used = 0;                 // experts selected per token by the graph, set by build_lookup
@@ -385,6 +386,7 @@ struct llama_moe_cache::impl {
         size_t misses = 0;
         size_t cpu    = 0; // misses computed on the CPU
         size_t bytes  = 0;
+        size_t frozen = 0; // KS: layer lookups served by the frozen cache (no sync)
     };
 
     static constexpr int64_t max_batch = 32;
@@ -936,6 +938,37 @@ struct llama_moe_cache::impl {
         GGML_ASSERT(n_used > 0 && ggml_nelements(sel) % n_used == 0);
         const int64_t n_tokens = ggml_nelements(sel)/n_used;
 
+        // KS (TWAROK_MOE_CACHE_FREEZE=<tokens>, needs --moe-cache-cpu-share > 0): once a layer has seen that many tokens,
+        // decode stops reading the selected experts back (no stream sync, no planning): the cached experts keep their
+        // slots, every uncached expert points at the zero slot and is computed from the host experts by the miss path
+        // (in place on the GPU with TWAROK_CUDA_HOST_ZEROCOPY_EXPERTS). Same maths, so same answers; the cache stops adapting.
+        static const int64_t freeze_after = [] { const char * e = getenv("TWAROK_MOE_CACHE_FREEZE"); return e ? (int64_t) atoll(e) : (int64_t) 0; }();
+        if (freeze_after > 0 && has_cpu && n_tokens == 1 && g.lru.clock[il] >= freeze_after) {
+            if (!l.frozen_ready) {
+                const int32_t * slots   = g.lru.slot_map[il];
+                int32_t       * cpu_map = (int32_t *) l.cpu_map->data;
+                const int64_t   n_exp   = l.cpu_map->ne[1];
+                for (int64_t e = 0; e < n_exp; ++e) {
+                    cpu_map[e] = slots[e] < g.lru.n_slots ? -1 : (int32_t) e;
+                }
+                l.cpu_experts.clear();
+                l.frozen_ready = true;
+                if (il == 0 || getenv("TWAROK_MOE_CACHE_FREEZE_LOG")) {
+                    LLAMA_LOG_INFO("llama_moe_cache: layer %d frozen after %lld tokens (no sync from now on)\n", il, (long long) g.lru.clock[il]);
+                }
+            }
+            stats_small.frozen++;
+            ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
+            return true;
+        }
+        if (l.frozen_ready) {
+            // leaving the frozen state (a prompt batch): the miss path must not compute the cached experts again
+            int32_t * cpu_map = (int32_t *) l.cpu_map->data;
+            std::fill(cpu_map, cpu_map + l.cpu_map->ne[1], -1);
+            l.cpu_experts.clear();
+            l.frozen_ready = false;
+        }
+
         ids.resize(ggml_nelements(sel));
         ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
         ggml_backend_synchronize(backend);
@@ -1084,6 +1117,9 @@ struct llama_moe_cache::impl {
                 name, st.hits, st.misses, st.cpu, 100.0*st.hits/n, st.bytes/1024.0/1024.0);
         };
         log("ubatch <= 8", stats_small);
+        if (stats_small.frozen > 0) {
+            LLAMA_LOG_INFO("llama_moe_cache: frozen lookups (no sync) = %zu\n", stats_small.frozen);
+        }
         log("ubatch  > 8", stats_large);
         if (stats_copy.hits > 0) {
             LLAMA_LOG_INFO("llama_moe_cache: large batches: %zu experts copied from the cache, %.2f MiB\n", stats_copy.hits, stats_copy.bytes/1024.0/1024.0);
