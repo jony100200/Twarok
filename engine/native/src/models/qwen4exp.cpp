@@ -943,7 +943,10 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     // keep the cells of the live picked pools and the tail, -inf elsewhere
     // all retained cells are in the token's sequence, so the kq_mask is not needed
     static const bool qsa_kv_host = [] { const char * e = getenv("TWAROK_QSA_KV_HOST"); return e && atoi(e) != 0; }();
-    const bool gather = qsa_kv_host && n_tokens == 1;
+    // TWAROK_QSA_GATHER=0 keeps the full-cache mask path even with the KV in RAM (with TWAROK_CUDA_HOST_ZEROCOPY=1 the GPU
+    // then reads the history in place; 12-24: 4 slots x 64K ran 26-37 tok/s that way, the gather path 9-10 at 1 slot)
+    static const bool qsa_gather_on = [] { const char * e = getenv("TWAROK_QSA_GATHER"); return !e || atoi(e) != 0; }();
+    const bool gather = qsa_kv_host && qsa_gather_on && n_tokens == 1;
     qsa_gather_idx = nullptr;
     qsa_gather_live = nullptr;
 
