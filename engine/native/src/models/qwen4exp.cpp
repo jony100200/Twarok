@@ -942,7 +942,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
 
     // keep the cells of the live picked pools and the tail, -inf elsewhere
     // all retained cells are in the token's sequence, so the kq_mask is not needed
-    if (cparams.fused_top_k_mask) {
+    static const bool qsa_kv_host = [] { const char * e = getenv("TWAROK_QSA_KV_HOST"); return e && atoi(e) != 0; }();
+    // TWAROK_QSA_GATHER=0 keeps the full-cache mask path even with the KV in RAM (with TWAROK_CUDA_HOST_ZEROCOPY=1 the GPU
+    // then reads the history in place; 12-24: 4 slots x 64K ran 26-37 tok/s that way, the gather path 9-10 at 1 slot)
+    static const bool qsa_gather_on = [] { const char * e = getenv("TWAROK_QSA_GATHER"); return !e || atoi(e) != 0; }();
+    const bool gather = qsa_kv_host && qsa_gather_on && n_tokens == 1;
+    qsa_gather_idx = nullptr;
+    qsa_gather_live = nullptr;
+
+    if (cparams.fused_top_k_mask && !gather) {
         GGML_ASSERT(kpool*n_top_pool + inp_kpool->tail_idxs->ne[0] == inp_kpool->n_sel);
 
         ggml_tensor * keep = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, type_mask, inp_kpool->n_kv), 0.0f);
@@ -990,6 +998,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     ggml_tensor * live_tail = ggml_cast(ctx0, inp_kpool->tail_idxs, GGML_TYPE_F32);
     live_tail = ggml_clamp(ctx0, ggml_scale_bias(ctx0, live_tail, -1.0f, (float) n_kv), 0.0f, 1.0f);
     ggml_tensor * live = ggml_concat(ctx0, live_pool, live_tail, 0); // [n_sel, n_tokens]
+
+    if (gather) {
+        // decode with the history in host RAM: hand the raw cell indices (dead slots clamped to cell 0, masked by live)
+        // to build_attn_qsa, which gathers only these rows; the full-cache mask below is still built but unused
+        ggml_tensor * idx_c = ggml_clamp(ctx0, ggml_cast(ctx0, sel_idx, GGML_TYPE_F32), 0.0f, (float) (n_kv - 1));
+        idx_c = ggml_mul(ctx0, idx_c, live);
+        qsa_gather_idx  = ggml_reshape_1d(ctx0, ggml_cast(ctx0, idx_c, GGML_TYPE_I32), n_sel);
+        qsa_gather_live = ggml_reshape_1d(ctx0, live, n_sel);
+    }
 
     // dump rows n_kv + slot as a cumulative sum: the meta backend cannot split an arange, which has no source
     ggml_tensor * dump  = ggml_scale_bias(ctx0, ggml_cumsum(ctx0, ggml_fill(ctx0, live, 1.0f)), 1.0f, (float) (n_kv - 1));
@@ -1048,6 +1065,29 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
     ggml_tensor * q = q_cur;
     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+
+    // RAM tier decode: gather the selected rows from pinned host memory (runs on the CPU, ~2k rows), then attend on the
+    // GPU over just those rows. Needs one stream and a non-transposed V (flash attention); otherwise the mask path below.
+    if (qsa_gather_idx && k->ne[3] == 1 && v->nb[1] <= v->nb[2]) {
+        const int64_t n_g = qsa_gather_idx->ne[0];
+        ggml_tensor * k2 = ggml_view_2d(ctx0, k, k->ne[0]*k->ne[1], k->ne[2], k->nb[2], 0);
+        ggml_tensor * v2 = ggml_view_2d(ctx0, v, v->ne[0]*v->ne[1], v->ne[2], v->nb[2], 0);
+        ggml_tensor * kg = ggml_get_rows(ctx0, k2, qsa_gather_idx); // [n_embd_k_gqa, n_g] F32
+        ggml_tensor * vg = ggml_get_rows(ctx0, v2, qsa_gather_idx);
+        kg = ggml_reshape_4d(ctx0, ggml_cast(ctx0, kg, GGML_TYPE_F16), k->ne[0], k->ne[1], n_g, 1);
+        vg = ggml_reshape_4d(ctx0, ggml_cast(ctx0, vg, GGML_TYPE_F16), v->ne[0], v->ne[1], n_g, 1);
+        cb(kg, "qsa_k_gathered", il);
+        // live slots 0, dead slots a large negative (f16-safe)
+        ggml_tensor * gmask = ggml_scale_bias(ctx0, qsa_gather_live, 65504.0f, -65504.0f);
+        gmask = ggml_reshape_4d(ctx0, ggml_cast(ctx0, gmask, cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32), n_g, 1, 1, 1);
+        cb(gmask, "kq_mask_qsa_gathered", il);
+        ggml_tensor * cur = build_attn_mha(q, kg, vg, gmask, nullptr, nullptr, nullptr, nullptr, nullptr, n_g, kq_scale, il);
+        cb(cur, "kqv_out", il);
+        if (inp->self_v_rot[il]) {
+            cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
+        }
+        return cur;
+    }
 
     // the selection replaces the kq_mask: split it into the streams of the K view
     const int64_t n_stream = k->ne[3];

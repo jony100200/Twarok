@@ -753,6 +753,11 @@ static __global__ void mul_mat_vec_q(
     uint32_t sample_dst;
 
     ggml_cuda_pdl_sync();
+    // KS: id -1 = an expert this matmul must skip (MoE cache miss path, see llama_moe_cache): the caller zeroed dst,
+    // so the whole block returns without reading weights, like the CPU mul_mat_id reads -1 as zero
+    if (!shared_expert && ncols_dst == 1 && ids && ids[channel_dst] < 0) {
+        return;
+    }
     channel_x  = shared_expert ? 0 : ncols_dst == 1 && ids ? ids[channel_dst] : fastdiv(channel_dst, channel_ratio);
     channel_y  = ncols_dst == 1 && ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
     sample_dst = blockIdx.z;

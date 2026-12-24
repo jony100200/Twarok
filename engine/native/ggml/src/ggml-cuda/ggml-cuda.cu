@@ -1803,7 +1803,10 @@ static void * ggml_cuda_host_thp_alloc(size_t size) {
     for (size_t off = 0; off < alloc_size; off += thp) {
         p[off] = 0; // commit one 2 MiB folio at a time before pinning
     }
-    if (cudaHostRegister(ptr, alloc_size, cudaHostRegisterPortable) != cudaSuccess) {
+    // KS: with TWAROK_CUDA_HOST_ZEROCOPY=1 the GPU reads these pages in place, so map them into the device address space
+    const char * zc = getenv("TWAROK_CUDA_HOST_ZEROCOPY");
+    const unsigned int reg_flags = cudaHostRegisterPortable | ((zc && atoi(zc) != 0) ? cudaHostRegisterMapped : 0);
+    if (cudaHostRegister(ptr, alloc_size, reg_flags) != cudaSuccess) {
         (void) cudaGetLastError();
         munmap(ptr, alloc_size);
         return nullptr;
@@ -2449,6 +2452,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
             if (ggml_is_quantized(src0->type)) {
                 const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
                 if (ne2 <= mmvq_mmid_max) {
+                    // KS: host-resident experts read in place (TWAROK_CUDA_HOST_ZEROCOPY) come with id -1 for the experts
+                    // to skip; the kernel leaves those rows alone, so start from zeros
+                    if (ne2 == 1 && src0->buffer && ggml_backend_buft_is_cuda_host(src0->buffer->buft)) {
+                        CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), ctx.stream()));
+                    }
                     const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
                     ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst, fold ? &fusion : nullptr);
                     return fold;
@@ -4267,6 +4275,22 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
 static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
 
+    // KS: with TWAROK_CUDA_HOST_ZEROCOPY=1 the GPU may read host-resident experts in place. The MoE cache's miss path marks
+    // skipped experts with id -1 in batches of 2..32 tokens, which only mmvq (1 token) and the CPU read as zero (12-24: illegal
+    // memory access otherwise), so those batches stay on the CPU. Without the switch nothing changes: a guard here also
+    // decided where the experts are stored at load time and turned the MoE cache off.
+    {
+        static const bool host_zc = [] { const char * e = getenv("TWAROK_CUDA_HOST_ZEROCOPY"); return e && atoi(e) != 0; }();
+        static const bool zc_mmvq = [] { const char * e = getenv("TWAROK_CUDA_HOST_ZEROCOPY_EXPERTS"); return e && atoi(e) != 0; }();
+        if (host_zc && op->op == GGML_OP_MUL_MAT_ID && op->src[0] && op->src[0]->buffer &&
+                ggml_backend_buft_is_cuda_host(op->src[0]->buffer->buft) && !ggml_cuda_info().devices[dev_ctx->device].integrated) {
+            const int64_t n_tok = op->ne[2];
+            if ((n_tok == 1 && !zc_mmvq) || (n_tok > 1 && n_tok <= 32)) {
+                return false;
+            }
+        }
+    }
+
     // check if all the sources are allocated on this device
     for (int i = 0; i < GGML_MAX_SRC; i++) {
         if (op->src[i] && op->src[i]->buffer && ggml_backend_buft_is_cuda(op->src[i]->buffer->buft)) {
@@ -4802,7 +4826,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
 static bool ggml_backend_cuda_device_supports_buft(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
     const bool integrated = ggml_cuda_info().devices[dev_ctx->device].integrated;
-    return (ggml_backend_buft_is_cuda(buft) && buft->device == dev) || (integrated && ggml_backend_buft_is_cuda_host(buft));
+    // KS (TWAROK_CUDA_HOST_ZEROCOPY=1): a discrete GPU reads pinned host buffers in place over PCIe (unified addressing),
+    // like an integrated one, so ops on RAM-resident tensors (the QSA KV RAM tier, host experts) run on the GPU and fetch
+    // only the rows they touch instead of being scheduled on the CPU
+    static const bool host_zerocopy = [] { const char * e = getenv("TWAROK_CUDA_HOST_ZEROCOPY"); return e && atoi(e) != 0; }();
+    return (ggml_backend_buft_is_cuda(buft) && buft->device == dev) ||
+           ((integrated || host_zerocopy) && ggml_backend_buft_is_cuda_host(buft));
 }
 
 static int64_t get_op_batch_size(const ggml_tensor * op) {
