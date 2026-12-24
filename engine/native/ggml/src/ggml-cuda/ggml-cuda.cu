@@ -4270,6 +4270,14 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
 static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
 
+    // KS: with TWAROK_CUDA_HOST_ZEROCOPY the expert matmuls on host-resident experts stay on the CPU: the MoE cache's
+    // miss path marks skipped experts with id -1, which only the CPU mul_mat_id reads as zero (12-24: illegal memory
+    // access on the GPU with --moe-cache-cpu-share 1). The QSA KV RAM tier (attention ops) is not affected.
+    if (op->op == GGML_OP_MUL_MAT_ID && op->src[0] && op->src[0]->buffer &&
+            ggml_backend_buft_is_cuda_host(op->src[0]->buffer->buft) && !ggml_cuda_info().devices[dev_ctx->device].integrated) {
+        return false;
+    }
+
     // check if all the sources are allocated on this device
     for (int i = 0; i < GGML_MAX_SRC; i++) {
         if (op->src[i] && op->src[i]->buffer && ggml_backend_buft_is_cuda(op->src[i]->buffer->buft)) {
