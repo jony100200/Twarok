@@ -218,6 +218,17 @@ llama_kv_cache::llama_kv_cache(
             buft = ggml_backend_dev_buffer_type(dev);
 
             dev_name = ggml_backend_dev_name(dev);
+
+            // RAM tier for sparse-attention KV (TWAROK_QSA_KV_HOST=1): the Qwen4 attention layers read only their top
+            // blocks per step, so the full history lives in the device's pinned host memory and the graph gathers the
+            // selected rows (see qwen4exp build_attn_qsa). Frees the VRAM the history would take (10.6 KB per token).
+            static const bool qsa_kv_host = [] { const char * e = getenv("TWAROK_QSA_KV_HOST"); return e && atoi(e) != 0; }();
+            if (qsa_kv_host && model.arch == LLM_ARCH_QWEN4EXP) {
+                if (auto * host = ggml_backend_dev_host_buffer_type(dev)) {
+                    buft = host;
+                    dev_name = "pinned host (QSA RAM tier)";
+                }
+            }
         }
 
         LLAMA_LOG_DEBUG("%s: layer %3d: dev = %s\n", __func__, il, dev_name);

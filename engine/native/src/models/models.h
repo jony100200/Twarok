@@ -3215,6 +3215,11 @@ struct llama_model_qwen4exp : public llama_model_base {
         // the QSA layers share one set of k-pool inputs, see llama_memory_hybrid_idx
         llm_graph_input_kpool * build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb);
 
+        // RAM tier (TWAROK_QSA_KV_HOST=1, decode): the selected cell indices and their live flags of the current
+        // layer, set by build_qsa_sel and read by build_attn_qsa to gather only those rows from pinned host memory
+        ggml_tensor * qsa_gather_idx  = nullptr; // [n_sel] I32, dead slots clamped to a valid cell
+        ggml_tensor * qsa_gather_live = nullptr; // [n_sel] F32, 1 live, 0 dead
+
         // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail
         ggml_tensor * build_qsa_sel(
   const llama_memory_hybrid_idx_context * mctx_hyb,
