@@ -2452,6 +2452,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
             if (ggml_is_quantized(src0->type)) {
                 const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
                 if (ne2 <= mmvq_mmid_max) {
+                    // KS: host-resident experts read in place (TWAROK_CUDA_HOST_ZEROCOPY) come with id -1 for the experts
+                    // to skip; the kernel leaves those rows alone, so start from zeros
+                    if (ne2 == 1 && src0->buffer && ggml_backend_buft_is_cuda_host(src0->buffer->buft)) {
+                        CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), ctx.stream()));
+                    }
                     const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
                     ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst, fold ? &fusion : nullptr);
                     return fold;
@@ -4273,9 +4278,15 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
     // KS: with TWAROK_CUDA_HOST_ZEROCOPY the expert matmuls on host-resident experts stay on the CPU: the MoE cache's
     // miss path marks skipped experts with id -1, which only the CPU mul_mat_id reads as zero (12-24: illegal memory
     // access on the GPU with --moe-cache-cpu-share 1). The QSA KV RAM tier (attention ops) is not affected.
+    // Exception: single-token decode on quantized experts goes to mmvq, which skips id -1 (see mmvq.cu)
     if (op->op == GGML_OP_MUL_MAT_ID && op->src[0] && op->src[0]->buffer &&
             ggml_backend_buft_is_cuda_host(op->src[0]->buffer->buft) && !ggml_cuda_info().devices[dev_ctx->device].integrated) {
-        return false;
+        static const bool zc_mmvq = [] { const char * e = getenv("TWAROK_CUDA_HOST_ZEROCOPY_EXPERTS"); return e && atoi(e) != 0; }();
+        const bool mmvq_path = zc_mmvq && ggml_is_quantized(op->src[0]->type) && op->ne[2] == 1 &&
+            op->src[1] && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+        if (!mmvq_path) {
+            return false;
+        }
     }
 
     // check if all the sources are allocated on this device
