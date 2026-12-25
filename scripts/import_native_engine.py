@@ -65,9 +65,10 @@ PRIVACY_CHECKS = (
 SAFE_SOURCE_FIXTURES = {
     "tests/test-chat.cpp": ("/home/user/development/exllamav3",),
     "tools/rpc/README.md": ("192.168.88.10:50052", "192.168.88.11:50052"),
-    "tools/server/README.md": ("sk-no-key-required",),
+    "tools/server/README.md": ("sk-no-key-required", "/home/user/models"),
     "tools/server/tests/unit/test_basic.py": ("test-multiple-addresses",),
     "tools/server/tests/unit/test_router.py": ("sk-router-secret",),
+    "tools/server/tests/unit/test_service.py": ("test-router-key",),
     "tools/server/tests/unit/test_security.py": ("sk-this-is-the-secret-key",),
     "tools/ui/src/lib/utils/url.ts": ("'192.168.1.1'               -> null",),
     "tools/ui/tests/client/exec-shell-command-streaming.svelte.test.ts": ("/home/user/project",),
