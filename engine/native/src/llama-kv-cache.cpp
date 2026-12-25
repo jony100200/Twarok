@@ -218,6 +218,17 @@ llama_kv_cache::llama_kv_cache(
             buft = ggml_backend_dev_buffer_type(dev);
 
             dev_name = ggml_backend_dev_name(dev);
+
+            // RAM tier for sparse-attention KV (TWAROK_QSA_KV_HOST=1): the Qwen4 attention layers read only their top
+            // blocks per step, so the full history lives in the device's pinned host memory and the graph gathers the
+            // selected rows (see qwen4exp build_attn_qsa). Frees the VRAM the history would take (10.6 KB per token).
+            static const bool qsa_kv_host = [] { const char * e = getenv("TWAROK_QSA_KV_HOST"); return e && atoi(e) != 0; }();
+            if (qsa_kv_host && model.arch == LLM_ARCH_QWEN4EXP) {
+                if (auto * host = ggml_backend_dev_host_buffer_type(dev)) {
+                    buft = host;
+                    dev_name = "pinned host (QSA RAM tier)";
+                }
+            }
         }
 
         LLAMA_LOG_DEBUG("%s: layer %3d: dev = %s\n", __func__, il, dev_name);
@@ -2215,6 +2226,27 @@ void llama_kv_cache::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, st
     }
 }
 
+void llama_kv_cache::get_cells_in_pos_range(
+        llama_seq_id seq_id, llama_pos p0, llama_pos p1, uint32_t n_kv, std::vector<uint32_t> & res) const {
+    res.clear();
+    if (p0 >= p1) {
+        return;
+    }
+
+    const auto & cells = v_cells.at(seq_to_stream[seq_id]);
+    const uint32_t lim = std::min<uint32_t>(n_kv, cells.size());
+
+    for (uint32_t c = 0; c < lim; ++c) {
+        if (cells.is_empty(c) || !cells.seq_has(c, seq_id)) {
+            continue;
+        }
+        const llama_pos p = cells.pos_get(c);
+        if (p >= p0 && p < p1) {
+            res.push_back(c);
+        }
+    }
+}
+
 size_t llama_kv_cache::total_size() const {
     size_t size = 0;
 
@@ -2375,6 +2407,13 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
     }
 
     io.write(&n_stream, sizeof(n_stream));
+
+    if (io.layout_only()) {
+        io.write(&n_swa, sizeof(n_swa));
+        io.write(&swa_type, sizeof(swa_type));
+        state_write_data(io, { 0, {} });
+        return;
+    }
 
     for (uint32_t s = 0; s < n_stream; ++s) {
         cell_ranges_t cr { s, {} };

@@ -47,7 +47,7 @@ selection choose_spec_mode(const std::vector<spec_mode_stats> & candidates) {
     return { best->mode, std::string(buf) };
 }
 
-// Relative round cost by k (1 + drafts verified), used only for k not measured yet; from Strata's measured curve.
+// Relative round cost by k (1 + drafts verified), used only for k not measured yet.
 static const double k_shape[spec_controller::K_MAX + 1] = { 1.0, 1.35, 1.7, 2.05, 2.45, 2.85, 3.25, 3.6, 4.0 };
 static const double k_prior_accept = 0.7;
 

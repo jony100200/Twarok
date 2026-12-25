@@ -1,6 +1,6 @@
-// llama-blobpager.cpp — E7b hybrid hit/miss execution module (BlobPager + Strata MoE offloading).
+// llama-blobpager.cpp — E7b hybrid hit/miss execution module.
 //
-// MIT License. Adapted for KS llama.cpp with fused gate_up support and auto-pins.
+// Supports fused gate_up tensors and auto-pins.
 
 #include "llama-blobpager.h"
 #include "llama-mmap.h"
@@ -398,7 +398,7 @@ void llama_blobpager_setup(struct llama_model & model) {
     }
 
     g.active = true;
-    g.cpu_backend = ggml_backend_cpu_init();
+    g.cpu_backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);  // registry call: also works when the CPU backend is a loadable module (GGML_BACKEND_DL)
     if (g.cpu_backend == nullptr) {
         LLAMA_LOG_ERROR("%s: CPU backend init failed — hybrid cannot run miss passes\n", __func__);
         g.active = false;
@@ -479,7 +479,7 @@ void llama_blobpager_selftest(const struct llama_model & model) {
         ggml_tensor * r = ggml_mul_mat(c, gw, xt);
         ggml_cgraph * cf = ggml_new_graph(c);
         ggml_build_forward_expand(cf, r);
-        ggml_backend_t cpu_b = ggml_backend_cpu_init();
+        ggml_backend_t cpu_b = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);  // registry call: also works when the CPU backend is a loadable module (GGML_BACKEND_DL)
         ggml_backend_graph_compute(cpu_b, cf);
         std::vector<float> cpu_out((size_t) ggml_nbytes(r) / sizeof(float));
         memcpy(cpu_out.data(), r->data, ggml_nbytes(r));

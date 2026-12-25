@@ -350,9 +350,10 @@ fn safe_source_markers(name: &str) -> &'static [&'static str] {
     match name {
         "tests/test-chat.cpp" => &["/home/user/development/exllamav3"],
         "tools/rpc/README.md" => &["192.168.88.10:50052", "192.168.88.11:50052"],
-        "tools/server/README.md" => &["sk-no-key-required"],
+        "tools/server/README.md" => &["sk-no-key-required", "/home/user/models"],
         "tools/server/tests/unit/test_basic.py" => &["test-multiple-addresses"],
         "tools/server/tests/unit/test_router.py" => &["sk-router-secret"],
+        "tools/server/tests/unit/test_service.py" => &["test-router-key"],
         "tools/server/tests/unit/test_security.py" => &["sk-this-is-the-secret-key"],
         "tools/ui/src/lib/utils/url.ts" => &["'192.168.1.1'               -> null"],
         "tools/ui/tests/client/exec-shell-command-streaming.svelte.test.ts" => {
@@ -816,7 +817,7 @@ mod tests {
         assert_eq!(verified["source_complete"], false);
         let parity = parity_report(&root).unwrap();
         assert_eq!(parity["source_parity"], "INCOMPLETE");
-        assert_eq!(parity["native_source_missing"], 3020);
+        assert_eq!(parity["native_source_missing"], 3202);
 
         fs::write(native.join("CMakeLists.txt"), b"tampered source\n").unwrap();
         assert!(snapshot_report(&root).is_err());
@@ -839,7 +840,7 @@ mod tests {
     fn lock_rejects_wrong_schema_and_cannot_skip_inventory() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let lock = read_lock(&root.join("engine/source-lock.json")).unwrap();
-        assert_eq!(lock.files.len(), 3021);
+        assert_eq!(lock.files.len(), 3203);
         assert_eq!(lock.overrides.len(), 2);
         assert_eq!(lock.functional_overrides.len(), 0);
         assert_eq!(lock.commit.len(), 40);

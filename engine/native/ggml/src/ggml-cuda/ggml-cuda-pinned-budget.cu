@@ -14,7 +14,7 @@
 
 // Pinned (page-locked) host RAM budget for the general-purpose pinned buffer
 // type (ggml_backend_cuda_host_buffer_type -> ggml_cuda_host_malloc, used for
-// KV cache / staging buffers). Goal-doc Phase 19: "do not allow a backend to
+// KV cache / staging buffers). "Do not allow a backend to
 // page-lock most of system memory". Before this, ggml_cuda_host_malloc() would
 // try to pin any requested size with no accounting at all -- the only limit
 // was the OS refusing the call.

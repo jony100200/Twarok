@@ -465,7 +465,7 @@ pub fn describe(plan: &RunPlan, server: &Path, model: &Path, context: u32) -> St
 /// in host RAM and the OS can cap (Windows). Measured 2026-11-09 on the B60,
 /// IQ4_XS, 12 host layers, 4 GiB GPU expert cache: 51.7 tok/s at a 4 GiB cap vs
 /// 50.8 uncapped, system free RAM 13.3 GB vs 1.3 GB; under a 12 GB RAM hog a
-/// 2 GiB cap still held 47.7 tok/s. Owner rule: VRAM and the SSD first.
+/// 2 GiB cap still held 47.7 tok/s. VRAM and the SSD first.
 pub const DEFAULT_HOST_RAM_CAP_MIB: u64 = 4096;
 
 pub fn fallback_if_hot_plan_cannot_fit(
@@ -502,7 +502,7 @@ pub fn fallback_if_hot_plan_cannot_fit(
                 let floor = crate::memory_profile::ram_floor_mib();
                 let needed = floor.saturating_add(hot.host_expert_mib);
                 let available = host_available_mib?;
-                // Owner rule 2026-11-09: on a RAM-scarce desktop VRAM and the SSD
+                // On a RAM-scarce desktop VRAM and the SSD
                 // come first. Where the OS can cap the engine's working set, keep
                 // the fast placement under a cap and let pages above it come back
                 // from the model file: the default cap, or less when the host is
@@ -875,7 +875,7 @@ mod tests {
             full_caps(),
         );
         let floor = crate::memory_profile::ram_floor_mib();
-        // Plenty of host RAM: the default 4 GiB cap still applies (owner rule:
+        // Plenty of host RAM: the default 4 GiB cap still applies (
         // VRAM and the SSD first; measured 0 % decode cost at 4 GiB).
         let mut plan = decide(&r, &small_moe(), 12_700 * MIB, BackendKind::Auto, None).unwrap();
         let why =

@@ -48,6 +48,8 @@ const PRIVATE_DIRS: &[&str] = &[
 const PRIVATE_SUFFIXES: &[&str] = &[".pem", ".p12", ".pfx", ".jks", ".keystore"];
 const PINNED_NATIVE_NPMRC: &str = "engine/native/tools/ui/.npmrc";
 const PINNED_NATIVE_NPMRC_SHA: &str = "fd58f2418d44aee6955b58e87ff1fe5aed2082b1";
+/// The version before it, reviewed: three npm safety switches, no credentials.
+const EARLIER_NATIVE_NPMRC_SHA: &str = "0a690322a452d2da8990615bc9823cda6cd055c9";
 const PUBLIC_GUIDES: &[&str] = &["README.md", "engine/README.md"];
 
 /// Match the legacy gate's repository-relative private-file classification.
@@ -236,9 +238,35 @@ fn git_blob_sha(root: &Path, bytes: &[u8]) -> Result<String> {
     Ok(sha.to_owned())
 }
 
+/// The file is gone from the tree: every version left in history must be a reviewed one.
+fn historical_npmrc_is_pinned(root: &Path) -> Result<bool> {
+    let result = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["log", "--all", "--no-abbrev", "--raw", "--format=", "--"])
+        .arg(PINNED_NATIVE_NPMRC)
+        .output()
+        .context("git log is unavailable")?;
+    ensure!(result.status.success(), "git log failed");
+    let text = String::from_utf8(result.stdout).context("invalid git log output")?;
+    // :old-mode new-mode old-blob new-blob status<TAB>path
+    let blobs: BTreeSet<&str> = text
+        .lines()
+        .flat_map(|line| line.split_whitespace().skip(2).take(2))
+        .filter(|blob| blob.bytes().any(|b| b != b'0'))
+        .collect();
+    Ok(!blobs.is_empty()
+        && blobs
+            .iter()
+            .all(|blob| [PINNED_NATIVE_NPMRC_SHA, EARLIER_NATIVE_NPMRC_SHA].contains(blob)))
+}
+
 fn approved_native_npmrc(root: &Path, rel: &str) -> Result<bool> {
     if rel != PINNED_NATIVE_NPMRC {
         return Ok(false);
+    }
+    if !root.join(rel).exists() {
+        return historical_npmrc_is_pinned(root);
     }
     let bytes = fs::read(root.join(rel)).context("cannot read native npm configuration")?;
     if bytes.len() > 1024 * 1024 {

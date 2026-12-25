@@ -1,5 +1,14 @@
 # What's new in Twarok
 
+## v0.2.0-alpha - unreleased
+
+- **Qwen 4 and Ojon PQ25 files** run on Intel, NVIDIA and CPU.
+- **Speed helper:** a small draft model guesses ahead and the main model checks the guesses.
+- **Faster Intel Arc:** Vulkan kernels tuned for Xe2, including mixture-of-experts layers and low-bit Ojon formats.
+- **Long chats on small cards:** Qwen 4 attention rows can live in system RAM on NVIDIA (`TWAROK_QSA_KV_HOST=1`, off by default).
+- **Direct reads from system RAM on NVIDIA** (`TWAROK_CUDA_HOST_ZEROCOPY=1`, off by default).
+- The native source follows a newer llama.cpp revision.
+
 ## v0.1.0-alpha - December 2, 2026
 
 - **Better memory placement:** inspect GGUF headers, available memory and backend capabilities before choosing a model layout.
