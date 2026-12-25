@@ -1,12 +1,12 @@
 {
   "schema": "twarok.native_source_lock.v1",
   "source_repository": "jony100200/KS_llama.cpp",
-  "source_commit": "7047cf4c7bffe8c0c136c9872a0c81fb07c0901f",
-  "source_tree_sha": "1b9c685d3dc70621b5b2bf1f97c6d6fac00e23f4",
+  "source_commit": "15b6d0d38eabaf8a9b5819fa870a7cbc8a165f1a",
+  "source_tree_sha": "16240a276c407b6d76738b27d585bf4a853fc97c",
   "source_total_blobs": 5357,
   "policy": "Native source and build inputs only; exclude devops, manuals, models, binaries, media and local configs. Binary wrapper, audio fixtures and icon files are excluded from the native inference build. Includes two required, pinned CMake scripts for a standalone llama-server build. Separately pinned local functional overrides are applied after source import.",
   "source_files_count": 3203,
-  "source_files_bytes": 63165793,
+  "source_files_bytes": 63165927,
   "excluded_blobs_by_reason": {
     "outside native build source": 2139,
     "non-source binary or media": 15,
@@ -16885,8 +16885,8 @@
     ],
     [
       "tests/test-ks-blobpager.cpp",
-      "4dfb398f75b77b9420f58df5897dc4b100a29360",
-      4288,
+      "3f25bd1a69046cd1575bf2f8e758882c5b2a5830",
+      4422,
       "100644"
     ],
     [

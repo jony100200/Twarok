@@ -2,7 +2,7 @@
 
 #include "llama-blobpager.h"
 #include "ggml.h"
-#include "ggml-cpu.h"
+#include "ggml-backend.h"
 
 #include <cmath>
 #include <cstring>
@@ -74,7 +74,8 @@ int main() {
         ggml_cgraph * gf = ggml_new_graph(ctx);
         ggml_build_forward_expand(gf, out);
 
-        ggml_backend_t cpu_b = ggml_backend_cpu_init();
+        ggml_backend_load_all(); // the CPU backend is a separate library in some builds
+        ggml_backend_t cpu_b = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
         ggml_backend_graph_compute(cpu_b, gf);
 
         ok(out->data != nullptr, "graph computed successfully on CPU");
