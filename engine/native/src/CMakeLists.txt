@@ -34,6 +34,7 @@ set(LLAMA_CORE_SOURCES
     llama-memory-hybrid.cpp
     llama-memory-hybrid-iswa.cpp
     llama-memory-hybrid-idx.cpp
+    llama-kv-tier.cpp
     llama-memory-recurrent.cpp
     llama-mmap.cpp
     llama-model-loader.cpp
@@ -42,6 +43,7 @@ set(LLAMA_CORE_SOURCES
     llama-quant.cpp
     llama-sampler.cpp
     llama-vocab.cpp
+    llama-vocab-regex.cpp
     unicode-data.cpp
     unicode.cpp
 )

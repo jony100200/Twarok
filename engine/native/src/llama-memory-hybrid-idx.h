@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama-memory-hybrid.h"
+#include "llama-kv-tier.h"
 
 #include <array>
 #include <limits>
@@ -40,7 +41,9 @@ public:
     const layer_filter_cb & filter_attn,
     const layer_filter_cb & filter_recr,
                             /* the indexer cache exists only if this is given */
-    const layer_filter_cb & filter_idx);
+    const layer_filter_cb & filter_idx,
+                            /* the rows of the attention layers, then the caches have no layers of their own */
+    std::unique_ptr<llama_kv_tier> tier = nullptr);
 
     // Defined out of line because kpool_layout is incomplete here.
     ~llama_memory_hybrid_idx();
@@ -68,6 +71,10 @@ public:
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
+    bool get_can_shift()  const override;
+    bool get_sync_apply() const override { return tier != nullptr; }
+    uint32_t get_n_nodes() const override { return tier ? tier->n_nodes() : 0; }
+
     // state write/load
 
     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
@@ -78,6 +85,7 @@ public:
     //
 
     llama_kv_cache * get_mem_idx() const;   // nullptr when the model carries no indexer
+    llama_kv_tier  * get_tier()    const { return tier.get(); }
 
     // The model's indexer pool size.
     uint32_t get_kpool() const { return hparams_idx.indexer_kpool; }
@@ -93,6 +101,15 @@ public:
 
     const kpool_layout & kpool_layout_update();
     const kpool_layout & kpool_layout_get() const;
+
+    // Most pools the layout can hold, the graph reserve is made for it.
+    // A stream of N cells gives N / kpool pools while each cell has one sequence. Sequences that share cells
+    // (seq_cp in a unified cache, tokens of several sequences) each list the shared pools: then it is per sequence.
+    uint32_t kpool_n_max() const;
+
+    // Set when kpool_n_max() grew: the context must reserve its worst-case graph again.
+    bool kpool_reserve_stale() const { return kpool_stale; }
+    void kpool_reserve_done() { kpool_stale = false; }
 
     // The pooled keys persist in the idx cache across batches. A sequence edit can regroup the pools
     // from some position on, which stales every pooled key at or after it. POS_CLEAN means none.
@@ -120,6 +137,8 @@ private:
 
     const std::unique_ptr<llama_kv_cache> mem_idx;
 
+    const std::unique_ptr<llama_kv_tier> tier;
+
     // unique_ptr because kpool_layout is incomplete here
     std::unique_ptr<kpool_layout> kpool_lay;
 
@@ -130,6 +149,12 @@ private:
     llama_pos mem_idx_stale_pos(llama_seq_id seq_id, llama_pos p0) const;
 
     stale_pos_t mem_idx_stale = stale_pos_clean();
+
+    // true when the sequences pass the pool bound of unshared cells with these ubatches, kpool_n_max() grows then
+    bool kpool_shared_update(const std::vector<llama_ubatch> & ubatches);
+
+    bool kpool_shared = false; // kpool_n_max() is per sequence
+    bool kpool_stale  = false;
 };
 
 class llama_memory_hybrid_idx_context : public llama_memory_hybrid_context {
@@ -180,12 +205,17 @@ public:
     bool next()  override;
     bool apply() override;
 
+    llama_memory_status get_status() const override;
+
     //
     // llama_memory_hybrid_idx_context specific API
     //
 
     // nullptr with no indexer
     const llama_kv_cache_context * get_idx() const;
+
+    // nullptr if the attention rows are in the caches
+    llama_kv_tier * get_tier() const { return mem ? mem->get_tier() : nullptr; }
 
     // streams in the current slot info, the `ns` of get_k/get_v; 1 if unified
     uint32_t get_n_stream() const;
@@ -213,6 +243,9 @@ private:
 
     // null unless the model has an indexer
     const llama_memory_context_ptr ctx_idx;
+
+    // update context only: the pool bound grew, see llama_memory_hybrid_idx::kpool_reserve_stale
+    const bool reserve_stale = false;
 
     // mirrors the base class's ubatch cursor, which is private there
     size_t i_cur = 0;

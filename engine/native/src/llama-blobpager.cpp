@@ -1,6 +1,6 @@
 // llama-blobpager.cpp — E7b hybrid hit/miss execution module.
 //
-// MIT License. Adapted for KS llama.cpp with fused gate_up support and auto-pins.
+// Supports fused gate_up tensors and auto-pins.
 
 #include "llama-blobpager.h"
 #include "llama-mmap.h"

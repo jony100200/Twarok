@@ -25,7 +25,11 @@ else()
     add_subdirectory(quantize)
     if (LLAMA_BUILD_SERVER)
         # the chat app lives in ui/apps/chat, outside tools/
-        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../ui/apps/chat ${CMAKE_BINARY_DIR}/ui/apps/chat)
+        if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../ui/apps/chat/CMakeLists.txt)
+            add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../ui/apps/chat ${CMAKE_BINARY_DIR}/ui/apps/chat)
+        else()
+            add_subdirectory(headless-ui) # a source tree without the web app: the server builds without a page
+        endif()
         add_subdirectory(cli)
         add_subdirectory(parallel-decision)
         add_subdirectory(server)

@@ -2,7 +2,7 @@
 
 // llama-blobpager.h — E7b hybrid hit/miss execution module.
 //
-// MIT License. Adapted for KS llama.cpp with fused gate_up support and auto-pins.
+// Supports fused gate_up tensors and auto-pins.
 //
 // Env-gated: active only when BLOBPAGER_PINS=<pins file|auto:N> is set at model load.
 // At the end of llama_model::load_tensors, allocates per-serving-layer GPU

@@ -134,6 +134,12 @@ struct llama_memory_i {
     // getters
     virtual bool get_can_shift() const = 0;
 
+    // apply() writes device tensors that the graph before may still read
+    virtual bool get_sync_apply() const { return false; }
+
+    // graph nodes on top of what the model needs by itself
+    virtual uint32_t get_n_nodes() const { return 0; }
+
     //
     // ops
     //
