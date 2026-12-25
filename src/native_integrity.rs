@@ -817,7 +817,7 @@ mod tests {
         assert_eq!(verified["source_complete"], false);
         let parity = parity_report(&root).unwrap();
         assert_eq!(parity["source_parity"], "INCOMPLETE");
-        assert_eq!(parity["native_source_missing"], 3020);
+        assert_eq!(parity["native_source_missing"], 3202);
 
         fs::write(native.join("CMakeLists.txt"), b"tampered source\n").unwrap();
         assert!(snapshot_report(&root).is_err());
@@ -840,7 +840,7 @@ mod tests {
     fn lock_rejects_wrong_schema_and_cannot_skip_inventory() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let lock = read_lock(&root.join("engine/source-lock.json")).unwrap();
-        assert_eq!(lock.files.len(), 3021);
+        assert_eq!(lock.files.len(), 3203);
         assert_eq!(lock.overrides.len(), 2);
         assert_eq!(lock.functional_overrides.len(), 0);
         assert_eq!(lock.commit.len(), 40);

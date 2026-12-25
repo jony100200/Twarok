@@ -86,7 +86,7 @@ fn release_help_and_reproducible_real_cli_builds() {
     assert_eq!(first["status"], "PASS");
     assert_eq!(first["files"], 4);
     assert_eq!(first["sha256"], second["sha256"]);
-    let name = "twarok-0.1.0-windows-x86_64.zip";
+    let name = "twarok-0.2.0-windows-x86_64.zip";
     assert_eq!(
         fs::read(a.join(name)).unwrap(),
         fs::read(b.join(name)).unwrap()
@@ -144,6 +144,6 @@ fn release_build_refuses_dirty_checkout_without_creating_zip() {
         !result.status.success(),
         "dirty tracked source must be refused"
     );
-    assert!(!out.join("twarok-0.1.0-windows-x86_64.zip").exists());
+    assert!(!out.join("twarok-0.2.0-windows-x86_64.zip").exists());
     fs::remove_dir_all(root).unwrap();
 }

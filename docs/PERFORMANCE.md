@@ -4,7 +4,7 @@ These are **historical development measurements**, not guarantees for the planne
 
 ## v0.2.0-alpha development builds, December 24
 
-One recorded run each of the same short coding task (temperature 0 server defaults, one request, no other load). Decode and prompt speed are the server's own counters. Every generated function was checked on 300 random inputs.
+One recorded run each of the same short coding task (temperature 0, one request at a time). Decode and prompt speed are the server's own counters. Every generated function was checked on 300 random inputs.
 
 | Model | Hardware | Decode tokens/s | Prompt tokens/s | GPU memory |
 | --- | --- | --- | --- | --- |
