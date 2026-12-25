@@ -93,7 +93,7 @@ impl OversizeStore {
 
 // Smallest host working-set cap an operator may put on the engine: the floor
 // plus room for the engine's own code, buffers and the pages it needs to make
-// progress. Owner rule 2026-11-09: on the desktop host RAM is the scarce
+// progress. On a desktop, host RAM is the scarce
 // resource, VRAM and the NVMe are spent first; the cap is how that is enforced.
 const HOST_RAM_CAP_MIN_ABOVE_FLOOR_MIB: u64 = 1024;
 

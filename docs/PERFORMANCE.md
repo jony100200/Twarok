@@ -2,6 +2,23 @@
 
 These are **historical development measurements**, not guarantees for the planned CPU alpha or current unqualified package.
 
+## v0.2.0-alpha development builds, December 24
+
+One recorded run each of the same short coding task (temperature 0 server defaults, one request, no other load). Decode and prompt speed are the server's own counters. Every generated function was checked on 300 random inputs.
+
+| Model | Hardware | Decode tokens/s | Prompt tokens/s | GPU memory |
+| --- | --- | --- | --- | --- |
+| Qwen 4 35B PQ25 + speed helper | Arc Pro B60 24 GB (Vulkan) | 136.0 | 206 | 21.4 GiB |
+| Qwen 4 35B PQ25 + speed helper | RTX 4060 Ti 16 GB (CUDA) | 53.9 | 56 | 14.3 GiB |
+| Qwen 4 35B PQ25 + speed helper | Ryzen 7 7700X, no GPU | 23.9 | 18 | - |
+| Qwen 4 35B PQ25 | Core i5-6600K, no GPU | 3.4 | 17 | - |
+| NemoChonk 95B, Q2 experts | RTX 4060 Ti 16 GB (CUDA) | 33.4 | 54 | 14.0 GiB |
+| NemoChonk 95B, Q2 experts | Arc Pro B60 24 GB (SYCL) | 29.8 | 34 | 21.8 GiB |
+| Muse Glimmer 1.5 30B + speed helper | Arc Pro B60 24 GB (SYCL) | 55.6 | 158 | 17.7 GiB |
+| Muse Glimmer 1.5 30B | RTX 4060 Ti 16 GB (CUDA) | 20.9 | 722 | 14.3 GiB |
+
+The standard Qwen 4 Q4_K_M file on the RTX 4060 Ti, all experts in host memory for both engines: 9.3 tokens/s with stock llama.cpp, 43.8 with a 9 GiB expert cache. Stock was not tuned for its best offload split in that run.
+
 ## Intel Arc B60 24 GB — Ornith 1.5 35B-A3B Q4_K_M
 
 Model file 21.7 GB, Vulkan. Fully GPU-resident: 84.3–84.7 tokens/s versus 84.7 with stock automatic fit. Three runs returned identical outputs. With eight expert layers in host memory and a 3 GiB GPU cache: 63–67 tokens/s versus 52.5 with the recorded stock comparison, with matching greedy outputs in the tested scope.
