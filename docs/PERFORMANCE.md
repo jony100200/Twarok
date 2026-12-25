@@ -17,6 +17,8 @@ One recorded run each of the same short coding task (temperature 0, one request 
 | Muse Glimmer 1.5 30B + speed helper | Arc Pro B60 24 GB (SYCL) | 55.6 | 158 | 17.7 GiB |
 | Muse Glimmer 1.5 30B | RTX 4060 Ti 16 GB (CUDA) | 20.9 | 722 | 14.3 GiB |
 
+The v0.2.0-alpha Windows Vulkan build repeated the first row at 136.1 and 136.2 tokens/s.
+
 The standard Qwen 4 Q4_K_M file on the RTX 4060 Ti, all experts in host memory for both engines: 9.3 tokens/s with stock llama.cpp, 43.8 with a 9 GiB expert cache. Stock was not tuned for its best offload split in that run.
 
 ## Intel Arc B60 24 GB — Ornith 1.5 35B-A3B Q4_K_M

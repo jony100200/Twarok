@@ -39,11 +39,11 @@ See [measurement conditions, quality and limitations](docs/PERFORMANCE.md). Thes
 
 [Download Qwen 4 Ojon PQ25 (24.94 GB) on Hugging Face](https://huggingface.co/KalponicStudio/Qwen4-35B-A3B-Heretic-Ojon-PQ25-GGUF). It scored 25/25 on our local task set using a compatible development runtime on Linux with an RTX 4060 Ti 16 GB and 48 GB system RAM. Benchmark evidence and limitations are on the model page.
 
-The source on this branch runs PQ25; the v0.1.0-alpha download does not. The v0.2.0-alpha packages are undergoing release checks. Check [Twarok releases](https://github.com/jony100200/Twarok/releases) for the compatible build before attempting to run it.
+PQ25 files need [v0.2.0-alpha](https://github.com/jony100200/Twarok/releases/tag/v0.2.0-alpha) or newer; the v0.1.0-alpha download cannot run them.
 
 ## Get started
 
-**Download [v0.1.0-alpha](https://github.com/jony100200/Twarok/releases/tag/v0.1.0-alpha).** Windows CPU AVX2, Intel SYCL and Vulkan packages passed local GGUF inference checks. Independent clean-machine testing remains pending. See the release notes for available builds and requirements.
+**Download [v0.2.0-alpha](https://github.com/jony100200/Twarok/releases/tag/v0.2.0-alpha).** Windows packages for CPU (AVX2), Intel SYCL and Vulkan passed local GGUF inference checks. Independent clean-machine testing remains pending. NVIDIA CUDA and Linux currently build from source. See the release notes for requirements.
 
 Build the Rust host from source and supply a compatible native server:
 
